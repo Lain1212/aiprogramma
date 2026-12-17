@@ -1,0 +1,162 @@
+use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::{fs, path::{Path, PathBuf}};
+use uuid::Uuid;
+
+pub const DATA_ROOT: &str = r"D:\AI\Projects\LocalPC-Agent\UserData";
+pub const APP_ROOT: &str = r"D:\AI\Программы\LocalPC-Agent";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub model_path: String,
+    pub llama_server_path: String,
+    pub context_size: usize,
+    pub gpu_layers: usize,
+    pub auto_stop_minutes: u32,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        let preferred_model = r"D:\Нейронки\Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00001-of-00002.gguf";
+        let model_path = if Path::new(preferred_model).exists() {
+            preferred_model.to_owned()
+        } else {
+            find_first_gguf().unwrap_or_default()
+        };
+        Self {
+            model_path,
+            llama_server_path: Path::new(APP_ROOT).join("Runtime").join("llama-server.exe").to_string_lossy().to_string(),
+            context_size: 1024,
+            gpu_layers: 0,
+            auto_stop_minutes: 15,
+        }
+    }
+}
+
+fn find_first_gguf() -> Option<String> {
+    let root = Path::new(r"D:\Нейронки");
+    let entries = fs::read_dir(root).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if name.ends_with(".gguf") && (name.contains("00001-of-") || !name.contains("-00002-of-")) {
+            return Some(entry.path().to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    User,
+    Assistant,
+    System,
+}
+
+impl Role {
+    pub fn as_api_role(&self) -> &'static str {
+        match self { Role::User => "user", Role::Assistant => "assistant", Role::System => "system" }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub role: Role,
+    pub content: String,
+    pub created_at: DateTime<Utc>,
+}
+
+impl ChatMessage {
+    pub fn new(role: Role, content: impl Into<String>) -> Self {
+        Self { role, content: content.into(), created_at: Utc::now() }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChatThread {
+    pub id: String,
+    pub title: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub messages: Vec<ChatMessage>,
+}
+
+impl ChatThread {
+    pub fn blank() -> Self {
+        let now = Utc::now();
+        Self { id: Uuid::new_v4().to_string(), title: "Новый чат".into(), created_at: now, updated_at: now, messages: Vec::new() }
+    }
+
+    pub fn add_message(&mut self, message: ChatMessage) {
+        if matches!(message.role, Role::User) && self.messages.iter().all(|m| !matches!(m.role, Role::User)) {
+            self.title = message.content.chars().take(36).collect::<String>();
+            if message.content.chars().count() > 36 { self.title.push('…'); }
+        }
+        self.updated_at = Utc::now();
+        self.messages.push(message);
+    }
+}
+
+pub struct AppStore {
+    pub chats_dir: PathBuf,
+    pub memory_path: PathBuf,
+    pub settings_path: PathBuf,
+}
+
+impl AppStore {
+    pub fn new() -> Result<Self> {
+        let root = PathBuf::from(DATA_ROOT);
+        let chats_dir = root.join("chats");
+        fs::create_dir_all(&chats_dir).context("Не удалось создать папку истории")?;
+        let memory_path = root.join("memory.md");
+        let settings_path = root.join("settings.json");
+        if !memory_path.exists() {
+            fs::write(&memory_path, "# Память LocalPC Agent\n\nДобавляй сюда факты и предпочтения, которые помощник должен помнить между чатами.\n")?;
+        }
+        Ok(Self { chats_dir, memory_path, settings_path })
+    }
+
+    pub fn load_settings(&self) -> AppSettings {
+        fs::read(&self.settings_path).ok()
+            .and_then(|bytes| serde_json::from_slice::<AppSettings>(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_settings(&self, settings: &AppSettings) -> Result<()> {
+        let bytes = serde_json::to_vec_pretty(settings)?;
+        fs::write(&self.settings_path, bytes).context("Не удалось сохранить настройки")
+    }
+
+    pub fn load_chats(&self) -> Vec<ChatThread> {
+        let mut chats = fs::read_dir(&self.chats_dir).into_iter().flatten()
+            .flatten()
+            .filter_map(|entry| fs::read(entry.path()).ok())
+            .filter_map(|bytes| serde_json::from_slice::<ChatThread>(&bytes).ok())
+            .collect::<Vec<_>>();
+        chats.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        chats
+    }
+
+    pub fn save_chat(&self, chat: &ChatThread) -> Result<()> {
+        let path = self.chats_dir.join(format!("{}.json", chat.id));
+        let bytes = serde_json::to_vec_pretty(chat)?;
+        fs::write(path, bytes).context("Не удалось сохранить чат")
+    }
+
+    pub fn read_memory(&self) -> String {
+        fs::read_to_string(&self.memory_path).unwrap_or_default()
+    }
+
+    pub fn save_memory(&self, content: &str) -> Result<()> {
+        fs::write(&self.memory_path, content).context("Не удалось сохранить память")
+    }
+
+    pub fn append_memory_note(&self, note: &str) -> Result<()> {
+        let mut memory = self.read_memory();
+        if !memory.ends_with('\n') { memory.push('\n'); }
+        memory.push_str(&format!("\n## {}\n{}\n", Utc::now().format("%Y-%m-%d %H:%M"), note.trim()));
+        self.save_memory(&memory)
+    }
+}
