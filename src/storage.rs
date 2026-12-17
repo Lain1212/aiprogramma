@@ -27,7 +27,7 @@ impl Default for AppSettings {
         };
         Self {
             model_path,
-            llama_server_path: Path::new(APP_ROOT).join("Runtime").join("llama-server.exe").to_string_lossy().to_string(),
+            llama_server_path: String::new(),
             context_size: 1024,
             gpu_layers: 0,
             auto_stop_minutes: 15,
@@ -107,7 +107,13 @@ pub struct AppStore {
 
 impl AppStore {
     pub fn new() -> Result<Self> {
-        let root = PathBuf::from(DATA_ROOT);
+        let legacy = PathBuf::from(DATA_ROOT);
+        let root = if legacy.exists() {
+            legacy
+        } else {
+            PathBuf::from(std::env::var_os("LOCALAPPDATA").context("Нет LOCALAPPDATA")?)
+                .join("LocalPC-Agent").join("UserData")
+        };
         let chats_dir = root.join("chats");
         fs::create_dir_all(&chats_dir).context("Не удалось создать папку истории")?;
         let memory_path = root.join("memory.md");

@@ -30,6 +30,9 @@ pub struct LocalPcAgent {
     memory_text: String,
     show_memory: bool,
     show_settings: bool,
+    need_engine: bool,
+    installing: bool,
+    start_after_install: bool,
     runtime_child: Option<Child>,
     runtime_ready: bool,
     runtime_starting: bool,
@@ -54,25 +57,21 @@ impl LocalPcAgent {
         style.visuals.panel_fill = BG;
         cc.egui_ctx.set_style(style);
 
-        let store = AppStore::new().expect("Не удалось создать локальные данные приложения на D:");
+        let store = AppStore::new().expect("Не удалось создать локальные данные приложения");
         let settings = store.load_settings();
         let mut chats = store.load_chats();
         if chats.is_empty() { chats.push(ChatThread::blank()); }
         let active_chat_id = chats[0].id.clone();
         let memory_text = store.read_memory();
         let (event_tx, event_rx) = mpsc::channel();
-        let runtime_root = Path::new(APP_ROOT).join("Runtime");
         let mut settings = settings;
-        if !Path::new(&settings.llama_server_path).is_file() {
-            if let Some(found) = runtime::find_server_executable(&runtime_root) {
-                settings.llama_server_path = found.to_string_lossy().to_string();
-            }
-        }
+        Self::locate_engine(&mut settings);
         let _ = store.save_settings(&settings);
 
         Self {
             store, settings, chats, active_chat_id, input: String::new(), memory_text,
-            show_memory: false, show_settings: false, runtime_child: None,
+            show_memory: false, show_settings: false, need_engine: false,
+            installing: false, start_after_install: false, runtime_child: None,
             runtime_ready: false, runtime_starting: false, generating: false,
             cancel_generation: std::sync::Arc::new(AtomicBool::new(false)),
             event_tx, event_rx, status: "Модель выключена".into(), error: None,
@@ -117,6 +116,15 @@ impl LocalPcAgent {
         }
     }
 
+    fn locate_engine(settings: &mut AppSettings) -> bool {
+        let roots = [runtime::runtime_root(), Path::new(APP_ROOT).join("Runtime")];
+        if let Some(path) = runtime::resolve_server(&settings.llama_server_path, &roots) {
+            settings.llama_server_path = path;
+            return true;
+        }
+        false
+    }
+
     fn select_engine(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
             .set_title("Выбери llama-server.exe")
@@ -128,19 +136,53 @@ impl LocalPcAgent {
         }
     }
 
-    fn install_engine(&mut self) {
-        let root = Path::new(APP_ROOT).join("Runtime").join(format!("llama.cpp-{ENGINE_VERSION}"));
+    fn install_engine(&mut self, cuda: bool) {
+        if self.installing || self.runtime_child.is_some() { return; }
+        self.installing = true;
+        self.start_after_install = self.need_engine;
+        self.need_engine = false;
         self.status = "Готовлю загрузку llama.cpp…".into();
         self.error = None;
-        runtime::download_engine(self.event_tx.clone(), root);
+        runtime::download_engine(self.event_tx.clone(), runtime::runtime_root(), cuda);
+    }
+
+    fn engine_buttons(&mut self, ui: &mut egui::Ui) {
+        ui.label(format!("Скачать llama.cpp {} с GitHub в {}", runtime::ENGINE_VERSION, runtime::runtime_root().display()));
+        ui.horizontal(|ui| {
+            if ui.button("CPU (28 МБ)").clicked() { self.install_engine(false); }
+            if ui.button("NVIDIA CUDA 12.4 (782 МБ)").clicked() { self.install_engine(true); }
+        });
+    }
+
+    fn draw_engine_window(&mut self, ctx: &egui::Context) {
+        if !self.need_engine { return; }
+        egui::Window::new("Для запуска нужен llama.cpp").collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.label("Выбери готовый движок или скачай его. Затем модель запустится автоматически.");
+            if ui.button("Выбрать llama-server.exe…").clicked() {
+                self.select_engine();
+                if Path::new(&self.settings.llama_server_path).is_file() {
+                    self.need_engine = false;
+                    self.start_model();
+                }
+            }
+            self.engine_buttons(ui);
+            if ui.button("Отмена").clicked() { self.need_engine = false; }
+        });
     }
 
     fn start_model(&mut self) {
-        if self.runtime_child.is_some() || self.runtime_starting { return; }
+        if self.installing || self.runtime_child.is_some() || self.runtime_starting { return; }
         if let Err(error) = runtime::validate_model_path(&self.settings.model_path) {
             self.error = Some(error.to_string());
             return;
         }
+        if !Self::locate_engine(&mut self.settings) {
+            self.error = None;
+            self.need_engine = true;
+            return;
+        }
+        self.need_engine = false;
+        let _ = self.store.save_settings(&self.settings);
         match runtime::spawn_server(
             &self.settings.llama_server_path,
             &self.settings.model_path,
@@ -181,7 +223,7 @@ impl LocalPcAgent {
                 Ok(()) => {
                     self.memory_text = self.store.read_memory();
                     self.add_message(Role::User, prompt);
-                    self.add_message(Role::Assistant, "Записал это в локальную память на диске D:. Между чатами она будет доступна модели.");
+                    self.add_message(Role::Assistant, "Записал это в локальную память на этом компьютере. Между чатами она будет доступна модели.");
                 }
                 Err(error) => self.error = Some(format!("Не удалось записать память: {error}")),
             }
@@ -254,12 +296,16 @@ impl LocalPcAgent {
                     self.save_active_chat();
                 }
                 RuntimeEvent::EngineInstalled(Ok(path)) => {
+                    self.installing = false;
                     self.settings.llama_server_path = path;
                     let _ = self.store.save_settings(&self.settings);
                     self.status = "Движок llama.cpp готов. Модель ещё выключена.".into();
                     self.error = None;
+                    if std::mem::take(&mut self.start_after_install) { self.start_model(); }
                 }
                 RuntimeEvent::EngineInstalled(Err(error)) => {
+                    self.installing = false;
+                    self.start_after_install = false;
                     self.status = "Не удалось скачать движок".into();
                     self.error = Some(error);
                 }
@@ -328,7 +374,7 @@ impl LocalPcAgent {
                 if ui.add_sized([ui.available_width(), 36.0], egui::Button::new("⚙  Настройки модели")).clicked() { self.show_settings = true; }
                 if ui.add_sized([ui.available_width(), 36.0], egui::Button::new("▤  Память")).clicked() { self.show_memory = true; }
                 ui.add_space(10.0);
-                ui.label(RichText::new("Чаты и память хранятся локально на D:").color(MUTED).size(10.0));
+                ui.label(RichText::new("Чаты и память хранятся локально").color(MUTED).size(10.0));
             });
         });
     }
@@ -345,6 +391,11 @@ impl LocalPcAgent {
                 if self.runtime_ready {
                     ui.label(RichText::new("● ВКЛЮЧЕНА").color(GREEN).strong());
                     if ui.button("■  Выключить модель").clicked() { self.stop_model("Модель выключена пользователем"); }
+                } else if self.installing {
+                    ui.spinner();
+                    if self.start_after_install && ui.button("Не запускать после загрузки").clicked() {
+                        self.start_after_install = false;
+                    }
                 } else if self.runtime_starting {
                     ui.spinner();
                     ui.label(RichText::new("Загрузка модели…").color(ACCENT));
@@ -447,13 +498,13 @@ impl LocalPcAgent {
     fn draw_memory_window(&mut self, ctx: &egui::Context) {
         if !self.show_memory { return; }
         egui::Window::new("Память помощника").open(&mut self.show_memory).resizable(true).default_size([660.0, 520.0]).show(ctx, |ui| {
-            ui.label("Этот Markdown-файл хранится на D: и добавляется в начало запроса модели. Он не загружает историю чатов целиком.");
+            ui.label("Этот Markdown-файл хранится локально и добавляется в начало запроса модели. Он не загружает историю чатов целиком.");
             ui.add_space(8.0);
             ui.add(TextEdit::multiline(&mut self.memory_text).desired_rows(20).desired_width(f32::INFINITY));
             ui.horizontal(|ui| {
                 if ui.button("Сохранить память").clicked() {
                     match self.store.save_memory(&self.memory_text) {
-                        Ok(()) => self.status = "Память сохранена на D:".into(),
+                        Ok(()) => self.status = "Память сохранена локально".into(),
                         Err(error) => self.error = Some(error.to_string()),
                     }
                 }
@@ -469,14 +520,14 @@ impl LocalPcAgent {
             ui.label(RichText::new("Файлы").strong());
             ui.horizontal(|ui| {
                 ui.label("Модель GGUF:");
-                ui.add(TextEdit::singleline(&mut self.settings.model_path).desired_width(f32::INFINITY));
+                ui.add(TextEdit::singleline(&mut self.settings.model_path).desired_width(390.0));
                 if ui.button("Обзор…").clicked() { self.select_model(); }
             });
-            ui.horizontal(|ui| {
+            ui.add_enabled_ui(!self.installing, |ui| ui.horizontal(|ui| {
                 ui.label("llama-server:");
-                ui.add(TextEdit::singleline(&mut self.settings.llama_server_path).desired_width(f32::INFINITY));
+                ui.add(TextEdit::singleline(&mut self.settings.llama_server_path).desired_width(390.0));
                 if ui.button("Обзор… ").clicked() { self.select_engine(); }
-            });
+            }));
             ui.add_space(14.0);
             ui.label(RichText::new("Производительность").strong());
             ui.horizontal(|ui| {
@@ -499,11 +550,10 @@ impl LocalPcAgent {
                 });
             });
             ui.add_space(12.0);
-            if !Path::new(&self.settings.llama_server_path).is_file() {
-                ui.horizontal(|ui| {
-                    if ui.button("Скачать llama.cpp CUDA на D:").clicked() { self.install_engine(); }
-                    ui.label(RichText::new(format!("Официальный Windows x64 CUDA 12 runtime, релиз {ENGINE_VERSION}")).color(MUTED).size(11.0));
-                });
+            if self.installing {
+                ui.label(&self.status);
+            } else if self.runtime_child.is_none() && !self.need_engine {
+                self.engine_buttons(ui);
             }
             if ui.button("Сохранить настройки").clicked() {
                 match self.store.save_settings(&self.settings) {
@@ -526,6 +576,7 @@ impl eframe::App for LocalPcAgent {
         self.draw_composer(ctx);
         self.draw_memory_window(ctx);
         self.draw_settings_window(ctx);
+        self.draw_engine_window(ctx);
         ctx.request_repaint_after(Duration::from_millis(250));
     }
 }
@@ -547,6 +598,3 @@ fn metric(ui: &mut egui::Ui, name: &str, value: String, extra: Option<String>) {
 fn auto_stop_label(minutes: u32) -> &'static str {
     match minutes { 5 => "5 минут", 15 => "15 минут", 30 => "30 минут", _ => "Никогда" }
 }
-
-const ENGINE_VERSION: &str = "b13418";
-

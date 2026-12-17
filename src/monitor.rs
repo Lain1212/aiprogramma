@@ -1,4 +1,5 @@
-use std::{process::Command, time::Instant};
+use std::time::Instant;
+use nvml_wrapper::Nvml;
 use sysinfo::{Pid, ProcessesToUpdate, System};
 
 #[derive(Clone, Debug, Default)]
@@ -15,6 +16,7 @@ pub struct ResourceSnapshot {
 
 pub struct ResourceMonitor {
     system: System,
+    nvml: Option<Nvml>,
     last_gpu_query: Instant,
     gpu_cache: (Option<f32>, Option<f64>, Option<f64>),
 }
@@ -25,6 +27,7 @@ impl ResourceMonitor {
         system.refresh_all();
         Self {
             system,
+            nvml: init_nvml(),
             last_gpu_query: Instant::now() - std::time::Duration::from_secs(5),
             gpu_cache: (None, None, None),
         }
@@ -39,7 +42,7 @@ impl ResourceMonitor {
         }
 
         if self.last_gpu_query.elapsed() >= std::time::Duration::from_secs(2) {
-            self.gpu_cache = read_gpu_stats();
+            self.gpu_cache = self.nvml.as_ref().and_then(read_gpu_stats).unwrap_or_default();
             self.last_gpu_query = Instant::now();
         }
 
@@ -63,24 +66,21 @@ impl ResourceMonitor {
     }
 }
 
-fn read_gpu_stats() -> (Option<f32>, Option<f64>, Option<f64>) {
-    let mut command = Command::new("nvidia-smi");
-    command.args(["--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
-    let output = match command.output() {
-        Ok(output) if output.status.success() => output,
-        _ => return (None, None, None),
-    };
-    let Some(line) = String::from_utf8_lossy(&output.stdout).lines().next().map(str::trim).map(str::to_owned) else {
-        return (None, None, None);
-    };
-    let mut fields = line.split(',').map(str::trim);
-    let gpu = fields.next().and_then(|v| v.parse::<f32>().ok());
-    let used = fields.next().and_then(|v| v.parse::<f64>().ok()).map(|mb| mb / 1024.0);
-    let total = fields.next().and_then(|v| v.parse::<f64>().ok()).map(|mb| mb / 1024.0);
-    (gpu, used, total)
+fn init_nvml() -> Option<Nvml> {
+    // Load the installed driver by absolute path, without spawning nvidia-smi.
+    let system = std::path::PathBuf::from(std::env::var_os("SystemRoot")?);
+    let dll = system.join(r"System32\nvml.dll");
+    Nvml::builder().lib_path(dll.as_os_str()).init().ok()
+}
+
+fn read_gpu_stats(nvml: &Nvml) -> Option<(Option<f32>, Option<f64>, Option<f64>)> {
+    let device = nvml.device_by_index(0).ok()?;
+    let gpu = device.utilization_rates().ok().map(|rates| rates.gpu as f32);
+    let memory = device.memory_info().ok();
+    let gib = 1024.0_f64.powi(3);
+    Some((
+        gpu,
+        memory.as_ref().map(|m| m.used as f64 / gib),
+        memory.map(|m| m.total as f64 / gib),
+    ))
 }
