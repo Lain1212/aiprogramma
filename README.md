@@ -26,3 +26,4 @@ Desktop-прототип локального помощника для Windows.
 
 Проект: `D:\AI\Projects\LocalPC-Agent`. Цепочка Rust и кэш сборки размещены на D:, в `D:\AI\Программы\RustToolchain` и `D:\AI\Temp\LocalPC-Agent`.
 "# aiprogramma" 
+"# aiprogramma" 
