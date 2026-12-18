@@ -1,6 +1,9 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod app;
+mod chat;
+mod engine;
 mod memory;
+mod model;
 mod monitor;
 mod runtime;
 mod storage;
@@ -17,6 +20,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "LocalPC Agent",
         options,
-        Box::new(|cc| Ok(Box::new(app::LocalPcAgent::new(cc)))),
+        Box::new(|cc| Ok(Box::new(app::LocalPcAgent::new(cc)?))),
     )
 }

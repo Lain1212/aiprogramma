@@ -1,7 +1,10 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::{Path, PathBuf}};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 use uuid::Uuid;
 
 pub const DATA_ROOT: &str = r"D:\AI\Projects\LocalPC-Agent\UserData";
@@ -12,6 +15,7 @@ pub const APP_ROOT: &str = r"D:\AI\Программы\LocalPC-Agent";
 pub struct AppSettings {
     pub model_path: String,
     pub llama_server_path: String,
+    pub manual: bool,
     pub context_size: usize,
     pub gpu_layers: usize,
     pub auto_stop_minutes: u32,
@@ -28,6 +32,7 @@ impl Default for AppSettings {
         Self {
             model_path,
             llama_server_path: String::new(),
+            manual: false,
             context_size: 1024,
             gpu_layers: 0,
             auto_stop_minutes: 15,
@@ -57,7 +62,11 @@ pub enum Role {
 
 impl Role {
     pub fn as_api_role(&self) -> &'static str {
-        match self { Role::User => "user", Role::Assistant => "assistant", Role::System => "system" }
+        match self {
+            Role::User => "user",
+            Role::Assistant => "assistant",
+            Role::System => "system",
+        }
     }
 }
 
@@ -65,12 +74,19 @@ impl Role {
 pub struct ChatMessage {
     pub role: Role,
     pub content: String,
+    #[serde(default)]
+    pub interrupted: bool,
     pub created_at: DateTime<Utc>,
 }
 
 impl ChatMessage {
     pub fn new(role: Role, content: impl Into<String>) -> Self {
-        Self { role, content: content.into(), created_at: Utc::now() }
+        Self {
+            role,
+            interrupted: false,
+            content: content.into(),
+            created_at: Utc::now(),
+        }
     }
 }
 
@@ -86,13 +102,23 @@ pub struct ChatThread {
 impl ChatThread {
     pub fn blank() -> Self {
         let now = Utc::now();
-        Self { id: Uuid::new_v4().to_string(), title: "Новый чат".into(), created_at: now, updated_at: now, messages: Vec::new() }
+        Self {
+            id: Uuid::new_v4().to_string(),
+            title: "Новый чат".into(),
+            created_at: now,
+            updated_at: now,
+            messages: Vec::new(),
+        }
     }
 
     pub fn add_message(&mut self, message: ChatMessage) {
-        if matches!(message.role, Role::User) && self.messages.iter().all(|m| !matches!(m.role, Role::User)) {
+        if matches!(message.role, Role::User)
+            && self.messages.iter().all(|m| !matches!(m.role, Role::User))
+        {
             self.title = message.content.chars().take(36).collect::<String>();
-            if message.content.chars().count() > 36 { self.title.push('…'); }
+            if message.content.chars().count() > 36 {
+                self.title.push('…');
+            }
         }
         self.updated_at = Utc::now();
         self.messages.push(message);
@@ -112,20 +138,29 @@ impl AppStore {
             legacy
         } else {
             PathBuf::from(std::env::var_os("LOCALAPPDATA").context("Нет LOCALAPPDATA")?)
-                .join("LocalPC-Agent").join("UserData")
+                .join("LocalPC-Agent")
+                .join("UserData")
         };
         let chats_dir = root.join("chats");
         fs::create_dir_all(&chats_dir).context("Не удалось создать папку истории")?;
         let memory_path = root.join("memory.md");
         let settings_path = root.join("settings.json");
         if !memory_path.exists() {
-            fs::write(&memory_path, "# Память LocalPC Agent\n\nДобавляй сюда факты и предпочтения, которые помощник должен помнить между чатами.\n")?;
+            fs::write(
+                &memory_path,
+                "# Память LocalPC Agent\n\nДобавляй сюда факты и предпочтения, которые помощник должен помнить между чатами.\n",
+            )?;
         }
-        Ok(Self { chats_dir, memory_path, settings_path })
+        Ok(Self {
+            chats_dir,
+            memory_path,
+            settings_path,
+        })
     }
 
     pub fn load_settings(&self) -> AppSettings {
-        fs::read(&self.settings_path).ok()
+        fs::read(&self.settings_path)
+            .ok()
             .and_then(|bytes| serde_json::from_slice::<AppSettings>(&bytes).ok())
             .unwrap_or_default()
     }
@@ -136,12 +171,14 @@ impl AppStore {
     }
 
     pub fn load_chats(&self) -> Vec<ChatThread> {
-        let mut chats = fs::read_dir(&self.chats_dir).into_iter().flatten()
+        let mut chats = fs::read_dir(&self.chats_dir)
+            .into_iter()
+            .flatten()
             .flatten()
             .filter_map(|entry| fs::read(entry.path()).ok())
             .filter_map(|bytes| serde_json::from_slice::<ChatThread>(&bytes).ok())
             .collect::<Vec<_>>();
-        chats.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        chats.sort_by_key(|chat| std::cmp::Reverse(chat.updated_at));
         chats
     }
 
@@ -161,8 +198,14 @@ impl AppStore {
 
     pub fn append_memory_note(&self, note: &str) -> Result<()> {
         let mut memory = self.read_memory();
-        if !memory.ends_with('\n') { memory.push('\n'); }
-        memory.push_str(&format!("\n## {}\n{}\n", Utc::now().format("%Y-%m-%d %H:%M"), note.trim()));
+        if !memory.ends_with('\n') {
+            memory.push('\n');
+        }
+        memory.push_str(&format!(
+            "\n## {}\n{}\n",
+            Utc::now().format("%Y-%m-%d %H:%M"),
+            note.trim()
+        ));
         self.save_memory(&memory)
     }
 }

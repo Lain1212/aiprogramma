@@ -1,0 +1,264 @@
+use anyhow::{Context, Result, anyhow, bail};
+use reqwest::{Client, Response};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::time::timeout;
+
+#[derive(Clone, Serialize, Debug)]
+pub struct ApiMessage {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Default)]
+struct Stream {
+    pending: Vec<u8>,
+    data: String,
+    visible: bool,
+    reasoning: bool,
+    finished: bool,
+}
+impl Stream {
+    fn dispatch(&mut self, emit: &mut impl FnMut(String)) -> Result<()> {
+        let data = std::mem::take(&mut self.data);
+        if data.trim().is_empty() {
+            return Ok(());
+        }
+        if data.trim() == "[DONE]" {
+            self.finished = true;
+            return Ok(());
+        }
+        let v: Value = serde_json::from_str(&data).context("Повреждено событие SSE")?;
+        if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
+            bail!("llama.cpp: {}", e.get("message").unwrap_or(e))
+        }
+        let choice = &v["choices"][0];
+        let delta = &choice["delta"];
+        if delta["reasoning_content"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+        {
+            self.reasoning = true
+        }
+        if let Some(token) = delta["content"]
+            .as_str()
+            .or_else(|| choice["message"]["content"].as_str())
+            .or_else(|| choice["text"].as_str())
+        {
+            if !token.trim().is_empty() {
+                self.visible = true
+            }
+            if !token.is_empty() {
+                emit(token.to_owned())
+            }
+        }
+        if choice["finish_reason"].is_string() {
+            self.finished = true
+        }
+        Ok(())
+    }
+    fn feed(&mut self, bytes: &[u8], emit: &mut impl FnMut(String)) -> Result<()> {
+        self.pending.extend_from_slice(bytes);
+        while let Some(i) = self.pending.iter().position(|b| *b == b'\n') {
+            let raw = self.pending.drain(..=i).collect::<Vec<_>>();
+            let line = std::str::from_utf8(&raw)?.trim_end_matches(['\n', '\r']);
+            if line.is_empty() {
+                self.dispatch(emit)?
+            } else if let Some(s) = line.strip_prefix("data:") {
+                if !self.data.is_empty() {
+                    if serde_json::from_str::<Value>(&self.data).is_ok() {
+                        self.dispatch(emit)?
+                    } else {
+                        self.data.push('\n')
+                    }
+                }
+                self.data.push_str(s.trim_start());
+                if self.data.trim() == "[DONE]" {
+                    self.dispatch(emit)?
+                }
+            }
+            if self.finished {
+                break;
+            }
+        }
+        if self.pending.len() + self.data.len() > 4 * 1024 * 1024 {
+            bail!("Событие SSE слишком велико")
+        }
+        Ok(())
+    }
+    fn finish(mut self, emit: &mut impl FnMut(String)) -> Result<()> {
+        if !self.finished {
+            self.feed(b"\n\n", emit)?
+        }
+        if !self.finished {
+            bail!("Сервер закрыл поток до завершения ответа")
+        }
+        if !self.visible {
+            if self.reasoning {
+                bail!("Модель вернула только рассуждения. Увеличьте контекст.")
+            }
+            bail!("Модель завершила запрос без текста")
+        }
+        Ok(())
+    }
+}
+async fn checked(mut res: Response) -> Result<Response> {
+    if res.status().is_success() {
+        return Ok(res);
+    }
+    let code = res.status();
+    let mut body = Vec::new();
+    while body.len() < 8192 {
+        match timeout(Duration::from_secs(5), res.chunk()).await {
+            Ok(Ok(Some(chunk))) => body.extend_from_slice(&chunk),
+            _ => break,
+        }
+    }
+    let text = String::from_utf8_lossy(&body);
+    let obj = serde_json::from_str::<Value>(&text).unwrap_or_default();
+    let why = obj["error"]["message"].as_str().unwrap_or(&text);
+    bail!("HTTP {code}: {}", why.chars().take(700).collect::<String>())
+}
+async fn count(client: &Client, base: &str, msgs: &[ApiMessage]) -> Result<usize> {
+    let template = client
+        .post(format!("{base}/apply-template"))
+        .json(&json!({"messages":msgs,"chat_template_kwargs":{"enable_thinking":false}}))
+        .send()
+        .await?;
+    let rendered: Value = checked(template).await?.json().await?;
+    let prompt = rendered["prompt"].as_str().context("Нет шаблона")?;
+    let res = client
+        .post(format!("{base}/tokenize"))
+        .json(&json!({"content":prompt,"parse_special":true,"add_special":true}))
+        .send()
+        .await?;
+    let tokens: Value = checked(res).await?.json().await?;
+    Ok(tokens["tokens"].as_array().context("Нет токенов")?.len())
+}
+pub async fn stream(
+    client: &Client,
+    base: &str,
+    ctx: usize,
+    messages: &[ApiMessage],
+    mut emit: impl FnMut(String),
+) -> Result<()> {
+    let mut msgs = messages.to_vec();
+    if msgs.len() < 2 {
+        bail!("Нет сообщения для отправки")
+    }
+    let used = loop {
+        let n = match timeout(Duration::from_secs(10), count(client, base, &msgs)).await {
+            Ok(Ok(n)) => n,
+            _ => msgs.iter().map(|m| m.content.chars().count() + 8).sum(),
+        };
+        if n + 128 <= ctx {
+            break n;
+        }
+        if msgs.len() > 2 {
+            msgs.remove(1);
+            while msgs.len() > 2 && msgs[1].role == "assistant" {
+                msgs.remove(1);
+            }
+        } else if msgs[0].content.chars().count() > 80 {
+            msgs[0].content = "Ты LocalPC Agent. Отвечай по-русски кратко и по существу.".into();
+        } else {
+            bail!(
+                "Сообщение не помещается в контекст {ctx}. Сократите запрос или увеличьте контекст."
+            )
+        }
+    };
+    let body = json!({"model":"local-model","messages":msgs,"stream":true,"temperature":0.65,
+        "max_tokens":(ctx-used-32).min(1024),"chat_template_kwargs":{"enable_thinking":false}});
+    let response = client
+        .post(format!("{base}/v1/chat/completions"))
+        .json(&body)
+        .send()
+        .await
+        .context("Нет ответа от llama-server")?;
+    let mut res = checked(response).await?;
+    let mut state = Stream::default();
+    while !state.finished {
+        match res.chunk().await {
+            Ok(Some(bytes)) => state.feed(&bytes, &mut emit)?,
+            Ok(None) => break,
+            Err(_) => {
+                return Err(anyhow!(
+                    "Оборван HTTP-поток llama-server. Проверьте память и журнал."
+                ));
+            }
+        }
+    }
+    state.finish(&mut emit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn split_utf8_and_keepalive() -> Result<()> {
+        let body = ": ping\r\n\r\ndata: {\"choices\":[{\"delta\":{\"reasoning_content\":\"скрыто\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"Привет 🐈\"}}]}\r\n\r\ndata: [DONE]";
+        let mut s = Stream::default();
+        let mut text = String::new();
+        let mut out = |t: String| text.push_str(&t);
+        for b in body.as_bytes() {
+            s.feed(&[*b], &mut out)?;
+        }
+        s.finish(&mut out)?;
+        assert_eq!(text, "Привет 🐈");
+        Ok(())
+    }
+    #[test]
+    fn truncated_and_empty_are_errors() {
+        for data in [
+            "data: [DONE]\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+            "data: {\"choices\":",
+            "data: {\"error\":{\"message\":\"cancelled\"}}\n\n",
+        ] {
+            let mut s = Stream::default();
+            assert!(
+                s.feed(data.as_bytes(), &mut |_| {})
+                    .and_then(|_| s.finish(&mut |_| {}))
+                    .is_err()
+            );
+        }
+    }
+    #[test]
+    fn final_event_without_done() -> Result<()> {
+        let mut s = Stream::default();
+        s.feed(b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",&mut |_|{})?;
+        s.finish(&mut |_| {})
+    }
+
+    fn mock(response: &'static [u8]) -> String {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut buf = [0; 8192];
+                let _ = socket.read(&mut buf);
+                socket.write_all(response).unwrap();
+            }
+        });
+        format!("http://{addr}")
+    }
+    #[test]
+    fn http_body_and_chunk_disconnect() {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let client=Client::builder().no_proxy().build().unwrap();
+            let msgs=[ApiMessage{role:"system".into(),content:"ok".into()},ApiMessage{role:"user".into(),content:"test".into()}];
+            let base=mock(b"HTTP/1.1 503 Busy\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"slot unavailable\"}}");
+            let e=stream(&client,&base,512,&msgs,|_|{}).await.unwrap_err().to_string();
+            assert!(e.contains("503")&&e.contains("slot unavailable"),"{e}");
+            let base=mock(b"HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n80\r\ndata: {");
+            let e=stream(&client,&base,512,&msgs,|_|{}).await.unwrap_err().to_string();
+            assert!(e.contains("Оборван"),"{e}");
+        })
+    }
+}

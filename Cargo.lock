@@ -1658,7 +1658,9 @@ dependencies = [
  "serde_json",
  "sha2",
  "sysinfo",
+ "tokio",
  "uuid",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

@@ -17,3 +17,5 @@ uuid = { version = "1.0", features = ["v4", "serde"] }
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
 nvml-wrapper = "0.13"
 sha2 = "0.10"
+tokio = { version = "1", features = ["rt", "time"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_Security", "Win32_System_Threading"] }
