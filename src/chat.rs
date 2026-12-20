@@ -233,7 +233,9 @@ mod tests {
     fn length_finish_reason_is_reported_as_truncated() -> Result<()> {
         let mut s = Stream::default();
         s.feed(
-            b"data: {\\"choices\\":[{\\"delta\\":{\\"content\\":\\"partial\\"},\\"finish_reason\\":\\"length\\"}]}\\n\\n",
+            br#"data: {"choices":[{"delta":{"content":"partial"},"finish_reason":"length"}]}
+
+"#,
             &mut |_| {},
         )?;
         let error = s.finish(&mut |_| {}).unwrap_err().to_string();
