@@ -177,9 +177,9 @@ impl Model {
             };
             (
                 if tight {
-                    1024
+                    4096
                 } else if ram < 12. {
-                    2048
+                    4096
                 } else {
                     8192
                 },
@@ -201,8 +201,10 @@ impl Model {
             batch: if tight { 32 } else { 128 },
             threads,
         };
+        let second_ctx = (first.ctx / 2).clamp(512, 4096);
+        let third_ctx = (second_ctx / 2).clamp(512, 2048);
         let second = Plan {
-            ctx: (first.ctx / 2).clamp(512, 1024),
+            ctx: second_ctx,
             gpu: gpu / 2,
             cpu_moe: if self.moe && gpu > 1 { layers } else { 0 },
             batch: 16,
@@ -211,6 +213,13 @@ impl Model {
         let mut plans = vec![
             first,
             second,
+            Plan {
+                ctx: third_ctx,
+                gpu: 0,
+                cpu_moe: 0,
+                batch: 16,
+                threads,
+            },
             Plan {
                 ctx: 512,
                 gpu: 0,
@@ -236,11 +245,15 @@ mod tests {
             moe: true,
         };
         let plans = m.plans(11., 7., None);
-        assert_eq!(plans.len(), 3);
-        assert_eq!(plans[0].ctx, 1024);
+        assert_eq!(plans.len(), 4);
+        assert_eq!(plans[0].ctx, 4096);
+        assert_eq!(plans[1].ctx, 2048);
+        assert_eq!(plans[2].ctx, 1024);
+        assert_eq!(plans[3].ctx, 512);
         assert!(plans[0].gpu > 0 && plans[0].cpu_moe > 0 && plans[0].cpu_moe < 40);
         assert!(plans[1].gpu < plans[0].gpu && plans[1].cpu_moe > plans[0].cpu_moe);
         assert_eq!(plans[2].gpu, 0);
+        assert_eq!(plans[3].gpu, 0);
         assert!(m.plans(11., 0., None).iter().all(|p| p.gpu == 0));
     }
     #[test]
