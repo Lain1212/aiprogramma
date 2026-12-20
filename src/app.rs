@@ -236,7 +236,7 @@ impl LocalPcAgent {
         self.pending_tool_chat = None;
         let output = if approved {
             tool.execute()
-                .map(|text| format!("Инструмент успешно выполнен.\\n{text}"))
+                .map(|text| format!("Инструмент успешно выполнен.\n{text}"))
                 .unwrap_or_else(|error| format!("Ошибка выполнения инструмента: {error:#}"))
         } else {
             "Пользователь отклонил выполнение этого действия. Не повторяй его; предложи безопасный следующий шаг.".into()
@@ -280,7 +280,7 @@ impl LocalPcAgent {
         messages.push(ApiMessage {
             role: "user".into(),
             content: format!(
-                "Результат выполнения локального инструмента:\\n{}\\n\\nПродолжай исходную задачу. При необходимости запроси следующий инструмент. Когда данных достаточно, дай полный итоговый ответ. Не повторяй уже выполненную операцию.",
+                "Результат выполнения локального инструмента:\n{}\n\nПродолжай исходную задачу. При необходимости запроси следующий инструмент. Когда данных достаточно, дай полный итоговый ответ. Не повторяй уже выполненную операцию.",
                 tool_output
             ),
         });
@@ -650,14 +650,14 @@ impl LocalPcAgent {
                             self.pending_tool_response = response;
                             if tool.requires_confirmation() {
                                 if let Some(id) = tool_chat.as_deref() {
-                                    self.set_tool_status_message(id, &format!("Ожидает подтверждения: {}\\nПодтвердите действие в отдельном окне.", tool.summary()));
+                                    self.set_tool_status_message(id, &format!("Ожидает подтверждения: {}\nПодтвердите действие в отдельном окне.", tool.summary()));
                                 }
                                 self.pending_tool = Some(tool);
                                 self.pending_tool_chat = tool_chat;
                                 self.status = "Ожидается подтверждение действия".into();
                             } else {
                                 if let Some(id) = tool_chat.as_deref() {
-                                    self.set_tool_status_message(id, &format!("Выполняю операцию чтения: {}\\nПродолжаю анализ…", tool.summary()));
+                                    self.set_tool_status_message(id, &format!("Выполняю операцию чтения: {}\nПродолжаю анализ…", tool.summary()));
                                 }
                                 self.complete_tool_action(tool, tool_chat, true);
                             }
