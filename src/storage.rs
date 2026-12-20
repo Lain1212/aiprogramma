@@ -205,12 +205,6 @@ impl AppStore {
         fs::write(&self.memory_path, content).context("Не удалось сохранить память")
     }
 
-    #[cfg(test)]
-    #[test]
-    fn default_settings_use_8192_context() {
-        assert_eq!(AppSettings::default().context_size, 8192);
-    }
-
     pub fn append_memory_note(&self, note: &str) -> Result<()> {
         let mut memory = self.read_memory();
         if !memory.ends_with('\n') {
@@ -222,5 +216,15 @@ impl AppStore {
             note.trim()
         ));
         self.save_memory(&memory)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_settings_use_8192_context() {
+        assert_eq!(AppSettings::default().context_size, 8192);
     }
 }
