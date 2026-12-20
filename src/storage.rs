@@ -33,7 +33,7 @@ impl Default for AppSettings {
             model_path,
             llama_server_path: String::new(),
             manual: false,
-            context_size: 1024,
+            context_size: 8192,
             gpu_layers: 0,
             auto_stop_minutes: 15,
         }
@@ -203,6 +203,12 @@ impl AppStore {
 
     pub fn save_memory(&self, content: &str) -> Result<()> {
         fs::write(&self.memory_path, content).context("Не удалось сохранить память")
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn default_settings_use_8192_context() {
+        assert_eq!(AppSettings::default().context_size, 8192);
     }
 
     pub fn append_memory_note(&self, note: &str) -> Result<()> {
