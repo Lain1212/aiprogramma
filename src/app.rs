@@ -293,6 +293,7 @@ impl LocalPcAgent {
 
         self.agent_steps += 1;
         self.agent_context = Some(messages);
+        self.set_tool_status_message(&chat_id, "Ожидаю ответ…");
         self.reply_chat = Some(chat_id);
         self.generating = true;
         self.error = None;
