@@ -188,6 +188,15 @@ impl AppStore {
         fs::write(path, bytes).context("Не удалось сохранить чат")
     }
 
+    pub fn delete_chat(&self, id: &str) -> Result<()> {
+        let id = Uuid::parse_str(id).context("Некорректный ID чата")?;
+        let path = self.chats_dir.join(format!("{id}.json"));
+        if path.exists() {
+            fs::remove_file(path).context("Не удалось удалить файл истории")?;
+        }
+        Ok(())
+    }
+
     pub fn read_memory(&self) -> String {
         fs::read_to_string(&self.memory_path).unwrap_or_default()
     }
