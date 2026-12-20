@@ -314,9 +314,13 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(parsed, Some(ToolCall::CreateDirectory { .. })));
-        assert!(parse_tool_call("Начну с изучения структуры проекта.\\n<localpc_tool>{\\"action\\":\\"list_directory\\",\\"path\\":\\"D:\\\\\\\\AI\\\\\\\\LocalPC-Agent\\"}</localpc_tool>\\nСейчас продолжу.")
-            .unwrap()
-            .is_some());
+        assert!(parse_tool_call(
+            r#"Начну с изучения структуры проекта.
+<localpc_tool>{"action":"list_directory","path":"D:\\AI\\LocalPC-Agent"}</localpc_tool>
+Сейчас продолжу."#
+        )
+        .unwrap()
+        .is_some());
         assert!(parse_tool_call("Обычный ответ без инструмента")
             .unwrap()
             .is_none());
