@@ -247,6 +247,18 @@ fn allowed_roots() -> Result<Vec<PathBuf>> {
     {
         roots.push(root);
     }
+
+    // Allow the user's LocalPC Agent workspace without granting access to the whole D: drive.
+    // Override this exact workspace path with LOCALPC_AGENT_WORKSPACE if needed.
+    let workspace = env::var_os("LOCALPC_AGENT_WORKSPACE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"D:\AI\LocalPC-Agent"));
+    if workspace.is_dir()
+        && let Ok(root) = fs::canonicalize(&workspace)
+        && !roots.contains(&root)
+    {
+        roots.push(root);
+    }
     Ok(roots)
 }
 
@@ -263,7 +275,7 @@ fn checked_path(raw: &str) -> Result<PathBuf> {
     let roots = allowed_roots()?;
     if !roots.iter().any(|root| canonical_ancestor.starts_with(root)) {
         bail!(
-            "Доступ разрешён только внутри папки пользователя ({}) или папки приложения. Запрошено: {}",
+            "Доступ разрешён внутри профиля пользователя, папки приложения или настроенной рабочей папки ({}). Запрошено: {}",
             roots.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "),
             path.display()
         );
