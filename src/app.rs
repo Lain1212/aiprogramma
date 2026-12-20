@@ -269,13 +269,6 @@ impl LocalPcAgent {
             self.error = Some("Не удалось продолжить цепочку инструментов: отсутствует вызов инструмента.".into());
             return;
         };
-        if self.agent_steps >= 8 {
-            self.agent_context = None;
-            self.set_tool_status_message(&chat_id, "Достигнут лимит в 8 последовательных операций агента. Разбейте задачу на несколько запросов.");
-            self.error = Some("Агент остановлен после 8 операций за один запрос.".into());
-            return;
-        }
-
         messages.push(ApiMessage { role: "assistant".into(), content: tool_response });
         messages.push(ApiMessage {
             role: "user".into(),
@@ -538,7 +531,7 @@ impl LocalPcAgent {
 
     fn send_message(&mut self) {
         let prompt = self.input.trim().to_owned();
-        if prompt.is_empty() || self.generating {
+        if prompt.is_empty() || self.generating || self.pending_tool.is_some() {
             return;
         }
         self.input.clear();
@@ -647,6 +640,16 @@ impl LocalPcAgent {
 
                     match parsed_tool {
                         Some(Ok(Some(tool))) => {
+                            if self.agent_steps >= 8 {
+                                self.agent_context = None;
+                                self.pending_tool_response = None;
+                                if let Some(id) = tool_chat.as_deref() {
+                                    self.set_tool_status_message(id, "Достигнут лимит в 8 последовательных операций агента. Отправьте новый запрос, чтобы продолжить.");
+                                }
+                                self.error = Some("Агент остановлен до выполнения следующего действия: лимит 8 операций за один запрос.".into());
+                                self.status = "Лимит операций агента достигнут".into();
+                                continue;
+                            }
                             self.pending_tool_response = response;
                             if tool.requires_confirmation() {
                                 if let Some(id) = tool_chat.as_deref() {
