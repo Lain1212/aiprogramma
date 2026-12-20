@@ -29,6 +29,7 @@ pub struct LocalPcAgent {
     active_chat_id: String,
     confirm_delete_chat: Option<String>,
     pending_tool: Option<ToolCall>,
+    pending_tool_chat: Option<String>,
     input: String,
     memory_text: String,
     show_memory: bool,
@@ -84,6 +85,7 @@ impl LocalPcAgent {
             active_chat_id,
             confirm_delete_chat: None,
             pending_tool: None,
+            pending_tool_chat: None,
             input: String::new(),
             memory_text,
             show_memory: false,
@@ -191,6 +193,7 @@ impl LocalPcAgent {
 
     fn draw_tool_confirmation(&mut self, ctx: &egui::Context) {
         let Some(tool) = self.pending_tool.clone() else { return; };
+        let chat_id = self.pending_tool_chat.clone();
         egui::Window::new("Подтверждение действия агента")
             .collapsible(false)
             .resizable(false)
@@ -202,10 +205,11 @@ impl LocalPcAgent {
                 ui.horizontal(|ui| {
                     if ui.button("Подтвердить и выполнить").clicked() {
                         self.pending_tool = None;
+                        self.pending_tool_chat = None;
                         let result = tool.execute()
                             .map(|s| format!("✓ {}", s))
                             .unwrap_or_else(|e| format!("Не удалось выполнить действие: {e:#}"));
-                        if let Some(chat) = self.chats.iter_mut().find(|c| Some(&c.id) == self.reply_chat.as_ref()) {
+                        if let Some(chat) = self.chats.iter_mut().find(|c| Some(&c.id) == chat_id.as_ref()) {
                             if let Some(message) = chat.messages.last_mut() {
                                 message.content = result;
                                 message.interrupted = false;
@@ -218,7 +222,8 @@ impl LocalPcAgent {
                     }
                     if ui.button("Отклонить").clicked() {
                         self.pending_tool = None;
-                        if let Some(chat) = self.chats.iter_mut().find(|c| Some(&c.id) == self.reply_chat.as_ref()) {
+                        self.pending_tool_chat = None;
+                        if let Some(chat) = self.chats.iter_mut().find(|c| Some(&c.id) == chat_id.as_ref()) {
                             if let Some(message) = chat.messages.last_mut() {
                                 message.content = "Действие отменено пользователем.".into();
                                 message.interrupted = false;
@@ -554,6 +559,7 @@ impl LocalPcAgent {
                     }
                 }
                 RuntimeEvent::Complete(result) => {
+                    let tool_chat = self.reply_chat.clone();
                     let tool_call = if result.is_ok() {
                         self.chats.iter()
                             .find(|c| Some(&c.id) == self.reply_chat.as_ref())
@@ -563,13 +569,14 @@ impl LocalPcAgent {
                     let err = result.err();
                     self.finish_reply(err.as_deref());
                     if let Some(tool) = tool_call {
-                        if let Some(chat) = self.chats.iter_mut().find(|c| Some(&c.id) == self.reply_chat.as_ref()) {
+                        if let Some(chat) = self.chats.iter_mut().find(|c| Some(&c.id) == tool_chat.as_ref()) {
                             if let Some(message) = chat.messages.last_mut() {
                                 message.content = "Ожидает подтверждения действия…".into();
                             }
                             let _ = self.store.save_chat(chat);
                         }
                         self.pending_tool = Some(tool);
+                        self.pending_tool_chat = tool_chat;
                         self.status = "Ожидается подтверждение действия".into();
                     }
                     self.status = if err.as_deref() == Some("Ответ остановлен пользователем")
