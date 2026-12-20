@@ -18,6 +18,7 @@ struct Stream {
     visible: bool,
     reasoning: bool,
     finished: bool,
+    truncated: bool,
 }
 impl Stream {
     fn dispatch(&mut self, emit: &mut impl FnMut(String)) -> Result<()> {
@@ -53,8 +54,9 @@ impl Stream {
                 emit(token.to_owned())
             }
         }
-        if choice["finish_reason"].is_string() {
-            self.finished = true
+        if let Some(reason) = choice["finish_reason"].as_str() {
+            self.truncated = reason == "length";
+            self.finished = true;
         }
         Ok(())
     }
@@ -93,6 +95,9 @@ impl Stream {
         }
         if !self.finished {
             bail!("Сервер закрыл поток до завершения ответа")
+        }
+        if self.truncated {
+            bail!("Ответ достиг лимита генерации токенов. Увеличьте контекст или попросите модель продолжить.");
         }
         if !self.visible {
             if self.reasoning {
@@ -169,7 +174,7 @@ pub async fn stream(
         }
     };
     let body = json!({"model":"local-model","messages":msgs,"stream":true,"temperature":0.65,
-        "max_tokens":(ctx-used-32).min(1024),"chat_template_kwargs":{"enable_thinking":false}});
+        "max_tokens":(ctx-used-32).min(8192),"chat_template_kwargs":{"enable_thinking":false}});
     let response = client
         .post(format!("{base}/v1/chat/completions"))
         .json(&body)
@@ -224,6 +229,18 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn length_finish_reason_is_reported_as_truncated() -> Result<()> {
+        let mut s = Stream::default();
+        s.feed(
+            b"data: {\\"choices\\":[{\\"delta\\":{\\"content\\":\\"partial\\"},\\"finish_reason\\":\\"length\\"}]}\\n\\n",
+            &mut |_| {},
+        )?;
+        let error = s.finish(&mut |_| {}).unwrap_err().to_string();
+        assert!(error.contains("лимита генерации"), "{error}");
+        Ok(())
+    }
+
     #[test]
     fn final_event_without_done() -> Result<()> {
         let mut s = Stream::default();
