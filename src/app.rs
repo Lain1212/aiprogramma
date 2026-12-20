@@ -26,6 +26,7 @@ pub struct LocalPcAgent {
     settings: AppSettings,
     chats: Vec<ChatThread>,
     active_chat_id: String,
+    confirm_delete_chat: Option<String>,
     input: String,
     memory_text: String,
     show_memory: bool,
@@ -79,6 +80,7 @@ impl LocalPcAgent {
             settings,
             chats,
             active_chat_id,
+            confirm_delete_chat: None,
             input: String::new(),
             memory_text,
             show_memory: false,
@@ -136,6 +138,52 @@ impl LocalPcAgent {
         self.active_chat_id = chat.id.clone();
         self.chats.insert(0, chat);
         self.save_active_chat();
+    }
+
+    fn delete_chat(&mut self, id: &str) {
+        if self.generating && self.reply_chat.as_deref() == Some(id) {
+            self.error = Some("Нельзя удалить чат, пока модель отвечает в нём.".into());
+            return;
+        }
+        match self.store.delete_chat(id) {
+            Ok(()) => {
+                self.chats.retain(|chat| chat.id != id);
+                if self.active_chat_id == id {
+                    if let Some(chat) = self.chats.first() {
+                        self.active_chat_id = chat.id.clone();
+                    } else {
+                        let chat = ChatThread::blank();
+                        self.active_chat_id = chat.id.clone();
+                        self.chats.push(chat);
+                        self.save_active_chat();
+                    }
+                }
+                self.status = "Чат удалён".into();
+                self.confirm_delete_chat = None;
+            }
+            Err(error) => self.error = Some(format!("Не удалось удалить чат: {error:#}")),
+        }
+    }
+
+    fn draw_delete_chat_dialog(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.confirm_delete_chat.clone() else { return; };
+        let title = self.chats.iter().find(|chat| chat.id == id)
+            .map(|chat| chat.title.clone()).unwrap_or_else(|| "Новый чат".into());
+        egui::Window::new("Удалить чат?")
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(format!("Удалить «{title}»? История этого чата будет удалена с диска."));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Удалить").clicked() {
+                        self.delete_chat(&id);
+                    }
+                    if ui.button("Отмена").clicked() {
+                        self.confirm_delete_chat = None;
+                    }
+                });
+            });
     }
 
     fn select_model(&mut self) -> bool {
@@ -553,26 +601,34 @@ impl LocalPcAgent {
                     .id_salt("chat_history")
                     .show(ui, |ui| {
                         let mut selected = None;
-                        for chat in &self.chats {
-                            let active = chat.id == self.active_chat_id;
-                            let title = if chat.title.is_empty() {
-                                "Новый чат"
-                            } else {
-                                chat.title.as_str()
-                            };
-                            let button = egui::Button::new(RichText::new(title).color(if active {
-                                Color32::WHITE
-                            } else {
-                                MUTED
-                            }))
-                            .fill(if active { CARD } else { Color32::TRANSPARENT })
-                            .stroke(egui::Stroke::NONE);
-                            if ui.add_sized([ui.available_width(), 34.0], button).clicked() {
-                                selected = Some(chat.id.clone());
-                            }
+                        let mut delete_requested = None;
+                        let rows = self.chats.iter().map(|chat| {
+                            (chat.id.clone(), chat.title.clone(), chat.id == self.active_chat_id,
+                             self.generating && self.reply_chat.as_deref() == Some(chat.id.as_str()))
+                        }).collect::<Vec<_>>();
+                        for (id, title, active, busy) in rows {
+                            ui.horizontal(|ui| {
+                                let label = if title.is_empty() { "Новый чат" } else { &title };
+                                let button = egui::Button::new(RichText::new(label).color(if active {
+                                    Color32::WHITE
+                                } else {
+                                    MUTED
+                                }))
+                                .fill(if active { CARD } else { Color32::TRANSPARENT })
+                                .stroke(egui::Stroke::NONE);
+                                if ui.add_sized([ui.available_width() - 30.0, 34.0], button).clicked() {
+                                    selected = Some(id.clone());
+                                }
+                                if ui.add_enabled(!busy, egui::Button::new("×")).on_hover_text("Удалить чат").clicked() {
+                                    delete_requested = Some(id.clone());
+                                }
+                            });
                         }
                         if let Some(id) = selected {
                             self.active_chat_id = id;
+                        }
+                        if let Some(id) = delete_requested {
+                            self.confirm_delete_chat = Some(id);
                         }
                     });
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -931,6 +987,7 @@ impl eframe::App for LocalPcAgent {
         self.draw_memory_window(ctx);
         self.draw_settings_window(ctx);
         self.draw_engine_window(ctx);
+        self.draw_delete_chat_dialog(ctx);
         ctx.request_repaint_after(Duration::from_millis(if self.generating {
             45
         } else {
