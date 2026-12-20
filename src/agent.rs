@@ -226,7 +226,7 @@ fn expand_path(raw: &str) -> Result<PathBuf> {
 
     let path = PathBuf::from(value);
     if !path.is_absolute() {
-        bail!("Нужен абсолютный путь или один из плейсхолдеров {DESKTOP}, {DOCUMENTS}, {DOWNLOADS}, {USERPROFILE}");
+        bail!("Нужен абсолютный путь или один из плейсхолдеров {{DESKTOP}}, {{DOCUMENTS}}, {{DOWNLOADS}}, {{USERPROFILE}}");
     }
     if path.components().any(|component| matches!(component, Component::ParentDir)) {
         bail!("Относительные переходы '..' в путях запрещены");
