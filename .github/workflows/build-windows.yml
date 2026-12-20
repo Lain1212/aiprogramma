@@ -1,0 +1,41 @@
+
+name: Build Windows EXE
+
+on:
+  push:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Get source code
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build application
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Prepare EXE
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          Copy-Item "target/x86_64-pc-windows-msvc/release/local-pc-agent.exe" "artifacts/LocalPC-Agent.exe"
+
+      - name: Upload EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocalPC-Agent-windows-x64
+          path: artifacts/LocalPC-Agent.exe
+          if-no-files-found: error
+          retention-days: 7
