@@ -991,7 +991,7 @@ impl LocalPcAgent {
                                             self.settings.context_size
                                         ))
                                         .show_ui(ui, |ui| {
-                                            for value in [1024, 2048, 3072, 4096] {
+                                            for value in [1024, 2048, 4096, 8192] {
                                                 ui.selectable_value(
                                                     &mut self.settings.context_size,
                                                     value,
