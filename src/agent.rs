@@ -34,8 +34,8 @@ pub fn parse_tool_call(text: &str) -> Result<Option<ToolCall>> {
         .find(END)
         .context("Команда агента не закрыта маркером </localpc_tool>")?;
     let end = body_start + relative_end;
-    if !text[..start].trim().is_empty() || !text[end + END.len()..].trim().is_empty() {
-        bail!("Команда инструмента должна быть единственным содержимым ответа модели");
+    if text[end + END.len()..].contains(START) {
+        bail!("В одном ответе допускается только один вызов инструмента");
     }
     if text[body_start..end].len() > 256 * 1024 {
         bail!("Команда инструмента слишком большая");
@@ -46,6 +46,12 @@ pub fn parse_tool_call(text: &str) -> Result<Option<ToolCall>> {
 }
 
 impl ToolCall {
+    /// Read-only operations are safe to run without an extra confirmation.
+    /// Any operation that changes the filesystem must be explicitly approved.
+    pub fn requires_confirmation(&self) -> bool {
+        !matches!(self, Self::ListDirectory { .. } | Self::ReadFile { .. })
+    }
+
     pub fn summary(&self) -> String {
         match self {
             Self::CreateDirectory { path } => {
@@ -308,6 +314,9 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(parsed, Some(ToolCall::CreateDirectory { .. })));
+        assert!(parse_tool_call("Начну с изучения структуры проекта.\\n<localpc_tool>{\\"action\\":\\"list_directory\\",\\"path\\":\\"D:\\\\\\\\AI\\\\\\\\LocalPC-Agent\\"}</localpc_tool>\\nСейчас продолжу.")
+            .unwrap()
+            .is_some());
         assert!(parse_tool_call("Обычный ответ без инструмента")
             .unwrap()
             .is_none());
