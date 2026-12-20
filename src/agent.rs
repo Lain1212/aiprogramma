@@ -327,11 +327,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_mixed_or_malformed_tool_output() {
+    fn accepts_preamble_but_rejects_unknown_actions() {
         assert!(parse_tool_call(
             r#"Сейчас создам <localpc_tool>{"action":"create_directory","path":"{DESKTOP}\\x"}</localpc_tool>"#
         )
-        .is_err());
+        .unwrap()
+        .is_some());
         assert!(parse_tool_call(
             r#"<localpc_tool>{"action":"execute_shell","command":"whoami"}</localpc_tool>"#
         )
