@@ -1,4 +1,5 @@
 use crate::{
+    agent::{self, ToolCall},
     chat::ApiMessage,
     engine, memory, model,
     monitor::{ResourceMonitor, ResourceSnapshot},
@@ -27,6 +28,7 @@ pub struct LocalPcAgent {
     chats: Vec<ChatThread>,
     active_chat_id: String,
     confirm_delete_chat: Option<String>,
+    pending_tool: Option<ToolCall>,
     input: String,
     memory_text: String,
     show_memory: bool,
@@ -81,6 +83,7 @@ impl LocalPcAgent {
             chats,
             active_chat_id,
             confirm_delete_chat: None,
+            pending_tool: None,
             input: String::new(),
             memory_text,
             show_memory: false,
@@ -181,6 +184,48 @@ impl LocalPcAgent {
                     }
                     if ui.button("Отмена").clicked() {
                         self.confirm_delete_chat = None;
+                    }
+                });
+            });
+    }
+
+    fn draw_tool_confirmation(&mut self, ctx: &egui::Context) {
+        let Some(tool) = self.pending_tool.clone() else { return; };
+        egui::Window::new("Подтверждение действия агента")
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label("Модель просит выполнить действие на этом компьютере:");
+                ui.add_space(8.0);
+                ui.label(RichText::new(tool.summary()).strong());
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Подтвердить и выполнить").clicked() {
+                        self.pending_tool = None;
+                        let result = tool.execute()
+                            .map(|s| format!("✓ {}", s))
+                            .unwrap_or_else(|e| format!("Не удалось выполнить действие: {e:#}"));
+                        if let Some(chat) = self.chats.iter_mut().find(|c| Some(&c.id) == self.reply_chat.as_ref()) {
+                            if let Some(message) = chat.messages.last_mut() {
+                                message.content = result;
+                                message.interrupted = false;
+                            }
+                            if let Err(e) = self.store.save_chat(chat) {
+                                self.error = Some(e.to_string());
+                            }
+                        }
+                        self.status = "Действие агента обработано".into();
+                    }
+                    if ui.button("Отклонить").clicked() {
+                        self.pending_tool = None;
+                        if let Some(chat) = self.chats.iter_mut().find(|c| Some(&c.id) == self.reply_chat.as_ref()) {
+                            if let Some(message) = chat.messages.last_mut() {
+                                message.content = "Действие отменено пользователем.".into();
+                                message.interrupted = false;
+                            }
+                            let _ = self.store.save_chat(chat);
+                        }
+                        self.status = "Действие отменено".into();
                     }
                 });
             });
@@ -509,8 +554,24 @@ impl LocalPcAgent {
                     }
                 }
                 RuntimeEvent::Complete(result) => {
+                    let tool_call = if result.is_ok() {
+                        self.chats.iter()
+                            .find(|c| Some(&c.id) == self.reply_chat.as_ref())
+                            .and_then(|c| c.messages.last())
+                            .and_then(|m| agent::parse_tool_call(&m.content).ok().flatten())
+                    } else { None };
                     let err = result.err();
                     self.finish_reply(err.as_deref());
+                    if let Some(tool) = tool_call {
+                        if let Some(chat) = self.chats.iter_mut().find(|c| Some(&c.id) == self.reply_chat.as_ref()) {
+                            if let Some(message) = chat.messages.last_mut() {
+                                message.content = "Ожидает подтверждения действия…".into();
+                            }
+                            let _ = self.store.save_chat(chat);
+                        }
+                        self.pending_tool = Some(tool);
+                        self.status = "Ожидается подтверждение действия".into();
+                    }
                     self.status = if err.as_deref() == Some("Ответ остановлен пользователем")
                     {
                         "Ответ остановлен"
@@ -988,6 +1049,7 @@ impl eframe::App for LocalPcAgent {
         self.draw_settings_window(ctx);
         self.draw_engine_window(ctx);
         self.draw_delete_chat_dialog(ctx);
+        self.draw_tool_confirmation(ctx);
         ctx.request_repaint_after(Duration::from_millis(if self.generating {
             45
         } else {
