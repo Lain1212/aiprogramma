@@ -181,7 +181,7 @@ impl Model {
                 } else if ram < 12. {
                     2048
                 } else {
-                    4096
+                    8192
                 },
                 gpu,
             )
@@ -195,7 +195,7 @@ impl Model {
             0
         };
         let first = Plan {
-            ctx: ctx.clamp(512, 8192),
+            ctx: ctx.clamp(512, 32768),
             gpu,
             cpu_moe,
             batch: if tight { 32 } else { 128 },
@@ -243,6 +243,30 @@ mod tests {
         assert_eq!(plans[2].gpu, 0);
         assert!(m.plans(11., 0., None).iter().all(|p| p.gpu == 0));
     }
+    #[test]
+    fn default_context_is_8192_when_memory_is_not_tight() {
+        let m = Model {
+            path: PathBuf::new(),
+            gib: 4.0,
+            layers: 32,
+            moe: false,
+        };
+        let plans = m.plans(16.0, 0.0, None);
+        assert_eq!(plans[0].ctx, 8192);
+    }
+
+    #[test]
+    fn manual_context_is_clamped_to_32768() {
+        let m = Model {
+            path: PathBuf::new(),
+            gib: 4.0,
+            layers: 32,
+            moe: false,
+        };
+        let plans = m.plans(16.0, 0.0, Some((65536, 0)));
+        assert_eq!(plans[0].ctx, 32768);
+    }
+
     #[test]
     fn missing_shard() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
