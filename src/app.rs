@@ -578,14 +578,15 @@ impl LocalPcAgent {
                         self.pending_tool = Some(tool);
                         self.pending_tool_chat = tool_chat;
                         self.status = "Ожидается подтверждение действия".into();
-                    }
-                    self.status = if err.as_deref() == Some("Ответ остановлен пользователем")
+                    } else {
+                        self.status = if err.as_deref() == Some("Ответ остановлен пользователем")
                     {
                         "Ответ остановлен"
                     } else {
                         "Модель включена"
                     }
                     .into();
+                    }
                     if let Some(e) = err
                         && e != "Ответ остановлен пользователем"
                     {
