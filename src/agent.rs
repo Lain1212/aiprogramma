@@ -199,10 +199,12 @@ fn expand_path(raw: &str) -> Result<PathBuf> {
     let profile_text = profile.to_string_lossy();
     let one_drive = env::var_os("OneDrive").map(PathBuf::from);
     let desktop = one_drive
+        .as_ref()
         .map(|p| p.join("Desktop"))
         .filter(|p| p.is_dir())
         .unwrap_or_else(|| profile.join("Desktop"));
     let documents = one_drive
+        .as_ref()
         .map(|p| p.join("Documents"))
         .filter(|p| p.is_dir())
         .unwrap_or_else(|| profile.join("Documents"));
