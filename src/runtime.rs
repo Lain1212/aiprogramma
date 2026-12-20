@@ -496,11 +496,15 @@ async fn supervise(
                     if logs.contains("stop: cancel task") {
                         break Err(anyhow::anyhow!("Сервер отменил запрос"));
                     }
-                    if request_start.elapsed().as_secs() > 3600
-                        || last.get().elapsed().as_secs() > if visible.get() { 120 } else { 600 }
+                    if request_start.elapsed().as_secs() > 7200
+                        || last.get().elapsed().as_secs() > if visible.get() { 300 } else { 1800 }
                     {
                         break Err(anyhow::anyhow!(
-                            "Нет новых токенов. Уменьшите модель или проверьте память."
+                            if visible.get() {
+                                "Модель не выдавала новых токенов 5 минут. Возможно, не хватает памяти или сервер завис."
+                            } else {
+                                "Модель не выдала первый токен за 30 минут. Проверьте llama-server.log, свободную RAM/VRAM и размер контекста."
+                            }
                         ));
                     }
                 }
