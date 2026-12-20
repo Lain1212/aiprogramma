@@ -506,7 +506,8 @@ impl LocalPcAgent {
             for pair in chat.messages.windows(2).rev() {
                 if matches!(pair[0].role, Role::User)
                     && matches!(pair[1].role, Role::Assistant)
-                    && !pair[1].interrupted
+                    && (!pair[1].interrupted
+                        || pair[1].content.contains("Ответ достиг лимита генерации токенов"))
                     && !pair[1].content.trim().is_empty()
                     && !pair[1].content.starts_with("Не получилось получить ответ:")
                 {
