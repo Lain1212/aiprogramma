@@ -30,6 +30,9 @@ pub struct LocalPcAgent {
     confirm_delete_chat: Option<String>,
     pending_tool: Option<ToolCall>,
     pending_tool_chat: Option<String>,
+    pending_tool_response: Option<String>,
+    agent_context: Option<Vec<ApiMessage>>,
+    agent_steps: usize,
     input: String,
     memory_text: String,
     show_memory: bool,
@@ -86,6 +89,9 @@ impl LocalPcAgent {
             confirm_delete_chat: None,
             pending_tool: None,
             pending_tool_chat: None,
+            pending_tool_response: None,
+            agent_context: None,
+            agent_steps: 0,
             input: String::new(),
             memory_text,
             show_memory: false,
@@ -204,36 +210,100 @@ impl LocalPcAgent {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button("Подтвердить и выполнить").clicked() {
-                        self.pending_tool = None;
-                        self.pending_tool_chat = None;
-                        let result = tool.execute()
-                            .map(|s| format!("✓ {}", s))
-                            .unwrap_or_else(|e| format!("Не удалось выполнить действие: {e:#}"));
-                        if let Some(chat) = self.chats.iter_mut().find(|c| Some(&c.id) == chat_id.as_ref()) {
-                            if let Some(message) = chat.messages.last_mut() {
-                                message.content = result;
-                                message.interrupted = false;
-                            }
-                            if let Err(e) = self.store.save_chat(chat) {
-                                self.error = Some(e.to_string());
-                            }
-                        }
-                        self.status = "Действие агента обработано".into();
+                        self.complete_tool_action(tool.clone(), chat_id.clone(), true);
                     }
                     if ui.button("Отклонить").clicked() {
-                        self.pending_tool = None;
-                        self.pending_tool_chat = None;
-                        if let Some(chat) = self.chats.iter_mut().find(|c| Some(&c.id) == chat_id.as_ref()) {
-                            if let Some(message) = chat.messages.last_mut() {
-                                message.content = "Действие отменено пользователем.".into();
-                                message.interrupted = false;
-                            }
-                            let _ = self.store.save_chat(chat);
-                        }
-                        self.status = "Действие отменено".into();
+                        self.complete_tool_action(tool.clone(), chat_id.clone(), false);
                     }
                 });
             });
+    }
+
+    fn set_tool_status_message(&mut self, chat_id: &str, text: &str) {
+        if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
+            if let Some(message) = chat.messages.last_mut() {
+                message.content = text.to_owned();
+                message.interrupted = false;
+            }
+            if let Err(error) = self.store.save_chat(chat) {
+                self.error = Some(error.to_string());
+            }
+        }
+    }
+
+    fn complete_tool_action(&mut self, tool: ToolCall, chat_id: Option<String>, approved: bool) {
+        self.pending_tool = None;
+        self.pending_tool_chat = None;
+        let output = if approved {
+            tool.execute()
+                .map(|text| format!("Инструмент успешно выполнен.\\n{text}"))
+                .unwrap_or_else(|error| format!("Ошибка выполнения инструмента: {error:#}"))
+        } else {
+            "Пользователь отклонил выполнение этого действия. Не повторяй его; предложи безопасный следующий шаг.".into()
+        };
+        if let Some(id) = chat_id.as_deref() {
+            self.set_tool_status_message(
+                id,
+                if approved { "Действие обработано. Продолжаю задачу…" } else { "Действие отклонено. Формирую ответ…" },
+            );
+        }
+        self.continue_after_tool(chat_id, output);
+    }
+
+    fn continue_after_tool(&mut self, chat_id: Option<String>, tool_output: String) {
+        let Some(chat_id) = chat_id else {
+            self.agent_context = None;
+            self.pending_tool_response = None;
+            self.error = Some("Потерян чат для продолжения работы агента.".into());
+            return;
+        };
+        let Some(mut messages) = self.agent_context.take() else {
+            self.pending_tool_response = None;
+            self.set_tool_status_message(&chat_id, "Инструмент обработан, но контекст продолжения потерян. Отправьте запрос ещё раз.");
+            self.error = Some("Не удалось продолжить цепочку инструментов: отсутствует контекст запроса.".into());
+            return;
+        };
+        let Some(tool_response) = self.pending_tool_response.take() else {
+            self.agent_context = None;
+            self.set_tool_status_message(&chat_id, "Инструмент обработан, но ответ модели для продолжения потерян.");
+            self.error = Some("Не удалось продолжить цепочку инструментов: отсутствует вызов инструмента.".into());
+            return;
+        };
+        if self.agent_steps >= 8 {
+            self.agent_context = None;
+            self.set_tool_status_message(&chat_id, "Достигнут лимит в 8 последовательных операций агента. Разбейте задачу на несколько запросов.");
+            self.error = Some("Агент остановлен после 8 операций за один запрос.".into());
+            return;
+        }
+
+        messages.push(ApiMessage { role: "assistant".into(), content: tool_response });
+        messages.push(ApiMessage {
+            role: "user".into(),
+            content: format!(
+                "Результат выполнения локального инструмента:\\n{}\\n\\nПродолжай исходную задачу. При необходимости запроси следующий инструмент. Когда данных достаточно, дай полный итоговый ответ. Не повторяй уже выполненную операцию.",
+                tool_output
+            ),
+        });
+
+        let Some(session) = self.session.as_mut() else {
+            self.agent_context = None;
+            self.set_tool_status_message(&chat_id, "Инструмент обработан, но модель выключена. Отправьте запрос ещё раз.");
+            self.error = Some("Модель недоступна для продолжения работы агента.".into());
+            return;
+        };
+        if let Err(error) = session.ask(messages.clone()) {
+            self.agent_context = None;
+            self.set_tool_status_message(&chat_id, &format!("Инструмент обработан, но продолжить ответ не удалось: {error}"));
+            self.error = Some(error.to_string());
+            return;
+        }
+
+        self.agent_steps += 1;
+        self.agent_context = Some(messages);
+        self.reply_chat = Some(chat_id);
+        self.generating = true;
+        self.error = None;
+        self.status = format!("Инструмент выполнен · продолжаю задачу ({}/8)…", self.agent_steps);
     }
 
     fn select_model(&mut self) -> bool {
@@ -502,11 +572,14 @@ impl LocalPcAgent {
             self.input = prompt;
             return;
         };
-        if let Err(e) = session.ask(messages) {
+        if let Err(e) = session.ask(messages.clone()) {
             self.error = Some(e.to_string());
             self.input = prompt;
             return;
         }
+        self.agent_context = Some(messages);
+        self.agent_steps = 0;
+        self.pending_tool_response = None;
         self.add_message(Role::User, prompt);
         self.reply_chat = Some(self.active_chat_id.clone());
         if let Some(chat) = self.active_chat_mut() {
@@ -560,37 +633,58 @@ impl LocalPcAgent {
                 }
                 RuntimeEvent::Complete(result) => {
                     let tool_chat = self.reply_chat.clone();
-                    let tool_call = if result.is_ok() {
-                        self.chats.iter()
-                            .find(|c| Some(&c.id) == self.reply_chat.as_ref())
-                            .and_then(|c| c.messages.last())
-                            .and_then(|m| agent::parse_tool_call(&m.content).ok().flatten())
-                    } else { None };
+                    let response = self.chats.iter()
+                        .find(|c| Some(&c.id) == self.reply_chat.as_ref())
+                        .and_then(|c| c.messages.last())
+                        .map(|m| m.content.clone());
+                    let parsed_tool = if result.is_ok() {
+                        response.as_deref().map(agent::parse_tool_call)
+                    } else {
+                        None
+                    };
                     let err = result.err();
                     self.finish_reply(err.as_deref());
-                    if let Some(tool) = tool_call {
-                        if let Some(chat) = self.chats.iter_mut().find(|c| Some(&c.id) == tool_chat.as_ref()) {
-                            if let Some(message) = chat.messages.last_mut() {
-                                message.content = "Ожидает подтверждения действия…".into();
+
+                    match parsed_tool {
+                        Some(Ok(Some(tool))) => {
+                            self.pending_tool_response = response;
+                            if tool.requires_confirmation() {
+                                if let Some(id) = tool_chat.as_deref() {
+                                    self.set_tool_status_message(id, &format!("Ожидает подтверждения: {}\\nПодтвердите действие в отдельном окне.", tool.summary()));
+                                }
+                                self.pending_tool = Some(tool);
+                                self.pending_tool_chat = tool_chat;
+                                self.status = "Ожидается подтверждение действия".into();
+                            } else {
+                                if let Some(id) = tool_chat.as_deref() {
+                                    self.set_tool_status_message(id, &format!("Выполняю операцию чтения: {}\\nПродолжаю анализ…", tool.summary()));
+                                }
+                                self.complete_tool_action(tool, tool_chat, true);
                             }
-                            let _ = self.store.save_chat(chat);
                         }
-                        self.pending_tool = Some(tool);
-                        self.pending_tool_chat = tool_chat;
-                        self.status = "Ожидается подтверждение действия".into();
-                    } else {
-                        self.status = if err.as_deref() == Some("Ответ остановлен пользователем")
-                    {
-                        "Ответ остановлен"
-                    } else {
-                        "Модель включена"
+                        Some(Err(parse_error)) => {
+                            self.agent_context = None;
+                            self.agent_steps = 0;
+                            self.error = Some(format!("Модель выдала некорректный вызов инструмента: {parse_error:#}"));
+                            self.status = "Не удалось разобрать команду агента".into();
+                        }
+                        _ => {
+                            self.agent_context = None;
+                            self.agent_steps = 0;
+                            self.status = if err.as_deref() == Some("Ответ остановлен пользователем") {
+                                "Ответ остановлен"
+                            } else {
+                                "Модель включена"
+                            }.into();
+                        }
                     }
-                    .into();
-                    }
-                    if let Some(e) = err
-                        && e != "Ответ остановлен пользователем"
+                    if let Some(error) = err
+                        && error != "Ответ остановлен пользователем"
                     {
-                        self.error = Some(e)
+                        self.agent_context = None;
+                        self.agent_steps = 0;
+                        self.pending_tool_response = None;
+                        self.error = Some(error);
                     }
                 }
                 RuntimeEvent::EngineInstalled(Ok(path)) => {
