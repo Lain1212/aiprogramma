@@ -10,14 +10,24 @@ use std::{
 const START: &str = "<localpc_tool>";
 const END: &str = "</localpc_tool>";
 const MAX_TEXT_BYTES: u64 = 32 * 1024;
+const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_READ_LINES: usize = 180;
+
+fn default_read_start_line() -> usize { 1 }
+fn default_read_line_count() -> usize { 120 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ToolCall {
     CreateDirectory { path: String },
     ListDirectory { path: String },
-    ReadFile { path: String },
+    ReadFile {
+        path: String,
+        #[serde(default = "default_read_start_line")]
+        start_line: usize,
+        #[serde(default = "default_read_line_count")]
+        max_lines: usize,
+    },
     WriteFile { path: String, content: String },
     RenamePath { from: String, to: String },
     DeletePath { path: String },
@@ -61,8 +71,15 @@ impl ToolCall {
             Self::ListDirectory { path } => {
                 format!("Показать содержимое папки:\n{}", display_path(path))
             }
-            Self::ReadFile { path } => {
-                format!("Прочитать текстовый файл:\n{}", display_path(path))
+            Self::ReadFile { path, start_line, max_lines } => {
+                let first = (*start_line).max(1);
+                let count = (*max_lines).clamp(1, MAX_READ_LINES);
+                format!(
+                    "Прочитать текстовый файл:\n{}\nСтроки: {}–{}",
+                    display_path(path),
+                    first,
+                    first.saturating_add(count - 1)
+                )
             }
             Self::WriteFile { path, content } => format!(
                 "Создать новый файл:\n{}\nРазмер содержимого: {} байт",
@@ -124,27 +141,44 @@ impl ToolCall {
                     entries.join("\n")
                 ))
             }
-            Self::ReadFile { path } => {
+            Self::ReadFile { path, start_line, max_lines } => {
                 let target = checked_path(path)?;
                 if !target.is_file() {
                     bail!("Это не файл: {}", target.display());
                 }
                 let size = fs::metadata(&target)?.len();
-                if size > MAX_TEXT_BYTES {
-                    bail!("Файл больше 32 КиБ. Чтобы изучить его, сначала запроси список файлов или используй чтение меньшего файла.");
+                if size > MAX_READ_FILE_BYTES {
+                    bail!("Файл больше 2 МиБ. Используй поиск по структуре проекта или выбери файл меньшего размера.");
                 }
                 let content = fs::read_to_string(&target)
                     .with_context(|| format!("Не удалось прочитать текстовый файл {}", target.display()))?;
                 let lines = content.lines().collect::<Vec<_>>();
-                let shown = lines.iter().take(MAX_READ_LINES).copied().collect::<Vec<_>>();
-                let suffix = if lines.len() > shown.len() {
-                    format!("\n\n[Файл сокращён: показано {} из {} строк. Запроси нужный фрагмент отдельно.]", shown.len(), lines.len())
-                } else { String::new() };
-                Ok(format!("Содержимое {}:\n{}{}", target.display(), shown.join("\n"), suffix))
+                let first = (*start_line).max(1);
+                let limit = (*max_lines).clamp(1, MAX_READ_LINES);
+                if first > lines.len() {
+                    return Ok(format!(
+                        "В файле {} всего {} строк; строка {} за пределами файла.",
+                        target.display(), lines.len(), first
+                    ));
+                }
+                let end = first.saturating_sub(1).saturating_add(limit).min(lines.len());
+                let shown = lines[first - 1..end].join("\n");
+                let suffix = if end < lines.len() {
+                    format!(
+                        "\n\n[Показаны строки {}–{} из {}. Для продолжения вызови read_file с start_line={} и max_lines={} .]",
+                        first, end, lines.len(), end + 1, MAX_READ_LINES
+                    )
+                } else {
+                    format!("\n\n[Конец файла. Всего строк: {}.]", lines.len())
+                };
+                Ok(format!(
+                    "Содержимое {} (строки {}–{} из {}):\n{}{}",
+                    target.display(), first, end, lines.len(), shown, suffix
+                ))
             }
             Self::WriteFile { path, content } => {
                 if content.len() as u64 > MAX_TEXT_BYTES {
-                    bail!("Создание файлов больше 128 КиБ пока отключено.");
+                    bail!("Создание файлов больше 32 КиБ пока отключено.");
                 }
                 let target = checked_path(path)?;
                 let parent = target.parent().context("У файла не указана родительская папка")?;
@@ -330,6 +364,19 @@ mod tests {
         assert!(parse_tool_call("Обычный ответ без инструмента")
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn read_file_supports_default_and_explicit_line_ranges() {
+        let default: ToolCall = serde_json::from_str(
+            r#"{"action":"read_file","path":"C:\\project\\main.rs"}"#
+        ).unwrap();
+        assert!(matches!(default, ToolCall::ReadFile { start_line: 1, max_lines: 120, .. }));
+
+        let ranged: ToolCall = serde_json::from_str(
+            r#"{"action":"read_file","path":"C:\\project\\main.rs","start_line":181,"max_lines":200}"#
+        ).unwrap();
+        assert!(matches!(ranged, ToolCall::ReadFile { start_line: 181, max_lines: 200, .. }));
     }
 
     #[test]
