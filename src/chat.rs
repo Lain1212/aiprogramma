@@ -160,10 +160,12 @@ pub async fn stream(
         if n + 128 <= ctx {
             break n;
         }
-        if msgs.len() > 2 {
-            msgs.remove(1);
-            while msgs.len() > 2 && msgs[1].role == "assistant" {
-                msgs.remove(1);
+        if msgs.len() > 3 {
+            // Keep the system prompt, the original task, and the newest message.
+            // Remove the oldest intermediate assistant/tool-result pair first.
+            msgs.remove(2);
+            if msgs.len() > 3 && msgs[2].role == "user" {
+                msgs.remove(2);
             }
         } else if msgs[0].content.chars().count() > 80 {
             msgs[0].content = "Ты LocalPC Agent. Отвечай по-русски кратко и по существу.".into();
