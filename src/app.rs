@@ -82,7 +82,8 @@ impl LocalPcAgent {
     }
 
     fn from_store(store: AppStore) -> anyhow::Result<Self> {
-        let settings = store.load_settings();
+        let mut settings = store.load_settings();
+        settings.find_projector();
         let mut chats = store.load_chats();
         if chats.is_empty() {
             chats.push(ChatThread::blank());
@@ -473,8 +474,7 @@ impl LocalPcAgent {
             .add_filter("GGUF", &["gguf"])
             .pick_file()
         {
-            self.settings.model_path = path.to_string_lossy().to_string();
-            self.settings.mmproj.clear();
+            self.settings.select_gguf(&path);
             self.error = self
                 .store
                 .save_settings(&self.settings)
@@ -568,6 +568,7 @@ impl LocalPcAgent {
         if self.settings.model_path.trim().is_empty() {
             return;
         }
+        self.settings.find_projector();
         let path = self.settings.model_path.clone();
         let server = self.settings.llama_server_path.clone();
         let tx = self.event_tx.clone();
@@ -611,7 +612,12 @@ impl LocalPcAgent {
             .settings
             .manual
             .then_some((self.settings.context_size, self.settings.gpu_layers));
-        let plans = model.plans(ram, if cuda { vram } else { 0. }, manual);
+        let plans = model.session_plans(
+            ram,
+            if cuda { vram } else { 0. },
+            manual,
+            !self.settings.mmproj.trim().is_empty(),
+        );
         self.need_engine = false;
         self.log = None;
         self.error = self
@@ -1372,10 +1378,17 @@ impl LocalPcAgent {
                         ui.label(RichText::new("Файлы").strong());
                         ui.horizontal(|ui| {
                             ui.label("Модель GGUF:");
-                            ui.add(
+                            let edit = ui.add(
                                 TextEdit::singleline(&mut self.settings.model_path)
                                     .desired_width(390.0),
                             );
+                            if edit.changed() {
+                                self.settings.mmproj.clear();
+                                self.settings.vision_disabled = false;
+                            }
+                            if edit.lost_focus() {
+                                self.settings.find_projector();
+                            }
                             if ui.button("Обзор…").clicked() {
                                 self.select_model();
                             }
@@ -1394,21 +1407,37 @@ impl LocalPcAgent {
                         });
                         ui.horizontal(|ui| {
                             ui.label("Vision · mmproj");
-                            ui.add(
+                            let edit = ui.add(
                                 TextEdit::singleline(&mut self.settings.mmproj)
                                     .hint_text("Необязательно, для совместимой GGUF")
-                                    .desired_width(325.),
+                                    .desired_width(290.),
                             );
+                            if edit.changed() {
+                                self.settings.vision_disabled = self.settings.mmproj.trim().is_empty();
+                            }
+                            if ui.button("Найти").on_hover_text("Найти совместимый mmproj рядом с выбранной GGUF").clicked() {
+                                let model = Path::new(self.settings.model_path.trim().trim_matches('"'));
+                                match crate::projector::discover(model) {
+                                    Some(path) => {
+                                        self.settings.mmproj = path.display().to_string();
+                                        self.settings.vision_disabled = false;
+                                        self.error = None;
+                                    }
+                                    None => self.error = Some("Не удалось однозначно определить проектор. Выберите совместимый mmproj вручную.".into()),
+                                }
+                            }
                             if ui.button("Выбрать").clicked()
                                 && let Some(p) = rfd::FileDialog::new()
                                     .add_filter("Проектор GGUF", &["gguf"])
                                     .pick_file()
                             {
                                 self.settings.mmproj = p.display().to_string();
+                                self.settings.vision_disabled = false;
                             }
                             if ui.button("×").on_hover_text("Только текст и UIA").clicked()
                             {
-                                self.settings.mmproj.clear()
+                                self.settings.mmproj.clear();
+                                self.settings.vision_disabled = true;
                             }
                         });
                         ui.add_space(14.0);

@@ -505,8 +505,17 @@ impl LocalPcAgent {
             });
             ui.small("Просмотр даёт локальной модели доступ к содержимому окон. Управление разрешает открытие и фокус приложений. На ввод и клики нужно разовое согласие. Расширенный доступ добавляет прямой ввод и перемещение окон.");
             ui.small("Текст наблюдений сохраняется в незавершённой задаче на этом ПК. Снимки остаются в памяти. После Stop All доступ выключается.");
-            if self.settings.mmproj.is_empty(){ui.colored_label(Color32::LIGHT_YELLOW,"Vision не выбран. Модель читает только UI Automation.");}
-            else{ui.small("Выбран mmproj. Для снимков нужна совместимая модель и достаточный контекст.");}
+            if self.settings.mmproj.trim().is_empty(){
+                ui.colored_label(Color32::LIGHT_YELLOW,"Без проектора модель читает интерфейс через UI Automation. Чтобы видеть снимки, выберите mmproj.");
+                if let Some(url)=crate::projector::download_link(Path::new(&self.settings.model_path)) {
+                    ui.hyperlink_to("Скачать проектор Qwen4-35B-A3B · 899 МБ · AtomicChat",url);
+                    ui.small("Положите файл рядом с обеими частями GGUF. При выключенной модели нажмите «Найти» в строке Vision.");
+                }
+            }
+            else{
+                let name=Path::new(&self.settings.mmproj).file_name().unwrap_or_default().to_string_lossy();
+                ui.label(format!("Vision · выбран {name}")).on_hover_text(&self.settings.mmproj);
+            }
             let version=match self.desktop.adapter.installed{
                 Some(true)=>format!("{} · проверен",computer::VERSION),
                 Some(false)=>"не установлен или повреждён".into(),

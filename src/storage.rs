@@ -15,6 +15,7 @@ pub const APP_ROOT: &str = r"D:\AI\Программы\LocalPC-Agent";
 pub struct AppSettings {
     pub model_path: String,
     pub mmproj: String,
+    pub vision_disabled: bool,
     pub llama_server_path: String,
     pub manual: bool,
     pub context_size: usize,
@@ -24,15 +25,13 @@ pub struct AppSettings {
 
 impl Default for AppSettings {
     fn default() -> Self {
-        let preferred_model = r"D:\Нейронки\Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00001-of-00002.gguf";
-        let model_path = if Path::new(preferred_model).exists() {
-            preferred_model.to_owned()
-        } else {
-            find_first_gguf().unwrap_or_default()
-        };
+        let model_path = preferred_qwen4()
+            .or_else(find_first_gguf)
+            .unwrap_or_default();
         Self {
             model_path,
             mmproj: String::new(),
+            vision_disabled: false,
             llama_server_path: String::new(),
             manual: false,
             context_size: 8192,
@@ -42,12 +41,54 @@ impl Default for AppSettings {
     }
 }
 
+impl AppSettings {
+    pub fn select_gguf(&mut self, model: &Path) {
+        if Path::new(&self.model_path) != model {
+            self.mmproj.clear();
+            self.vision_disabled = false;
+        }
+        self.model_path = model.to_string_lossy().into_owned();
+        self.find_projector();
+    }
+
+    pub fn find_projector(&mut self) {
+        if !self.vision_disabled
+            && self.mmproj.trim().is_empty()
+            && let Some(path) =
+                crate::projector::discover(Path::new(self.model_path.trim().trim_matches('"')))
+        {
+            self.mmproj = path.to_string_lossy().into_owned();
+        }
+    }
+}
+
+fn preferred_qwen4() -> Option<String> {
+    let first = "Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00001-of-00002.gguf";
+    let roots = [
+        std::env::current_exe()
+            .ok()
+            .map(|p| p.with_file_name("Models")),
+        Some(PathBuf::from(r"D:\Нейронки")),
+        std::env::var_os("USERPROFILE")
+            .map(|p| PathBuf::from(p).join("Desktop/codex/Qwen4-35B-A3B/models")),
+    ];
+    roots
+        .into_iter()
+        .flatten()
+        .map(|dir| dir.join(first))
+        .find(|path| path.is_file())
+        .map(|p| p.display().to_string())
+}
+
 fn find_first_gguf() -> Option<String> {
     let root = Path::new(r"D:\Нейронки");
     let entries = fs::read_dir(root).ok()?;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_lowercase();
-        if name.ends_with(".gguf") && (name.contains("00001-of-") || !name.contains("-00002-of-")) {
+        if name.ends_with(".gguf")
+            && !name.starts_with("mmproj")
+            && (name.contains("00001-of-") || !name.contains("-00002-of-"))
+        {
             return Some(entry.path().to_string_lossy().to_string());
         }
     }
@@ -242,6 +283,19 @@ impl AppStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn choosing_the_same_file_preserves_a_manual_projector() {
+        let model = Path::new(r"C:\models\Qwen4-35B-A3B-IQ2_XS.gguf");
+        let mut settings = AppSettings {
+            model_path: model.display().to_string(),
+            mmproj: "custom.gguf".into(),
+            ..Default::default()
+        };
+        settings.select_gguf(model);
+        assert_eq!(settings.mmproj, "custom.gguf");
+        settings.select_gguf(Path::new(r"C:\models\other.gguf"));
+        assert!(settings.mmproj.is_empty());
+    }
 
     #[test]
     fn default_settings_use_8192_context() {

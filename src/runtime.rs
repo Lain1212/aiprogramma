@@ -207,7 +207,6 @@ fn args(plan: &Plan, help: &str, port: u16) -> Vec<String> {
     ];
     for (flag, n) in [
         ("-c", plan.ctx),
-        ("-ngl", plan.gpu),
         ("-b", plan.batch),
         ("-ub", plan.batch),
         ("-t", plan.threads),
@@ -220,7 +219,6 @@ fn args(plan: &Plan, help: &str, port: u16) -> Vec<String> {
             .any(|word| word == name)
     };
     for (flag, value) in [
-        ("--fit", "off"),
         ("--load-mode", "mmap"),
         ("--lazy-mode", "on"),
         ("--cache-ram", "0"),
@@ -240,8 +238,27 @@ fn args(plan: &Plan, help: &str, port: u16) -> Vec<String> {
             }
         }
     }
-    if plan.cpu_moe > 0 && has("--n-cpu-moe") {
-        a.extend(["--n-cpu-moe".into(), plan.cpu_moe.to_string()])
+    if let Some(reserve) = plan.fit_mib {
+        a.extend([
+            "--fit".into(),
+            "on".into(),
+            "--fit-target".into(),
+            reserve.to_string(),
+        ]);
+        if has("--mmproj-device") {
+            a.extend(["--mmproj-device".into(), "none".into()]);
+        }
+        if has("--flash-attn") {
+            a.extend(["--flash-attn".into(), "on".into()]);
+        }
+    } else {
+        if has("--fit") {
+            a.extend(["--fit".into(), "off".into()]);
+        }
+        a.extend(["-ngl".into(), plan.gpu.to_string()]);
+        if plan.cpu_moe > 0 && has("--n-cpu-moe") {
+            a.extend(["--n-cpu-moe".into(), plan.cpu_moe.to_string()])
+        }
     }
     a
 }
@@ -355,6 +372,9 @@ async fn supervise(
     if !engine::valid(exe) {
         bail!("Нужен llama-server.exe с комплектом DLL, не ggml-rpc-server.exe")
     }
+    if let Some(path) = projector {
+        crate::projector::validate_pair(&model.path, path)?;
+    }
     let (path, mut log) = open_log(exe)?;
     events.send(RuntimeEvent::Started(
         0,
@@ -368,6 +388,9 @@ async fn supervise(
             return Err(e);
         }
     };
+    if !help.contains("--fit-target") || !help.contains("--fit ") {
+        plans.retain(|p| p.fit_mib.is_none());
+    }
     if !help.contains("--n-cpu-moe") {
         for p in &mut plans {
             if p.cpu_moe > 0 {
@@ -408,7 +431,9 @@ async fn supervise(
             args.extend(["--mmproj".to_owned(), path.to_string_lossy().into_owned()]);
         }
         let mut desc = format!("контекст {} · слоёв на GPU {}", p.ctx, p.gpu);
-        if p.cpu_moe > 0 {
+        if p.fit_mib.is_some() {
+            desc = format!("контекст {} · автоподбор GPU для Vision", p.ctx);
+        } else if p.cpu_moe > 0 {
             desc.push_str(&format!(" · эксперты на CPU в {} слоях", p.cpu_moe));
         }
         writeln!(
@@ -600,6 +625,98 @@ static SERVER_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn vision_fit_leaves_gpu_layers_to_llama_cpp() {
+        let plan = Plan {
+            ctx: 12288,
+            gpu: 41,
+            cpu_moe: 34,
+            batch: 128,
+            threads: 8,
+            fit_mib: Some(2560),
+        };
+        let args = args(
+            &plan,
+            "--fit --fit-target --mmproj-device --flash-attn --n-cpu-moe",
+            1234,
+        );
+        assert!(args.windows(2).any(|p| p == ["--fit", "on"]));
+        assert!(args.windows(2).any(|p| p == ["--fit-target", "2560"]));
+        assert!(args.windows(2).any(|p| p == ["--mmproj-device", "none"]));
+        assert!(
+            !args
+                .iter()
+                .any(|a| matches!(a.as_str(), "-ngl" | "--n-cpu-moe"))
+        );
+    }
+
+    // No UIA, filename, alt text or prior observation is given to the model.
+    // The requested colors and their order are available only in the PNG.
+    #[test]
+    #[ignore = "Requires TEST_SERVER, TEST_GGUF and a compatible TEST_MMPROJ"]
+    fn real_vision_pixels() -> Result<()> {
+        let _lock = SERVER_TEST.lock().unwrap();
+        let model = crate::model::inspect(&std::env::var("TEST_GGUF")?)?;
+        let projector = PathBuf::from(std::env::var("TEST_MMPROJ")?);
+        let snapshot = crate::monitor::ResourceMonitor::new().sample(None);
+        let plans = model.session_plans(
+            snapshot.ram_total_gib - snapshot.ram_used_gib,
+            snapshot.vram_total_gib.unwrap_or(0.) - snapshot.vram_used_gib.unwrap_or(0.),
+            None,
+            true,
+        );
+        let (tx, rx) = mpsc::channel();
+        let mut session = Session::start(
+            std::env::var("TEST_SERVER")?.into(),
+            model,
+            plans,
+            tx,
+            Some(projector),
+        )?;
+        let mut palette = [
+            ("red", [255u8, 0, 0]),
+            ("blue", [0, 0, 255]),
+            ("green", [0, 200, 0]),
+            ("yellow", [255, 255, 0]),
+        ];
+        let seed = uuid::Uuid::new_v4();
+        for i in 0..3 {
+            palette.swap(i, i + seed.as_bytes()[i] as usize % (4 - i));
+        }
+        let img =
+            image::RgbImage::from_fn(768, 320, |x, _| image::Rgb(palette[x as usize / 256].1));
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png)?;
+        let mut answer = String::new();
+        let start = Instant::now();
+        loop {
+            if start.elapsed() > Duration::from_secs(300) {
+                bail!("Vision test timeout")
+            }
+            match rx.recv_timeout(Duration::from_secs(60))? {
+                RuntimeEvent::Ready(_)=>session.ask_with_image(vec![
+                    ApiMessage{role:"system".into(),content:"Answer briefly in English.".into()},
+                    ApiMessage{role:"user".into(),content:"Name the three vertical color bands in this image from left to right. Return only three basic color names separated by spaces.".into()}
+                ],Some(png.get_ref().clone()))?,
+                RuntimeEvent::Token(token)=>answer.push_str(&token),
+                RuntimeEvent::Complete(Ok(()))=>break,
+                RuntimeEvent::Complete(Err(e))|RuntimeEvent::Failed(e)=>bail!("{e}"),
+                _=>()
+            }
+        }
+        let expected = palette[..3]
+            .iter()
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>();
+        let answer = answer.to_lowercase();
+        eprintln!("PNG expected {expected:?}; GGUF {answer:?}");
+        let actual = answer
+            .split(|c: char| !c.is_alphabetic())
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+        Ok(())
+    }
     #[test]
     fn warnings_are_not_failures() {
         assert_eq!(

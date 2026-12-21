@@ -13,12 +13,12 @@ pub struct Model {
     pub moe: bool,
 }
 
-fn number(r: &mut impl Read, n: usize) -> Result<u64> {
+pub(crate) fn number(r: &mut impl Read, n: usize) -> Result<u64> {
     let mut b = [0; 8];
     r.read_exact(&mut b[..n])?;
     Ok(u64::from_le_bytes(b))
 }
-fn skip(r: &mut BufReader<File>, ty: u64, count: u64) -> Result<Option<u64>> {
+pub(crate) fn skip(r: &mut BufReader<File>, ty: u64, count: u64) -> Result<Option<u64>> {
     if ty == 8 {
         if count > 2_000_000 {
             bail!("Слишком большой словарь GGUF")
@@ -48,7 +48,7 @@ fn skip(r: &mut BufReader<File>, ty: u64, count: u64) -> Result<Option<u64>> {
     r.seek_relative(bytes.try_into()?)?;
     Ok(None)
 }
-fn header(path: &Path) -> Result<(BufReader<File>, u64)> {
+pub(crate) fn header(path: &Path) -> Result<(BufReader<File>, u64)> {
     let mut r = BufReader::new(File::open(path)?);
     let len = r.get_ref().metadata()?.len();
     let mut magic = [0; 4];
@@ -158,8 +158,34 @@ pub struct Plan {
     pub cpu_moe: usize,
     pub batch: usize,
     pub threads: usize,
+    pub fit_mib: Option<usize>,
 }
 impl Model {
+    /// Multimodal MoE weights may include large, unevenly sized embeddings
+    /// (e.g. Qwen4's second shard). Let llama.cpp measure actual tensor sizes.
+    pub fn session_plans(
+        &self,
+        ram: f64,
+        vram: f64,
+        manual: Option<(usize, usize)>,
+        vision: bool,
+    ) -> Vec<Plan> {
+        let mut plans = self.plans(ram, vram, manual);
+        if self.moe && vision && manual.is_none() && vram >= 4.0 {
+            let mut first = plans[0].clone();
+            first.fit_mib = Some(if vram >= 8.0 { 2560 } else { 1024 });
+            first.ctx = if vram >= 7.0 && ram >= 10.0 {
+                12288
+            } else {
+                8192
+            };
+            first.batch = 128;
+            first.threads = first.threads.min(8);
+            plans.insert(0, first);
+        }
+        plans
+    }
+
     pub fn plans(&self, ram: f64, vram: f64, manual: Option<(usize, usize)>) -> Vec<Plan> {
         let threads = std::thread::available_parallelism()
             .map_or(2, |x| x.get().saturating_sub(2).clamp(1, 12));
@@ -195,6 +221,7 @@ impl Model {
             0
         };
         let first = Plan {
+            fit_mib: None,
             ctx: ctx.clamp(512, 32768),
             gpu,
             cpu_moe,
@@ -204,6 +231,7 @@ impl Model {
         let second_ctx = (first.ctx / 2).clamp(512, 4096);
         let third_ctx = (second_ctx / 2).clamp(512, 2048);
         let second = Plan {
+            fit_mib: None,
             ctx: second_ctx,
             gpu: gpu / 2,
             cpu_moe: if self.moe && gpu > 1 { layers } else { 0 },
@@ -215,6 +243,7 @@ impl Model {
             second,
             Plan {
                 ctx: third_ctx,
+                fit_mib: None,
                 gpu: 0,
                 cpu_moe: 0,
                 batch: 16,
@@ -222,6 +251,7 @@ impl Model {
             },
             Plan {
                 ctx: 512,
+                fit_mib: None,
                 gpu: 0,
                 cpu_moe: 0,
                 batch: 16,
@@ -255,6 +285,19 @@ mod tests {
         assert_eq!(plans[2].gpu, 0);
         assert_eq!(plans[3].gpu, 0);
         assert!(m.plans(11., 0., None).iter().all(|p| p.gpu == 0));
+        let vision = m.session_plans(15., 9., None, true);
+        assert_eq!((vision[0].ctx, vision[0].fit_mib), (12288, Some(2560)));
+        assert_eq!(vision[1..], m.plans(15., 9., None));
+        assert!(
+            m.session_plans(15., 9., Some((8192, 5)), true)[0]
+                .fit_mib
+                .is_none()
+        );
+        assert!(
+            m.session_plans(15., 0., None, true)
+                .iter()
+                .all(|p| p.gpu == 0 && p.fit_mib.is_none())
+        );
     }
     #[test]
     fn default_context_is_8192_when_memory_is_not_tight() {

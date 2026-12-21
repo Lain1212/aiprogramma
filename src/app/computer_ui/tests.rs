@@ -122,9 +122,19 @@ fn live_agent_sandbox() -> Result<()> {
     let mut a = app()?;
     let id = std::env::var("TEST_CUA_WINDOW")?.parse::<u64>()?;
     let model = model::inspect(&std::env::var("TEST_GGUF")?)?;
-    let plans = model.plans(12., 8., Some((12288, 99)));
     let (tx, rx) = mpsc::channel();
     let projector = std::env::var_os("TEST_MMPROJ").map(std::path::PathBuf::from);
+    let resources = a.monitor.sample(None);
+    let plans = model.session_plans(
+        resources.ram_total_gib - resources.ram_used_gib,
+        resources.vram_total_gib.unwrap_or(0.) - resources.vram_used_gib.unwrap_or(0.),
+        None,
+        projector.is_some(),
+    );
+    eprintln!(
+        "GGUF {} layers, MoE={}, first plan {:?}",
+        model.layers, model.moe, plans[0]
+    );
     if let Some(p) = &projector {
         a.settings.mmproj = p.display().to_string()
     }
@@ -139,12 +149,13 @@ fn live_agent_sandbox() -> Result<()> {
     let ctx = egui::Context::default();
     let mut transcript = String::new();
     let mut observed = false;
+    let mut screenshot = false;
     let mut confirmed = false;
     let mut readback = false;
     let start = Instant::now();
     loop {
         ensure!(
-            start.elapsed() < Duration::from_secs(150),
+            start.elapsed() < Duration::from_secs(420),
             "timeout, {}",
             a.status
         );
@@ -168,11 +179,16 @@ fn live_agent_sandbox() -> Result<()> {
                 if let Ok(Some(call)) = agent::parse_tool_call(&transcript) {
                     match call {
                         ToolCall::Desktop {
-                            command:
-                                DesktopAction::Inspect { window_id: Some(w) }
-                                | DesktopAction::Screenshot { window_id: Some(w) },
+                            command: DesktopAction::Inspect { window_id: Some(w) },
                             ..
                         } if w == id => observed = true,
+                        ToolCall::Desktop {
+                            command: DesktopAction::Screenshot { window_id: Some(w) },
+                            ..
+                        } if w == id => {
+                            observed = true;
+                            screenshot = true;
+                        }
                         ToolCall::Desktop {
                             command:
                                 DesktopAction::TypeText {
@@ -218,7 +234,7 @@ fn live_agent_sandbox() -> Result<()> {
             }
             if complete && !a.busy() {
                 ensure!(
-                    observed && confirmed && a.agent_notes.is_empty(),
+                    observed && screenshot && confirmed && a.agent_notes.is_empty(),
                     "model didn't complete both steps"
                 );
                 ensure!(

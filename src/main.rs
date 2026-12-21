@@ -1,12 +1,13 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-mod app;
 mod agent;
+mod app;
 mod chat;
 mod computer;
 mod engine;
 mod memory;
 mod model;
 mod monitor;
+mod projector;
 mod runtime;
 mod storage;
 
