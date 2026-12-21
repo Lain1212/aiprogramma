@@ -141,6 +141,13 @@ async fn count(client: &Client, base: &str, msgs: &[ApiMessage]) -> Result<usize
     let tokens: Value = checked(res).await?.json().await?;
     Ok(tokens["tokens"].as_array().context("Нет токенов")?.len())
 }
+fn approximate_token_count(messages: &[ApiMessage]) -> usize {
+    messages
+        .iter()
+        .map(|message| (message.content.chars().count() + 1) / 2 + 8)
+        .sum()
+}
+
 fn compact_system_prompt(prompt: &str) -> Option<String> {
     const MEMORY_MARKER: &str = "\n\n--- ПАМЯТЬ ---";
     if let Some(index) = prompt.find(MEMORY_MARKER) {
@@ -169,7 +176,9 @@ pub async fn stream(
     let used = loop {
         let n = match timeout(Duration::from_secs(10), count(client, base, &msgs)).await {
             Ok(Ok(n)) => n,
-            _ => msgs.iter().map(|m| m.content.chars().count() + 8).sum(),
+            // Conservative local fallback: roughly two Unicode characters per token.
+            // Counting every character as a token rejects perfectly valid long agent notes.
+            _ => approximate_token_count(&msgs),
         };
         if n + 128 <= ctx {
             break n;
@@ -217,6 +226,12 @@ pub async fn stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn approximate_token_count_does_not_count_each_character_as_a_token() {
+        let messages = [ApiMessage { role: "user".into(), content: "я".repeat(200) }];
+        assert_eq!(approximate_token_count(&messages), 108);
+    }
+
     #[test]
     fn compact_system_prompt_preserves_instructions_and_drops_memory_first() {
         let prompt = "tool rules\n\n--- ПАМЯТЬ ---\n".to_owned() + &"x".repeat(9_000) + "\n--- КОНЕЦ ПАМЯТИ ---";
