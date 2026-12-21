@@ -22,8 +22,8 @@ const ACCENT: Color32 = Color32::from_rgb(86, 145, 234);
 const GREEN: Color32 = Color32::from_rgb(93, 190, 133);
 const MUTED: Color32 = Color32::from_rgb(157, 165, 176);
 const MAX_AGENT_STEPS: usize = 64;
-const MAX_AGENT_NOTE_CHARS: usize = 8_000;
-const MAX_AGENT_NOTE_ENTRY_CHARS: usize = 2_800;
+const MAX_AGENT_NOTE_CHARS: usize = 12_000;
+const MAX_AGENT_NOTE_ENTRY_CHARS: usize = 6_000;
 const MAX_REPEATED_TOOL_CALLS: usize = 3;
 
 pub struct LocalPcAgent {
@@ -1281,9 +1281,9 @@ mod tests {
     #[test]
     fn agent_notes_stay_bounded_and_retain_early_and_recent_results() {
         let mut notes = String::new();
-        append_agent_note(&mut notes, &"A".repeat(2_800));
-        append_agent_note(&mut notes, &"B".repeat(2_800));
-        append_agent_note(&mut notes, &"C".repeat(2_800));
+        append_agent_note(&mut notes, &"A".repeat(5_000));
+        append_agent_note(&mut notes, &"B".repeat(5_000));
+        append_agent_note(&mut notes, &"C".repeat(5_000));
         assert!(notes.chars().count() <= MAX_AGENT_NOTE_CHARS);
         assert!(notes.starts_with(&"A".repeat(100)));
         assert!(notes.ends_with(&"C".repeat(100)));
