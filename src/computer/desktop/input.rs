@@ -416,6 +416,30 @@ impl Desktop {
                 "Состояние ввода изменилось. Обнови inspect"
             );
         }
+        if self.grant.is_some() {
+            ensure!(
+                self.same_window(&now.window) && now.allows_auto(action),
+                "Окно или цель изменились. Авто приостановлено, обновите наблюдение"
+            );
+            let windows = driver.call(
+                "list_windows",
+                json!({"pid":now.window.pid,"app_context":true}),
+            )?;
+            let mut active = windows["structuredContent"]["windows"]
+                .as_array()
+                .context("Не удалось проверить активное окно приложения")?
+                .iter()
+                .filter(|w| w["is_app_target"] == true);
+            ensure!(
+                active.next().is_some_and(|w| w["window_id"] == id
+                    && w["pid"] == now.window.pid
+                    && w["title"] == now.window.title
+                    && w["bounds"] == now.window.bounds
+                    && w["minimized"] == false)
+                    && active.next().is_none(),
+                "Изменилось активное окно приложения. Сначала перепроверь цель"
+            );
+        }
         dispatch(driver, &before, &now, action)?;
         // Never repeat input to compensate for delayed UIA or an uncertain
         // delivery. Always read back from the same HWND and owning process.
@@ -429,6 +453,10 @@ impl Desktop {
         let after = Snapshot::capture(driver, window, image)
             .context("Ввод отправлен, проверить результат не удалось. Повтори наблюдение")?;
         let (verified, details) = effect(&now, &after, action);
+        self.uncertain_input = match action {
+            TypeText { text, .. } if !verified => Some(text.clone()),
+            _ => None,
+        };
         let mut obs = self.observe(after, None)?;
         obs.verified = verified;
         obs.text = format!("{details}\n{}", obs.text);

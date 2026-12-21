@@ -53,7 +53,7 @@ impl AppSettings {
 
     pub fn find_projector(&mut self) {
         if !self.vision_disabled
-            && self.mmproj.trim().is_empty()
+            && (self.mmproj.trim().is_empty() || !Path::new(self.mmproj.trim()).is_file())
             && let Some(path) =
                 crate::projector::discover(Path::new(self.model_path.trim().trim_matches('"')))
         {

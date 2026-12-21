@@ -259,6 +259,7 @@ pub(super) fn display(driver: &mut dyn Rpc, image: bool) -> Result<Observation> 
 
 pub(super) struct Snapshot {
     pub window: Window,
+    pub surface: Value,
     pub elements: Vec<Value>,
     pub id: String,
     pub driver_id: Option<String>,
@@ -321,7 +322,15 @@ impl Snapshot {
             .map(str::to_owned);
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let id = format!("{}-{}", driver_id.as_deref().unwrap_or("px"), &nonce[..12]);
+        let surface = json!({
+            "window_surface":s["window_surface"].take(),
+            "owned_surfaces":s["owned_surfaces"].take(),
+            "window_bounds":s.get("window_bounds").unwrap_or(&window.bounds),
+            "screenshot_width":s["screenshot_width"],
+            "screenshot_height":s["screenshot_height"],
+        });
         Ok(Self {
+            surface,
             window,
             elements,
             id,
@@ -334,6 +343,21 @@ impl Snapshot {
 
     pub fn element(&self, index: u32) -> Option<&Value> {
         self.elements.iter().find(|e| e["element_index"] == index)
+    }
+
+    pub fn allows_auto(&self, action: &DesktopAction) -> bool {
+        let w = &self.window;
+        w.check_target().is_ok()
+            && !w.minimized
+            && w.is_on_screen
+            && (self.image.is_some() || (!self.degraded && self.driver_id.is_some()))
+            && crate::computer::auto::permits(
+                action,
+                &w.app,
+                &w.title,
+                &self.elements,
+                &self.surface,
+            )
     }
 
     pub fn render(&self, query: Option<&str>) -> Observation {

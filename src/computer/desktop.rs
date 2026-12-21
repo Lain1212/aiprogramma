@@ -1,6 +1,6 @@
 //! Qwen's native Windows MCP tools only. No shell, Javascript or model-supplied
 //! tool names. Each Desktop owns at most one actionable observation.
-use super::driver::Driver;
+use super::{Approval, Consent, driver::Driver};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ verify_element(window_id,role,label_contains?,value_equals?,selected?) пров�
 Ввод требует window_id сразу после наблюдения окна. LocalPC привязывает ввод к последнему снимку. Не копируй snapshot_id. click(element_index или x,y; count? 1..3,button? left/right/middle), type_text(text,element_index?), press_key(key как ctrl+s,tab,enter), scroll(direction: up/down/left/right,amount? 1..50,element_index? или x?,y?), drag(from_x,from_y,to_x,to_y,duration_ms? 0..800). foreground:true только при отказе фонового ввода. Приоритет element_index. x,y в пикселях последнего снимка окна. Дополнительно set_window_frame(window_id,x,y,width,height), move_cursor(x,y основной экран), hold_key(window_id,key: up/down/left/right/shift/ctrl,ms: 1..200).
 Пример: {"action":"type_text","window_id":87,"element_index":12,"text":"Привет"}. Подставляй актуальные ID. После действий сверяй новое состояние с целью. При ошибке перепроверь окно, не дублируй ввод. Сохранение проверяй чтением файла."#;
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Button {
     #[default]
@@ -26,7 +26,7 @@ pub enum Button {
     Middle,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {
     Up,
@@ -35,7 +35,7 @@ pub enum Direction {
     Right,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DesktopAction {
     Displays,
@@ -140,6 +140,58 @@ pub enum DesktopAction {
 }
 
 impl DesktopAction {
+    fn input_target(&self) -> Option<(u64, &str)> {
+        use DesktopAction::*;
+        match self {
+            Click {
+                window_id,
+                snapshot_id,
+                ..
+            }
+            | TypeText {
+                window_id,
+                snapshot_id,
+                ..
+            }
+            | PressKey {
+                window_id,
+                snapshot_id,
+                ..
+            }
+            | HoldKey {
+                window_id,
+                snapshot_id,
+                ..
+            }
+            | Scroll {
+                window_id,
+                snapshot_id,
+                ..
+            }
+            | Drag {
+                window_id,
+                snapshot_id,
+                ..
+            } => Some((*window_id, snapshot_id)),
+            _ => None,
+        }
+    }
+
+    // VCL can drop characters when receiving background WM_CHAR messages.
+    // Select delivery before the user sees the action and before authorization.
+    pub fn prefer_foreground_for_calc(&mut self) {
+        match self {
+            Self::TypeText {
+                foreground,
+                element_index: None,
+                ..
+            }
+            | Self::Click { foreground, .. }
+            | Self::PressKey { foreground, .. } => *foreground = true,
+            _ => (),
+        }
+    }
+
     /// Missing model tokens can only be bound by the host to the observation
     /// shown in the immediately preceding turn. Never replace an explicit ID.
     pub fn bind_observation(&mut self, last: Option<&str>) {
@@ -348,9 +400,85 @@ impl Rpc for Driver {
 #[derive(Default)]
 pub struct Desktop {
     last: Option<Snapshot>,
+    // The worker replaces the whole Desktop when task or connection changes.
+    grant: Option<Window>,
+    uncertain_input: Option<String>,
 }
 
 impl Desktop {
+    fn same_window(&self, window: &Window) -> bool {
+        self.grant.as_ref().is_some_and(|w| {
+            w.id == window.id
+                && w.pid == window.pid
+                && w.app == window.app
+                && w.title == window.title
+                && w.bounds == window.bounds
+        })
+    }
+
+    pub(super) fn auto_active(&self) -> bool {
+        self.grant.is_some()
+    }
+
+    pub(super) fn prepare(
+        &mut self,
+        action: &DesktopAction,
+        approval: Approval,
+    ) -> Result<Option<Consent>> {
+        match approval {
+            Approval::Once => {
+                self.grant = None;
+                return Ok(None);
+            }
+            Approval::Ordinary => {
+                if !matches!(
+                    action,
+                    DesktopAction::Inspect { .. }
+                        | DesktopAction::Screenshot { window_id: Some(_) }
+                        | DesktopAction::FindElement { .. }
+                ) {
+                    self.grant = None;
+                }
+                return Ok(None);
+            }
+            Approval::CheckAuto | Approval::GrantWindow => (),
+        }
+        let target = match action.input_target() {
+            Some((id, token)) => {
+                let before = self
+                    .last
+                    .as_ref()
+                    .context("Нужно свежее наблюдение окна для Авто")?;
+                ensure!(
+                    id == before.window.id && token == before.id,
+                    "Снимок устарел. Повторите наблюдение"
+                );
+                ensure!(
+                    before.image.is_some() || (!before.degraded && before.driver_id.is_some()),
+                    "Нужно получить screenshot с window_id перед вводом, так как UIA неполно"
+                );
+                let duplicate = matches!(action,DesktopAction::TypeText{text,..} if self.uncertain_input.as_ref()==Some(text));
+                (!duplicate && before.allows_auto(action)).then(|| before.window.clone())
+            }
+            None => None,
+        };
+        let Some(window) = target else {
+            self.grant = None;
+            ensure!(
+                approval != Approval::GrantWindow,
+                "Это действие требует отдельного согласия"
+            );
+            return Ok(Some(Consent::Once));
+        };
+        if approval == Approval::GrantWindow {
+            self.grant = Some(window);
+        } else if !self.same_window(&window) {
+            self.grant = None;
+            return Ok(Some(Consent::OfferWindow));
+        }
+        Ok(None)
+    }
+
     pub fn execute(&mut self, driver: &mut Driver, action: &DesktopAction) -> Result<Observation> {
         self.run(driver, action)
     }
@@ -464,6 +592,13 @@ impl Desktop {
     }
 
     fn observe(&mut self, snapshot: Snapshot, query: Option<&str>) -> Result<Observation> {
+        if !self.same_window(&snapshot.window)
+            || snapshot.surface["owned_surfaces"]
+                .as_array()
+                .is_none_or(|a| !a.is_empty())
+        {
+            self.grant = None;
+        }
         let observation = snapshot.render(query);
         self.last = Some(snapshot);
         Ok(observation)

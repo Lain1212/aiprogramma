@@ -1,4 +1,4 @@
-//! Conservative sibling discovery for the two supported GGUF families.
+//! Portable Vision downloads first, then conservative sibling discovery.
 //! Other models and ambiguous folders keep the explicit mmproj picker.
 use crate::model::{header, number, skip};
 use anyhow::{Result, ensure};
@@ -7,6 +7,19 @@ use std::{
     io::{Read, Seek},
     path::{Component, Path, PathBuf},
 };
+
+mod download;
+pub use download::{download, download_spec, vision_dir};
+
+#[derive(Clone, Copy)]
+pub struct DownloadSpec {
+    pub name: &'static str,
+    pub bytes: u64,
+    model: &'static str,
+    url: &'static str,
+    sha256: &'static str,
+    family: &'static Family,
+}
 
 struct Family {
     name: &'static str,
@@ -156,16 +169,9 @@ fn compatible(path: &Path, family: &Family, projector: bool) -> Result<bool> {
         })
 }
 
-/// This external download belongs to the AtomicChat build, not to all
-/// checkpoints whose names happen to start with Qwen4.
-pub fn download_link(model: &Path) -> Option<&'static str> {
-    let (_, first) = model_family(model)?;
-    first.file_name()?.to_str()?.eq_ignore_ascii_case("Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00001-of-00002.gguf")
-        .then_some("https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/resolve/95e7771c7eddf10c46201b6f425bf03d353b175c/mmproj-Qwen4-35B-A3B-F16.gguf?download=true")
-}
-
 /// Only reject a known mismatch. Custom projectors still go through llama.cpp.
 pub fn validate_pair(model: &Path, projector: &Path) -> Result<()> {
+    download::verify_managed(projector)?;
     if let Some((family, _)) = model_family(model) {
         let other = if family.name == QWEN4.name {
             &QWEN3_VL
@@ -192,6 +198,10 @@ pub fn discover(model: &Path) -> Option<PathBuf> {
     let (family, first) = model_family(model)?;
     if !compatible(&first, family, false).ok()? {
         return None;
+    }
+    // Keep multi-hundred-MB hashing on the worker, never on egui's UI thread.
+    if let Some(path) = download::candidate(model) {
+        return Some(path);
     }
     let mut result = None;
     for entry in fs::read_dir(model.parent()?).ok()? {
@@ -223,8 +233,13 @@ mod tests {
     fn recognizes_both_families_and_resolves_shards() {
         let path = Path::new("Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00002-of-00002.gguf");
         let (family, first) = model_family(path).unwrap();
-        assert!(download_link(path).is_some());
-        assert!(download_link(Path::new("Qwen3VL-2B-Instruct-Q4_K_M.gguf")).is_none());
+        assert_eq!(download_spec(path).unwrap().bytes, 899_283_104);
+        assert_eq!(
+            download_spec(Path::new("Qwen3VL-2B-Instruct-Q4_K_M.gguf"))
+                .unwrap()
+                .bytes,
+            445_053_216
+        );
         assert_eq!(
             first,
             Path::new("Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00001-of-00002.gguf")

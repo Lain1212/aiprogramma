@@ -1,8 +1,9 @@
 mod computer_ui;
+mod vision_ui;
 use crate::{
     agent::{self, ToolCall},
     chat::ApiMessage,
-    computer::{Access, Job},
+    computer::{Access, Approval, Consent, Job},
     engine, memory, model,
     monitor::{ResourceMonitor, ResourceSnapshot},
     runtime::{RuntimeEvent, Session},
@@ -31,6 +32,7 @@ const MAX_REPEATED_TOOL_CALLS: usize = 3;
 
 pub struct LocalPcAgent {
     desktop: DesktopPanel,
+    vision: vision_ui::VisionPanel,
     store: AppStore,
     settings: AppSettings,
     chats: Vec<ChatThread>,
@@ -94,6 +96,7 @@ impl LocalPcAgent {
 
         Ok(Self {
             desktop: DesktopPanel::default(),
+            vision: vision_ui::VisionPanel::default(),
             store,
             settings,
             chats,
@@ -249,8 +252,15 @@ impl LocalPcAgent {
                     ui.label(RichText::new(tool.summary()).strong());
                 });
                 ui.add_space(8.0);
+                let offer=self.desktop.offer_auto && self.desktop.adapter.access==Access::Auto && matches!(tool,ToolCall::Desktop{..});
+                if offer {
+                    ui.set_max_width(540.);
+                    ui.label("Можно разрешить обычный ввод, навигацию и форматирование в этом окне до конца текущей задачи. Агент сможет переключать фокус. Stop All отменяет разрешение.");
+                }
                 ui.horizontal(|ui| {
-                    if ui.button("Подтвердить и выполнить").clicked() {
+                    if offer && ui.button(RichText::new("Авто для этого окна").strong()).clicked(){
+                        self.grant_auto_window();
+                    } else if ui.button(if offer {"Только один раз"}else{"Подтвердить и выполнить"}).clicked() {
                         self.complete_tool_action(tool.clone(), chat_id.clone(), true, true);
                     }
                     if ui.button("Отклонить").clicked() {
@@ -280,6 +290,7 @@ impl LocalPcAgent {
         confirmed: bool,
     ) {
         self.pending_tool = None;
+        self.desktop.offer_auto = false;
         if !approved && matches!(tool, ToolCall::Desktop { .. }) {
             self.stop_all("Действие отклонено. Управление остановлено.");
             return;
@@ -292,7 +303,15 @@ impl LocalPcAgent {
                 command.clone(),
                 if reason.is_empty() { &preamble } else { reason },
                 chat_id,
-                confirmed,
+                if confirmed {
+                    Approval::Once
+                } else if self.desktop.adapter.access == Access::Auto
+                    && tool.requires_confirmation()
+                {
+                    Approval::CheckAuto
+                } else {
+                    Approval::Ordinary
+                },
             );
             return;
         }
@@ -469,12 +488,16 @@ impl LocalPcAgent {
     }
 
     fn select_model(&mut self) -> bool {
+        if self.vision.busy() {
+            return false;
+        }
         if let Some(path) = rfd::FileDialog::new()
             .set_title("Выберите GGUF или любую часть модели")
             .add_filter("GGUF", &["gguf"])
             .pick_file()
         {
             self.settings.select_gguf(&path);
+            self.vision.message = None;
             self.error = self
                 .store
                 .save_settings(&self.settings)
@@ -559,7 +582,8 @@ impl LocalPcAgent {
     }
 
     fn start_model(&mut self) {
-        if self.installing || self.session.is_some() || self.runtime_starting {
+        if self.installing || self.vision.busy() || self.session.is_some() || self.runtime_starting
+        {
             return;
         }
         if self.settings.model_path.trim().is_empty() {
@@ -663,6 +687,7 @@ impl LocalPcAgent {
     }
 
     fn stop_model(&mut self, reason: &str) {
+        self.vision.active_before_download = None;
         self.stop_all(reason);
         self.session = None;
         self.desktop.cancel_reply = false;
@@ -847,6 +872,11 @@ impl LocalPcAgent {
                             let last = self.desktop.snapshot.take();
                             if let ToolCall::Desktop { command, .. } = &mut tool {
                                 command.bind_observation(last.as_deref());
+                                if self.desktop.adapter.access == Access::Auto
+                                    && self.desktop.target.starts_with("soffice.bin · ")
+                                {
+                                    command.prefer_foreground_for_calc();
+                                }
                             }
                             if let Some(id) = tool_chat.as_deref() {
                                 self.remember_plan(
@@ -913,7 +943,10 @@ impl LocalPcAgent {
                                 })
                             {
                                 self.continue_after_tool(tool_chat,"Операция отменена до ввода. Указанная цель не является видимым полем ввода. Обнови inspect и скопируй точный element_index поля Edit, начиная с нуля.".into(),None);
-                            } else if tool.requires_confirmation() {
+                            } else if tool.requires_confirmation()
+                                && !(matches!(tool, ToolCall::Desktop { .. })
+                                    && self.desktop.adapter.access == Access::Auto)
+                            {
                                 if let Some(id) = tool_chat.as_deref() {
                                     self.set_tool_status_message(id, &format!("Ожидает подтверждения: {}\nПодтвердите действие в отдельном окне.", tool.summary()));
                                 }
@@ -1167,6 +1200,11 @@ impl LocalPcAgent {
                         if ui.button("■  Выключить модель").clicked() {
                             self.stop_model("Модель выключена пользователем");
                         }
+                    } else if self.vision.busy() {
+                        ui.spinner();
+                        if ui.button("Скачивание Vision…").clicked() {
+                            self.show_settings = true;
+                        }
                     } else if self.installing {
                         ui.spinner();
                         if self.start_after_install
@@ -1190,6 +1228,7 @@ impl LocalPcAgent {
                         if ui
                             .add_enabled(
                                 self.session.is_none()
+                                    && !self.vision.busy()
                                     && !self.installing
                                     && !self.runtime_starting,
                                 egui::Button::new("Выбрать GGUF"),
@@ -1372,8 +1411,10 @@ impl LocalPcAgent {
             .show(ctx, |ui| {
                 self.computer_settings(ui);
                 ui.separator();
+                self.vision_settings(ui);
+                ui.separator();
                 ui.add_enabled_ui(
-                    self.session.is_none() && !self.installing && !self.runtime_starting,
+                    self.session.is_none() && !self.installing && !self.runtime_starting && !self.vision.busy(),
                     |ui| {
                         ui.label(RichText::new("Файлы").strong());
                         ui.horizontal(|ui| {
@@ -1383,6 +1424,7 @@ impl LocalPcAgent {
                                     .desired_width(390.0),
                             );
                             if edit.changed() {
+                                self.vision.message=None;
                                 self.settings.mmproj.clear();
                                 self.settings.vision_disabled = false;
                             }
@@ -1413,9 +1455,11 @@ impl LocalPcAgent {
                                     .desired_width(290.),
                             );
                             if edit.changed() {
+                                self.vision.message = None;
                                 self.settings.vision_disabled = self.settings.mmproj.trim().is_empty();
                             }
                             if ui.button("Найти").on_hover_text("Найти совместимый mmproj рядом с выбранной GGUF").clicked() {
+                                self.vision.message = None;
                                 let model = Path::new(self.settings.model_path.trim().trim_matches('"'));
                                 match crate::projector::discover(model) {
                                     Some(path) => {
@@ -1432,11 +1476,13 @@ impl LocalPcAgent {
                                     .pick_file()
                             {
                                 self.settings.mmproj = p.display().to_string();
+                                self.vision.message = None;
                                 self.settings.vision_disabled = false;
                             }
                             if ui.button("×").on_hover_text("Только текст и UIA").clicked()
                             {
                                 self.settings.mmproj.clear();
+                                self.vision.message = None;
                                 self.settings.vision_disabled = true;
                             }
                         });
@@ -1512,6 +1558,7 @@ impl LocalPcAgent {
 impl eframe::App for LocalPcAgent {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_computer(ctx);
+        self.poll_vision();
         self.handle_runtime_events();
         self.refresh_runtime_state();
         self.draw_sidebar(ctx);
@@ -1524,7 +1571,7 @@ impl eframe::App for LocalPcAgent {
         self.draw_delete_chat_dialog(ctx);
         self.draw_tool_confirmation(ctx);
         ctx.request_repaint_after(Duration::from_millis(
-            if self.busy() || self.desktop.adapter.busy {
+            if self.busy() || self.desktop.adapter.busy || self.vision.busy() {
                 45
             } else {
                 200

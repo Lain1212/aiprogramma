@@ -58,6 +58,30 @@ fn desktop_requires_opt_in_and_pending_input_cannot_survive_stop() -> Result<()>
 }
 
 #[test]
+fn auto_never_grants_file_writes_or_restores_grants() -> Result<()> {
+    let mut a = app()?;
+    let (session, rx) = Session::test_channel();
+    a.session = Some(session);
+    a.runtime_ready = true;
+    a.desktop.adapter.access = Access::Auto;
+    a.input = "Test".into();
+    a.send_message();
+    let first = a.desktop.task.clone();
+    rx.recv()?;
+    let path = a.store.chats_dir.join("never-created.txt");
+    let call = serde_json::json!({"action":"write_file","path":path,"content":"no"});
+    reply(&mut a, &format!("<localpc_tool>{call}</localpc_tool>"))?;
+    assert!(a.pending_tool.is_some() && !a.desktop.offer_auto && !path.exists());
+    a.stop_all("Stop");
+    let cp = a.store.load_chats()[0].checkpoint.clone().unwrap();
+    a.desktop.adapter.access = Access::Auto;
+    a.resume(cp)?;
+    assert_ne!(first, a.desktop.task);
+    assert!(!a.desktop.auto_active && !a.desktop.offer_auto && a.pending_tool.is_none());
+    Ok(())
+}
+
+#[test]
 fn long_task_survives_error_and_reloads_without_last_command() -> Result<()> {
     let mut a = app()?;
     let (session, rx) = Session::test_channel();
@@ -111,6 +135,97 @@ fn corrections_are_bounded_and_do_not_activate_input() -> Result<()> {
         reply(&mut a, "<localpc_tool>{oops}</localpc_tool>")?;
     }
     assert!(a.error.is_some() && !a.busy() && !a.desktop.adapter.busy);
+    Ok(())
+}
+
+fn pump_desktop(app: &mut LocalPcAgent) -> Result<()> {
+    let start = Instant::now();
+    let ctx = egui::Context::default();
+    while app.desktop.adapter.busy {
+        ensure!(start.elapsed() < Duration::from_secs(60), "Desktop timeout");
+        app.poll_computer(&ctx);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    ensure!(app.error.is_none(), "Desktop error {:?}", app.error);
+    Ok(())
+}
+
+// Scripted model turns exercise the actual chat dispatcher, worker, native
+// Qwen process and UIA readback. Only the dedicated test form receives input.
+#[test]
+#[ignore = "Interactive Windows QA only, TEST_CUA_WINDOW must be a fresh qa-field.exe"]
+fn native_auto_window_consent() -> Result<()> {
+    let id = std::env::var("TEST_CUA_WINDOW")?.parse::<u64>()?;
+    let mut a = app()?;
+    let (session, rx) = Session::test_channel();
+    a.session = Some(session);
+    a.runtime_ready = true;
+    a.desktop.adapter.access = Access::Auto;
+    a.input = "Isolated local QA".into();
+    a.send_message();
+    let send = |a: &mut LocalPcAgent, mut action: serde_json::Value| -> Result<()> {
+        rx.recv_timeout(Duration::from_secs(2))?;
+        action["window_id"] = id.into();
+        reply(a, &format!("<localpc_tool>{action}</localpc_tool>"))?;
+        pump_desktop(a)?;
+        eprintln!(
+            "offer={} active={} {}",
+            a.desktop.offer_auto,
+            a.desktop.auto_active,
+            short(&a.desktop.details, 140)
+        );
+        Ok(())
+    };
+    use serde_json::json;
+    send(&mut a, json!({"action":"screenshot"}))?;
+    ensure!(
+        a.desktop
+            .target
+            .starts_with("qa-field.exe · \"LocalPC QA Sandbox\""),
+        "Sandbox only"
+    );
+    ensure!(
+        a.desktop
+            .element_labels
+            .iter()
+            .any(|(i, l)| *i == 0 && l == "Edit \"QA Text\""),
+        "Not the QA field"
+    );
+    send(
+        &mut a,
+        json!({"action":"type_text","text":"LocalPC42","element_index":0}),
+    )?;
+    ensure!(
+        a.desktop.offer_auto && a.pending_tool.is_some(),
+        "No window grant offered"
+    );
+    a.grant_auto_window();
+    pump_desktop(&mut a)?;
+    ensure!(
+        a.desktop.auto_active && a.desktop.details.contains("LocalPC42"),
+        "First input failed {}",
+        short(&a.desktop.details, 280)
+    );
+    send(&mut a, json!({"action":"click","element_index":1}))?;
+    ensure!(
+        a.pending_tool.is_none() && a.desktop.details.contains("Applied QA"),
+        "Click did not run"
+    );
+    send(&mut a, json!({"action":"press_key","key":"f7"}))?;
+    ensure!(
+        a.pending_tool.is_none() && a.desktop.details.contains("Keyboard QA"),
+        "F7 did not run"
+    );
+    send(&mut a, json!({"action":"press_key","key":"ctrl+s"}))?;
+    ensure!(
+        a.pending_tool.is_some() && !a.desktop.offer_auto && !a.desktop.auto_active,
+        "Ctrl+S must require one-time consent"
+    );
+    a.stop_all("QA stop");
+    ensure!(
+        !a.busy() && a.desktop.adapter.access == Access::Off && a.pending_tool.is_none(),
+        "Stop failed"
+    );
     Ok(())
 }
 

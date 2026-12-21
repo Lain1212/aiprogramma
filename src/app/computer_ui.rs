@@ -11,6 +11,8 @@ mod tests;
 #[derive(Default)]
 pub(super) struct DesktopPanel {
     pub adapter: ComputerUseAdapter,
+    pub offer_auto: bool,
+    auto_active: bool,
     pub target: String,
     pub element_labels: Vec<(u32, String)>,
     pub snapshot: Option<String>,
@@ -35,6 +37,8 @@ pub(super) struct DesktopPanel {
 
 impl DesktopPanel {
     pub fn begin_task(&mut self) {
+        self.offer_auto = false;
+        self.auto_active = false;
         self.task = uuid::Uuid::new_v4().to_string();
         self.plan.clear();
         self.used = false;
@@ -86,7 +90,7 @@ impl LocalPcAgent {
         if mode == Access::Off {
             return prompt;
         }
-        let vision = if self.settings.mmproj.is_empty() {
+        let vision = if !self.vision_available() {
             "Только текст и UIA. Ты не видишь пиксели. Не угадывай координаты."
         } else {
             "Выбран локальный mmproj. Используй изображение только из последнего результата."
@@ -104,6 +108,9 @@ impl LocalPcAgent {
             computer::PROMPT
         );
         prompt.insert_str(0, &rules);
+        if mode == Access::Auto {
+            prompt.insert_str(0,"Авто действует в одном окне с согласия пользователя. Для LibreOffice Calc сначала screenshot(window_id), работай с активной ячейкой через type_text без element_index, вводи по столбцам с переводами строк. Сверяй числа со снимком из результата. Не повторяй ввод при неопределённом результате. Сохранение и опасные действия требуют отдельного согласия.\n");
+        }
         prompt
     }
     pub(super) fn remember_plan(&mut self, id: &str, tool: &ToolCall, response: &str) {
@@ -145,6 +152,7 @@ impl LocalPcAgent {
         }
     }
     pub(super) fn finalize_task(&mut self, id: &str) {
+        self.desktop.auto_active = false;
         if let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) {
             if self.desktop.unverified || self.desktop.verify_save {
                 if let Some(m) = chat.messages.last_mut() {
@@ -217,6 +225,8 @@ impl LocalPcAgent {
         Ok(())
     }
     pub(super) fn stop_all(&mut self, reason: &str) {
+        self.desktop.offer_auto = false;
+        self.desktop.auto_active = false;
         self.desktop.adapter.stop();
         if self.generating {
             self.desktop.cancel_reply = true;
@@ -250,12 +260,24 @@ impl LocalPcAgent {
         self.agent_context = None;
         self.status = reason.into();
     }
+    pub(super) fn grant_auto_window(&mut self) {
+        if !self.desktop.offer_auto || self.desktop.adapter.access != Access::Auto {
+            return;
+        }
+        let Some(ToolCall::Desktop { command, reason }) = self.pending_tool.take() else {
+            return;
+        };
+        self.desktop.offer_auto = false;
+        let chat = self.pending_tool_chat.take();
+        self.start_desktop_action(command, &reason, chat, Approval::GrantWindow);
+    }
+
     pub(super) fn start_desktop_action(
         &mut self,
         command: DesktopAction,
         reason: &str,
         chat: Option<String>,
-        confirmed: bool,
+        approval: Approval,
     ) {
         let Some(id) = chat else {
             self.stop_all("Чат недоступен");
@@ -272,7 +294,8 @@ impl LocalPcAgent {
         self.status = "Выполняю действие в Windows…".into();
         let job = Job::Action {
             command,
-            approved: confirmed,
+            approval,
+            reason: short(reason, 500),
             task: self.desktop.task.clone(),
         };
         match self.desktop.adapter.submit(job) {
@@ -292,6 +315,39 @@ impl LocalPcAgent {
         let Some(event) = self.desktop.adapter.poll() else {
             return;
         };
+        self.desktop.auto_active = event.auto_active;
+        if let Some(consent) = event.consent {
+            let Job::Action {
+                command,
+                reason,
+                task,
+                ..
+            } = event.job
+            else {
+                self.stop_all("Ошибка запроса согласия");
+                return;
+            };
+            if task != self.desktop.task
+                || !event.connected
+                || self.desktop.adapter.access != Access::Auto
+            {
+                self.stop_all("Состояние сеанса изменилось");
+                return;
+            }
+            let Some(chat) = self.desktop.running_chat.take() else {
+                self.stop_all("Нет активного чата");
+                return;
+            };
+            self.desktop.offer_auto = consent == Consent::OfferWindow;
+            self.status = "Ожидается подтверждение действия".into();
+            self.set_tool_status_message(
+                &chat,
+                &format!("Ожидает подтверждения · {}", short(&command.summary(), 220)),
+            );
+            self.pending_tool = Some(ToolCall::Desktop { command, reason });
+            self.pending_tool_chat = Some(chat);
+            return;
+        }
         let action = matches!(event.job, Job::Action { .. });
         let mut photo = None;
         let mut paused = false;
@@ -347,7 +403,7 @@ impl LocalPcAgent {
                 }
                 if let Some(bytes) = o.image {
                     if action {
-                        if self.settings.mmproj.is_empty() {
+                        if !self.vision_available() {
                             msg.insert_str(0, "Изображение модели недоступно. Работай с UIA.\n")
                         } else {
                             photo = Some(bytes)
@@ -376,7 +432,13 @@ impl LocalPcAgent {
                 String::new()
             }
             Err(error) => {
-                paused = error.contains("user_input_detected");
+                paused = [
+                    "user_input_detected",
+                    "foreground_lost",
+                    "text_delivery_stalled",
+                ]
+                .iter()
+                .any(|e| error.contains(e));
                 if action {
                     self.desktop.unverified = true;
                 }
@@ -388,7 +450,7 @@ impl LocalPcAgent {
             }
         };
         if paused {
-            self.stop_all("Обнаружен физический ввод. Пауза, управление возвращено пользователю.");
+            self.stop_all("Ввод прерван или фокус изменился. Управление остановлено. Проверьте последнее действие.");
         } else if action && let Some(chat) = self.desktop.running_chat.take() {
             let status = if self.desktop.unverified {
                 "Нет подтверждения"
@@ -427,6 +489,9 @@ impl LocalPcAgent {
                 self.stop_button(ui);
             }
             if access != Access::Off {
+                if access == Access::Auto && self.desktop.auto_active && self.busy() {
+                    ui.colored_label(Color32::LIGHT_YELLOW, "Авто · разрешено для окна");
+                }
                 if self.desktop.adapter.busy {
                     ui.spinner();
                 }
@@ -491,7 +556,7 @@ impl LocalPcAgent {
             ui.add_enabled_ui(!busy,|ui|{
                 let mut mode=self.desktop.adapter.access;
                 ui.horizontal_wrapped(|ui|{
-                    for access in [Access::Off,Access::ReadOnly,Access::Standard,Access::Advanced]{
+                    for access in [Access::Off,Access::ReadOnly,Access::Standard,Access::Advanced,Access::Auto]{
                         ui.selectable_value(&mut mode,access,access.label());
                     }
                 });
@@ -503,14 +568,15 @@ impl LocalPcAgent {
                     }
                 }
             });
-            ui.small("Просмотр даёт локальной модели доступ к содержимому окон. Управление разрешает открытие и фокус приложений. На ввод и клики нужно разовое согласие. Расширенный доступ добавляет прямой ввод и перемещение окон.");
+            if self.desktop.adapter.access==Access::Auto{
+                ui.label("Авто · один раз разрешите обычные действия в окне редактора до конца задачи. Для сохранения, удаления, отправки и незнакомых окон останется отдельное подтверждение.");
+            }else{
+                ui.small("Просмотр позволяет читать окна. Управление добавляет запуск приложений. Расширенный доступ добавляет прямой ввод. В режиме «Авто» обычные действия в редакторе можно разрешить до конца задачи.");
+            }
             ui.small("Текст наблюдений сохраняется в незавершённой задаче на этом ПК. Снимки остаются в памяти. После Stop All доступ выключается.");
             if self.settings.mmproj.trim().is_empty(){
                 ui.colored_label(Color32::LIGHT_YELLOW,"Без проектора модель читает интерфейс через UI Automation. Чтобы видеть снимки, выберите mmproj.");
-                if let Some(url)=crate::projector::download_link(Path::new(&self.settings.model_path)) {
-                    ui.hyperlink_to("Скачать проектор Qwen4-35B-A3B · 899 МБ · AtomicChat",url);
-                    ui.small("Положите файл рядом с обеими частями GGUF. При выключенной модели нажмите «Найти» в строке Vision.");
-                }
+                ui.small("Установить совместимый проектор можно в разделе Vision ниже.");
             }
             else{
                 let name=Path::new(&self.settings.mmproj).file_name().unwrap_or_default().to_string_lossy();

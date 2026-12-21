@@ -1,5 +1,6 @@
 //! The only desktop boundary exposed to the host. One request at a time.
 //! No tool strings, executable paths, JavaScript or shell supplied by a model.
+mod auto;
 mod desktop;
 mod driver;
 mod runtime;
@@ -28,6 +29,7 @@ pub enum Access {
     ReadOnly,
     Standard,
     Advanced,
+    Auto,
 }
 impl Access {
     pub fn allows(self, action: &DesktopAction) -> bool {
@@ -35,7 +37,7 @@ impl Access {
             Self::Off => false,
             Self::ReadOnly => action.read_only(),
             Self::Standard => !action.advanced(),
-            Self::Advanced => true,
+            Self::Advanced | Self::Auto => true,
         }
     }
 
@@ -45,8 +47,24 @@ impl Access {
             Self::ReadOnly => "Только просмотр",
             Self::Standard => "Управление",
             Self::Advanced => "Расширенный доступ",
+            Self::Auto => "Авто",
         }
     }
+}
+
+/// Internal only. Model JSON cannot select an approval or set the task ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Approval {
+    Ordinary,
+    Once,
+    CheckAuto,
+    GrantWindow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Consent {
+    Once,
+    OfferWindow,
 }
 
 #[derive(Debug, Clone)]
@@ -61,7 +79,8 @@ pub enum Job {
     Test(DesktopAction),
     Action {
         command: DesktopAction,
-        approved: bool,
+        approval: Approval,
+        reason: String,
         task: String,
     },
 }
@@ -85,6 +104,8 @@ pub struct Event {
     pub connected: bool,
     pub installed: bool,
     pub job: Job,
+    pub consent: Option<Consent>,
+    pub auto_active: bool,
 }
 
 struct Request {
@@ -98,17 +119,22 @@ struct Worker {
     desktop: Desktop,
     task: String,
     installed: bool,
+    consent: Option<Consent>,
+    offered: Option<DesktopAction>,
 }
 impl Worker {
     fn disconnect(&mut self) {
         self.driver = None;
         self.desktop = Desktop::default();
         self.task.clear();
+        self.offered = None;
     }
     fn connected(&mut self) -> bool {
         self.driver.as_mut().is_some_and(Driver::alive)
     }
     fn run(&mut self, req: &Request, stop: &Arc<AtomicBool>) -> Result<Option<Observation>> {
+        self.consent = None;
+        let offered = self.offered.take();
         let access = req.access;
         match &req.job {
             Job::Detect => {
@@ -136,8 +162,20 @@ impl Worker {
             }
             Job::Restart => self.disconnect(),
             Job::Action {
-                command, approved, ..
-            } => authorize(access, command, *approved)?,
+                command,
+                approval,
+                task,
+                ..
+            } => {
+                authorize(access, command, *approval)?;
+                ensure!(!task.is_empty(), "Отсутствует активная задача");
+                if *approval == Approval::GrantWindow {
+                    ensure!(
+                        task == &self.task && offered.as_ref() == Some(command) && self.connected(),
+                        "Запрос согласия устарел. Требуется повторное наблюдение"
+                    );
+                }
+            }
             Job::Test(action) => ensure!(action.read_only(), "Диагностика допускает только чтение"),
             Job::Connect => (),
         }
@@ -154,9 +192,18 @@ impl Worker {
             Job::Test(action) => (action, ""),
             _ => (&DesktopAction::Displays, ""),
         };
-        if self.task != task {
+        if self.task != task || task.is_empty() {
             self.desktop = Desktop::default();
             self.task = task.to_owned();
+        }
+        if let Job::Action { approval, .. } = &req.job {
+            self.consent = self.desktop.prepare(action, *approval)?;
+            if self.consent == Some(Consent::OfferWindow) {
+                self.offered = Some(action.clone());
+            }
+            if self.consent.is_some() {
+                return Ok(None);
+            }
         }
         ensure!(!stop.load(Ordering::Acquire), "Остановлено");
         let d = self
@@ -167,12 +214,16 @@ impl Worker {
     }
 }
 
-fn authorize(access: Access, action: &DesktopAction, approved: bool) -> Result<()> {
+fn authorize(access: Access, action: &DesktopAction, approval: Approval) -> Result<()> {
     ensure!(access.allows(action), "Недостаточно прав Computer Use");
-    ensure!(
-        approved || !(action.needs_confirmation() || action.advanced()),
-        "Не подтверждено пользователем"
-    );
+    let restricted = action.needs_confirmation() || action.advanced();
+    match approval {
+        Approval::Once => (),
+        Approval::Ordinary => ensure!(!restricted, "Не подтверждено пользователем"),
+        Approval::CheckAuto | Approval::GrantWindow => {
+            ensure!(access == Access::Auto && restricted, "Авто не разрешён")
+        }
+    }
     Ok(())
 }
 
@@ -214,6 +265,8 @@ fn serve(rx: Receiver<Request>, tx: Sender<Event>, stop: Arc<AtomicBool>) {
                         connected: false,
                         installed: worker.installed,
                         job: Job::Detect,
+                        consent: None,
+                        auto_active: false,
                     });
                 }
                 continue;
@@ -224,11 +277,16 @@ fn serve(rx: Receiver<Request>, tx: Sender<Event>, stop: Arc<AtomicBool>) {
         }
         log(&req.job, "start");
         let result = worker.run(&req, &stop).map_err(|e| format!("{e:#}"));
+        if result.is_err() {
+            worker.desktop = Desktop::default();
+        }
         let cancelled = stop.load(Ordering::Acquire);
         log(
             &req.job,
             if cancelled {
                 "cancelled"
+            } else if worker.consent.is_some() {
+                "confirmation_required"
             } else {
                 match &result {
                     Ok(Some(o)) if !o.verified => "unverified",
@@ -250,6 +308,8 @@ fn serve(rx: Receiver<Request>, tx: Sender<Event>, stop: Arc<AtomicBool>) {
                 connected: worker.connected(),
                 installed: worker.installed,
                 job: req.job,
+                consent: worker.consent,
+                auto_active: worker.desktop.auto_active(),
             })
             .is_err()
         {
@@ -343,10 +403,10 @@ impl ComputerUseAdapter {
             );
         }
         if let Job::Action {
-            command, approved, ..
+            command, approval, ..
         } = &job
         {
-            authorize(self.access, command, *approved)?;
+            authorize(self.access, command, *approval)?;
         }
         link.tx
             .send(Request {
@@ -402,6 +462,34 @@ impl Drop for ComputerUseAdapter {
 mod tests {
     use super::*;
     #[test]
+    fn no_window_consent_without_a_matching_offer_on_the_same_task() {
+        let action = DesktopAction::PressKey {
+            window_id: 5,
+            snapshot_id: "current".into(),
+            key: "ctrl+b".into(),
+            foreground: true,
+        };
+        let request = Request {
+            job: Job::Action {
+                command: action.clone(),
+                approval: Approval::GrantWindow,
+                task: "new".into(),
+                reason: String::new(),
+            },
+            access: Access::Auto,
+        };
+        let mut worker = Worker {
+            task: "old".into(),
+            offered: Some(action),
+            ..Default::default()
+        };
+        assert!(worker.run(&request, &Arc::default()).is_err());
+        assert!(worker.offered.is_none());
+        worker.task = "new".into();
+        assert!(worker.run(&request, &Arc::default()).is_err());
+        assert!(worker.driver.is_none());
+    }
+    #[test]
     #[ignore = "interactive Windows only, opens Notepad without editing"]
     fn windows_notepad_and_desktop() -> Result<()> {
         let exe = PathBuf::from(std::env::var("TEST_CUA_DRIVER")?);
@@ -446,13 +534,24 @@ mod tests {
             key: "enter".into(),
             foreground: false,
         };
-        assert!(authorize(Access::Off, &DesktopAction::ListWindows, true).is_err());
-        assert!(authorize(Access::ReadOnly, &click, true).is_err());
-        assert!(authorize(Access::Standard, &click, false).is_err());
-        assert!(authorize(Access::Standard, &click, true).is_ok());
+        assert!(authorize(Access::Off, &DesktopAction::ListWindows, Approval::Once).is_err());
+        assert!(authorize(Access::ReadOnly, &click, Approval::Once).is_err());
+        assert!(authorize(Access::Standard, &click, Approval::Ordinary).is_err());
+        assert!(authorize(Access::Standard, &click, Approval::Once).is_ok());
+        assert!(authorize(Access::Auto, &click, Approval::Ordinary).is_err());
+        assert!(authorize(Access::Advanced, &click, Approval::GrantWindow).is_err());
+        assert!(authorize(Access::Standard, &click, Approval::CheckAuto).is_err());
+        assert!(
+            authorize(
+                Access::Auto,
+                &DesktopAction::ListWindows,
+                Approval::GrantWindow
+            )
+            .is_err()
+        );
         let advanced = DesktopAction::MoveCursor { x: 0, y: 0 };
-        assert!(authorize(Access::Standard, &advanced, true).is_err());
-        assert!(authorize(Access::Advanced, &advanced, false).is_err());
-        assert!(authorize(Access::Advanced, &advanced, true).is_ok());
+        assert!(authorize(Access::Standard, &advanced, Approval::Once).is_err());
+        assert!(authorize(Access::Advanced, &advanced, Approval::Ordinary).is_err());
+        assert!(authorize(Access::Advanced, &advanced, Approval::Once).is_ok());
     }
 }

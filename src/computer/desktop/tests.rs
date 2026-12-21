@@ -394,6 +394,253 @@ fn pixels_without_window_screenshot_are_rejected() {
     assert!(driver.calls.iter().all(|(name, _)| name != "click"));
 }
 
+fn auto_fixture() -> TestDriver {
+    let mut d = TestDriver::new("ok");
+    d.window["title"] = json!("Без имени — Блокнот");
+    d.window["is_app_target"] = json!(true);
+    for s in &mut d.states {
+        s["window_surface"] = json!({"class":"Notepad","title":"Без имени — Блокнот",
+            "owner_window_id":null,"minimized":false,"is_on_screen":true});
+        s["owned_surfaces"] = json!([]);
+        s["elements"][0]["label"] = json!("Текстовый редактор");
+    }
+    d
+}
+
+#[test]
+fn auto_requires_window_consent_then_rechecks_before_input() -> Result<()> {
+    for fault in [
+        "",
+        "modal",
+        "changed_pid",
+        "other_active",
+        "rename",
+        "stale",
+    ] {
+        let mut d = auto_fixture();
+        let mut desktop = d.inspect();
+        let mut cmd =
+            action(json!({"op":"type_text","window_id":87,"text":"ok","element_index":12}));
+        cmd.bind_observation(Some(&desktop.last.as_ref().unwrap().id));
+        assert_eq!(
+            desktop.prepare(&cmd, Approval::CheckAuto)?,
+            Some(Consent::OfferWindow)
+        );
+        assert!(d.calls.iter().all(|(name, _)| name != "type_text"));
+        assert_eq!(desktop.prepare(&cmd, Approval::GrantWindow)?, None);
+        match fault {
+            "modal" => d.states[0]["owned_surfaces"] = json!([{"class":"#32770"}]),
+            "other_active" => d.window["is_app_target"] = json!(false),
+            "changed_pid" => d.window["pid"] = json!(4),
+            "rename" => d.window["title"] = json!("Save As"),
+            "stale" => desktop.last.as_mut().unwrap().id = "new".into(),
+            _ => (),
+        }
+        let result = desktop.run(&mut d, &cmd);
+        assert_eq!(
+            result.is_ok(),
+            fault.is_empty(),
+            "{fault} {:?}",
+            result.err()
+        );
+        assert_eq!(
+            d.calls
+                .iter()
+                .filter(|(name, _)| name == "type_text")
+                .count(),
+            usize::from(fault.is_empty())
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn auto_denies_stale_duplicate_and_other_windows() -> Result<()> {
+    let mut d = auto_fixture();
+    let mut desktop = d.inspect();
+    let mut cmd = action(json!({"op":"type_text","text":"ok","window_id":87}));
+    cmd.bind_observation(Some(&desktop.last.as_ref().unwrap().id));
+    desktop.prepare(&cmd, Approval::GrantWindow)?;
+    assert_eq!(desktop.prepare(&cmd, Approval::CheckAuto)?, None);
+    desktop.uncertain_input = Some("ok".into());
+    assert_eq!(
+        desktop.prepare(&cmd, Approval::CheckAuto)?,
+        Some(Consent::Once)
+    );
+    assert!(!desktop.auto_active());
+    desktop.uncertain_input = None;
+    desktop.prepare(&cmd, Approval::GrantWindow)?;
+    desktop.last.as_mut().unwrap().window.pid += 1;
+    assert_eq!(
+        desktop.prepare(&cmd, Approval::CheckAuto)?,
+        Some(Consent::OfferWindow)
+    );
+    assert!(
+        Desktop::default()
+            .prepare(&cmd, Approval::GrantWindow)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "Read-only policy check on the supplied empty QA Calc PID"]
+fn native_calc_auto_policy() -> Result<()> {
+    let exe = PathBuf::from(std::env::var("TEST_CUA_DRIVER")?);
+    let target = std::env::var("TEST_CALC_PID")?;
+    let mut driver = Driver::connect(&exe, Default::default())?;
+    let mut desktop = Desktop::default();
+    let pid = if target == "NEW" {
+        ensure!(
+            !windows(&mut driver)?
+                .iter()
+                .any(|w| w.app.eq_ignore_ascii_case("soffice.bin")),
+            "Use closed LibreOffice"
+        );
+        desktop.execute(
+            &mut driver,
+            &DesktopAction::Launch {
+                app: "libreoffice_calc".into(),
+            },
+        )?;
+        thread::sleep(Duration::from_secs(1));
+        None
+    } else {
+        Some(target.parse::<u64>()?)
+    };
+    let w = windows(&mut driver)?
+        .into_iter()
+        .find(|w| {
+            pid.is_none_or(|pid| w.pid == pid)
+                && w.app.eq_ignore_ascii_case("soffice.bin")
+                && matches!(
+                    w.title.as_str(),
+                    "Без имени 1 — LibreOffice Calc"
+                        | "Untitled 1 - LibreOffice Calc"
+                        | "Untitled 1 — LibreOffice Calc"
+                )
+        })
+        .context("Need a new blank Calc window")?;
+    let shot = desktop.execute(
+        &mut driver,
+        &DesktopAction::Screenshot {
+            window_id: Some(w.id),
+        },
+    )?;
+    let token = shot.snapshot_id.context("missing snapshot")?;
+    let candidate = |mut v: Value| {
+        v["window_id"] = json!(w.id);
+        v["snapshot_id"] = json!(token);
+        action(v)
+    };
+    let first =
+        candidate(json!({"op":"type_text","text":"Товар\nЧай\nКофе\nКакао\n","foreground":true}));
+    ensure!(
+        desktop.prepare(&first, Approval::CheckAuto)? == Some(Consent::OfferWindow),
+        "No grant"
+    );
+    desktop.prepare(&first, Approval::GrantWindow)?;
+    for action in [
+        json!({"op":"press_key","key":"ctrl+home"}),
+        json!({"op":"press_key","key":"ctrl+b"}),
+        json!({"op":"type_text","text":"Цена\n150\n300\n200\n","foreground":true}),
+    ] {
+        ensure!(
+            desktop
+                .prepare(&candidate(action), Approval::CheckAuto)?
+                .is_none(),
+            "Extra prompt"
+        );
+    }
+    let state = desktop.last.as_ref().unwrap();
+    if state.surface["screenshot_width"] == 1568 && state.surface["screenshot_height"] == 849 {
+        let click = candidate(json!({"op":"click","x":120,"y":155,"foreground":true}));
+        ensure!(
+            desktop.prepare(&click, Approval::CheckAuto)?.is_none(),
+            "B1 was rejected"
+        );
+        eprintln!("Verified B1 on a live Calc window");
+    }
+    let save = candidate(json!({"op":"press_key","key":"ctrl+s"}));
+    ensure!(desktop.prepare(&save, Approval::CheckAuto)? == Some(Consent::Once));
+    Ok(())
+}
+
+#[test]
+#[ignore = "Opens a blank Calc on an interactive desktop, changes selection only"]
+fn native_calc_auto_navigation() -> Result<()> {
+    let exe = PathBuf::from(std::env::var("TEST_CUA_DRIVER")?);
+    let mut driver = Driver::connect(&exe, Default::default())?;
+    ensure!(
+        !windows(&mut driver)?
+            .iter()
+            .any(|w| w.app.eq_ignore_ascii_case("soffice.bin")),
+        "Use closed LibreOffice"
+    );
+    let mut desktop = Desktop::default();
+    desktop.execute(
+        &mut driver,
+        &DesktopAction::Launch {
+            app: "libreoffice_calc".into(),
+        },
+    )?;
+    thread::sleep(Duration::from_secs(1));
+    let target = windows(&mut driver)?
+        .into_iter()
+        .find(|w| {
+            w.app.eq_ignore_ascii_case("soffice.bin")
+                && matches!(
+                    w.title.as_str(),
+                    "Без имени 1 — LibreOffice Calc"
+                        | "Untitled 1 - LibreOffice Calc"
+                        | "Untitled 1 — LibreOffice Calc"
+                )
+        })
+        .context("Need a new blank Calc window")?;
+    let id = target.id;
+    let shot = desktop.execute(
+        &mut driver,
+        &DesktopAction::Screenshot {
+            window_id: Some(id),
+        },
+    )?;
+    ensure!(shot.image.is_some(), "Missing screenshot");
+    for (i, key) in ["ctrl+home", "right", "ctrl+home"].into_iter().enumerate() {
+        let mut command = action(json!({"op":"press_key","window_id":id,"key":key}));
+        command.prefer_foreground_for_calc();
+        command.bind_observation(Some(
+            &desktop.last.as_ref().context("missing observation")?.id,
+        ));
+        let consent = desktop.prepare(&command, Approval::CheckAuto)?;
+        if i == 0 {
+            ensure!(
+                consent == Some(Consent::OfferWindow),
+                "Calc not eligible: {consent:?}"
+            );
+            desktop.prepare(&command, Approval::GrantWindow)?;
+        } else {
+            ensure!(consent.is_none(), "additional prompt {consent:?}")
+        }
+        let outcome = desktop.execute(&mut driver, &command)?;
+        eprintln!(
+            "Calc {key} received screenshot={} auto={}",
+            outcome.image.is_some(),
+            desktop.auto_active()
+        );
+        ensure!(
+            desktop.auto_active() && outcome.image.is_some(),
+            "disconnected"
+        );
+    }
+    let mut save = action(json!({"op":"press_key","window_id":id,"key":"ctrl+s"}));
+    save.bind_observation(Some(&desktop.last.as_ref().unwrap().id));
+    ensure!(
+        desktop.prepare(&save, Approval::CheckAuto)? == Some(Consent::Once),
+        "unexpected save"
+    );
+    Ok(())
+}
+
 #[test]
 #[ignore = "Interactive Windows desktop, opens a new blank LibreOffice Calc window"]
 fn windows_calc_observation() -> Result<()> {
