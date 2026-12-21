@@ -141,6 +141,20 @@ async fn count(client: &Client, base: &str, msgs: &[ApiMessage]) -> Result<usize
     let tokens: Value = checked(res).await?.json().await?;
     Ok(tokens["tokens"].as_array().context("Нет токенов")?.len())
 }
+fn compact_system_prompt(prompt: &str) -> Option<String> {
+    const MEMORY_MARKER: &str = "\n\n--- ПАМЯТЬ ---";
+    if let Some(index) = prompt.find(MEMORY_MARKER) {
+        return Some(format!(
+            "{}\n\n[Память временно опущена: приоритет отдан текущей задаче и инструкциям инструментов.]",
+            &prompt[..index]
+        ));
+    }
+    if prompt.chars().count() > 4_000 {
+        return Some(prompt.chars().take(4_000).collect());
+    }
+    None
+}
+
 pub async fn stream(
     client: &Client,
     base: &str,
@@ -167,8 +181,9 @@ pub async fn stream(
             if msgs.len() > 3 && msgs[2].role == "user" {
                 msgs.remove(2);
             }
-        } else if msgs[0].content.chars().count() > 80 {
-            msgs[0].content = "Ты LocalPC Agent. Отвечай по-русски кратко и по существу.".into();
+        } else if let Some(compact) = compact_system_prompt(&msgs[0].content) {
+            // Preserve tool instructions and trim optional long-term memory first.
+            msgs[0].content = compact;
         } else {
             bail!(
                 "Сообщение не помещается в контекст {ctx}. Сократите запрос или увеличьте контекст."
@@ -202,6 +217,20 @@ pub async fn stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compact_system_prompt_preserves_instructions_and_drops_memory_first() {
+        let prompt = "tool rules\n\n--- ПАМЯТЬ ---\n".to_owned() + &"x".repeat(9_000) + "\n--- КОНЕЦ ПАМЯТИ ---";
+        let compact = compact_system_prompt(&prompt).unwrap();
+        assert!(compact.starts_with("tool rules"));
+        assert!(!compact.contains(&"x".repeat(100)));
+        assert!(compact.contains("инструкциям инструментов"));
+    }
+
+    #[test]
+    fn compact_system_prompt_leaves_short_prompt_unchanged() {
+        assert!(compact_system_prompt("short prompt").is_none());
+    }
+
     #[test]
     fn split_utf8_and_keepalive() -> Result<()> {
         let body = ": ping\r\n\r\ndata: {\"choices\":[{\"delta\":{\"reasoning_content\":\"скрыто\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"Привет 🐈\"}}]}\r\n\r\ndata: [DONE]";
