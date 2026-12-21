@@ -5,6 +5,8 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0"
+base64 = "0.22.1"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 chrono = { version = "0.4", features = ["serde"] }
 eframe = { version = "0.33", default-features = false, features = ["glow", "default_fonts"] }
 egui = "0.33"
@@ -18,4 +20,4 @@ zip = { version = "2.4", default-features = false, features = ["deflate"] }
 nvml-wrapper = "0.13"
 sha2 = "0.10"
 tokio = { version = "1", features = ["rt", "time"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_Security", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_Security", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading"] }

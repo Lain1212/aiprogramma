@@ -2,6 +2,7 @@
 mod app;
 mod agent;
 mod chat;
+mod computer;
 mod engine;
 mod memory;
 mod model;

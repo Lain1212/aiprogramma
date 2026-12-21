@@ -14,6 +14,7 @@ pub const APP_ROOT: &str = r"D:\AI\Программы\LocalPC-Agent";
 #[serde(default)]
 pub struct AppSettings {
     pub model_path: String,
+    pub mmproj: String,
     pub llama_server_path: String,
     pub manual: bool,
     pub context_size: usize,
@@ -31,6 +32,7 @@ impl Default for AppSettings {
         };
         Self {
             model_path,
+            mmproj: String::new(),
             llama_server_path: String::new(),
             manual: false,
             context_size: 8192,
@@ -90,6 +92,19 @@ impl ChatMessage {
     }
 }
 
+/// No credentials, permissions, pending input commands or images are restored.
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Checkpoint {
+    pub task: String,
+    pub plan: String,
+    pub notes: String,
+    pub steps: usize,
+    pub status: String,
+    pub unverified: bool,
+    pub desktop: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChatThread {
     pub id: String,
@@ -97,6 +112,8 @@ pub struct ChatThread {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub messages: Vec<ChatMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<Checkpoint>,
 }
 
 impl ChatThread {
@@ -108,6 +125,7 @@ impl ChatThread {
             created_at: now,
             updated_at: now,
             messages: Vec::new(),
+            checkpoint: None,
         }
     }
 
@@ -183,7 +201,8 @@ impl AppStore {
     }
 
     pub fn save_chat(&self, chat: &ChatThread) -> Result<()> {
-        let path = self.chats_dir.join(format!("{}.json", chat.id));
+        let id = Uuid::parse_str(&chat.id)?;
+        let path = self.chats_dir.join(format!("{id}.json"));
         let bytes = serde_json::to_vec_pretty(chat)?;
         fs::write(path, bytes).context("Не удалось сохранить чат")
     }

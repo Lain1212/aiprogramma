@@ -1,0 +1,497 @@
+use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use std::collections::VecDeque;
+
+fn action(args: Value) -> DesktopAction {
+    serde_json::from_value(args).unwrap()
+}
+
+fn window() -> Value {
+    json!({"window_id":87,"pid":123456789,"app_name":"notepad.exe","title":"Fixture",
+        "is_on_screen":true,"minimized":false,"bounds":{"x":-400,"y":1,"width":370,"height":40},"z_index":1})
+}
+
+fn state(id: &str, text: &str) -> Value {
+    json!({"window_id":87,"pid":123456789,"snapshot_id":id,"elements":[
+        {"element_index":12,"role":"Edit","label":"Test","value":text,"element_token":format!("{id}:12")},
+        {"element_index":13,"role":"Button","label":"OK","element_token":format!("{id}:13")}
+    ]})
+}
+
+struct TestDriver {
+    calls: Vec<(String, Value)>,
+    window: Value,
+    states: VecDeque<Value>,
+}
+
+impl TestDriver {
+    fn new(after: &str) -> Self {
+        Self {
+            calls: Vec::new(),
+            window: window(),
+            states: VecDeque::from([
+                state("s00000001", ""),
+                state("s00000002", ""),
+                state("s00000003", after),
+            ]),
+        }
+    }
+
+    fn inspect(&mut self) -> Desktop {
+        let mut d = Desktop::default();
+        let obs = d
+            .run(
+                self,
+                &DesktopAction::Inspect {
+                    window_id: Some(87),
+                },
+            )
+            .unwrap();
+        assert!(obs.text.contains("[12] Edit") && obs.text.contains("s00000001"));
+        assert_eq!(obs.element_labels[1], (13, "Button \"OK\"".into()));
+        assert_eq!(obs.snapshot_id, Some(d.last.as_ref().unwrap().id.clone()));
+        d
+    }
+}
+
+impl Rpc for TestDriver {
+    fn call(&mut self, name: &str, args: Value) -> Result<Value> {
+        self.calls.push((name.into(), args.clone()));
+        let s = match name {
+            "list_windows" => json!({"windows":[self.window]}),
+            "list_apps" => {
+                json!({"apps":[{"pid":123456789,"name":"Notepad","active":true,"running":true}]})
+            }
+            "get_window_state" | "verify_state" => {
+                self.states.pop_front().context("unexpected observation")?
+            }
+            "type_text" | "click" | "double_click" | "right_click" | "press_key" | "hotkey"
+            | "scroll" | "drag" => json!({}),
+            "bring_to_front" => json!({"landed_on_target":true}),
+            "key_down" => bail!("user_input_detected"),
+            "key_up" => json!({}),
+            _ => bail!("Unexpected action {name}"),
+        };
+        Ok(json!({"structuredContent":s}))
+    }
+}
+
+#[test]
+fn verify_requires_two_consistent_qwen_samples() {
+    let mut driver = TestDriver::new("");
+    let cmd =
+        action(json!({"op":"verify_element","window_id":87,"role":"Button","label_contains":"OK"}));
+    assert!(cmd.read_only());
+    for (status, stable, samples, verified) in [
+        ("satisfied", true, 2, true),
+        ("satisfied", true, 1, false),
+        ("unknown", false, 2, false),
+        ("unsatisfied", true, 2, false),
+    ] {
+        driver
+            .states
+            .push_front(json!({"status":status,"stable":stable,"samples":samples}));
+        let obs = Desktop::default().run(&mut driver, &cmd).unwrap();
+        assert_eq!(obs.verified, verified);
+        let args = &driver.calls.last().unwrap().1;
+        assert_eq!(
+            args["expect"][0]["element"]["selector"]["label_contains"],
+            "OK"
+        );
+        assert_eq!(args["stable_samples"], 2);
+    }
+}
+
+#[test]
+fn keyboard_refuses_a_restarted_session_or_unknown_window() {
+    let old = TestDriver::new("").inspect().last.unwrap();
+    for reason in ["session", "pid", "unknown", "empty", "missing_binding"] {
+        let mut driver = TestDriver::new("");
+        let mut desktop = driver.inspect();
+        let mut token = desktop.last.as_ref().unwrap().id.clone();
+        match reason {
+            "session" => token = old.id.clone(),
+            "pid" => driver.window["pid"] = json!(0),
+            "unknown" => driver.window["app_name"] = json!(""),
+            "empty" => driver.states[0]["elements"] = json!([]),
+            _ => driver.states[0]["snapshot_id"] = Value::Null,
+        }
+        for key in ["ctrl+s", "enter"] {
+            let cmd =
+                action(json!({"op":"press_key","key":key,"window_id":87,"snapshot_id":token}));
+            assert!(desktop.run(&mut driver, &cmd).is_err(), "{reason}");
+        }
+        assert!(
+            driver
+                .calls
+                .iter()
+                .all(|(name, _)| matches!(name.as_str(), "list_windows" | "get_window_state"))
+        );
+    }
+}
+
+#[test]
+fn privileged_arguments_and_commands_never_reach_qwen() {
+    for arg in [
+        json!({"op":"launch","app":"notepad","additional_arguments":["file"]}),
+        json!({"op":"launch","app":"notepad","urls":["file:///something"]}),
+        json!({"op":"page","javascript":"1"}),
+        json!({"op":"key_down","key":"ctrl"}),
+        json!({"op":"screenshot","screenshot_out_file":"path"}),
+    ] {
+        assert!(serde_json::from_value::<DesktopAction>(arg).is_err());
+    }
+    let mut driver = TestDriver::new("");
+    for command in [
+        "cmd",
+        "notepad.exe /p",
+        "file:///foo",
+        "calc && cmd",
+        r"C:\Windows\notepad.exe",
+    ] {
+        assert!(
+            Desktop::default()
+                .run(
+                    &mut driver,
+                    &DesktopAction::Launch {
+                        app: command.into()
+                    }
+                )
+                .is_err()
+        );
+    }
+    assert!(driver.calls.is_empty());
+}
+
+#[test]
+fn blocks_self_and_terminals() {
+    let mut w: Window = serde_json::from_value(window()).unwrap();
+    w.app = "WindowsTerminal.EXE".into();
+    assert!(w.check_target().is_err());
+    w.app = "notepad.exe".into();
+    w.pid = std::process::id().into();
+    assert!(w.check_target().is_err());
+}
+
+#[test]
+fn active_window_and_running_app_use_live_process() {
+    let mut driver = TestDriver::new("");
+    let obs = Desktop::default()
+        .run(&mut driver, &DesktopAction::ListWindows)
+        .unwrap();
+    assert!(obs.target.contains("notepad.exe") && obs.text.contains("-400"));
+    let obs = Desktop::default()
+        .run(
+            &mut driver,
+            &DesktopAction::FindApplication {
+                query: "notepad".into(),
+            },
+        )
+        .unwrap();
+    assert!(obs.text.contains("running=true") && obs.text.contains("active=true"));
+}
+
+#[test]
+fn rebinds_index_to_new_qwen_snapshot_and_checks_value() {
+    let mut driver = TestDriver::new("тест");
+    let mut desktop = driver.inspect();
+    let cmd = action(
+        json!({"op":"type_text","window_id":87,"snapshot_id":desktop.last.as_ref().unwrap().id,"element_index":12,"text":"тест"}),
+    );
+    assert!(cmd.needs_confirmation() && !cmd.read_only() && cmd.summary().contains("тест"));
+    let result = desktop.run(&mut driver, &cmd).unwrap();
+    assert!(result.verified && result.text.contains("тест"));
+    assert!(result.snapshot_id.unwrap().starts_with("s00000003-"));
+    let (_, args) = driver
+        .calls
+        .iter()
+        .find(|(name, _)| name == "type_text")
+        .unwrap();
+    assert_eq!(args["snapshot_id"], "s00000002");
+    assert_eq!(args["element_index"], 12);
+    assert!(desktop.run(&mut driver, &cmd).is_err());
+    assert_eq!(
+        driver
+            .calls
+            .iter()
+            .filter(|(name, _)| name == "type_text")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn stale_replaced_or_disabled_elements_do_not_click() {
+    for change in [
+        "label",
+        "enabled",
+        "pid",
+        "bounds",
+        "title",
+        "snapshot_id",
+        "window_id",
+    ] {
+        let mut driver = TestDriver::new("");
+        let mut desktop = driver.inspect();
+        let mut cmd = json!({"op":"click","window_id":87,"snapshot_id":desktop.last.as_ref().unwrap().id,"element_index":13});
+        match change {
+            "label" => driver.states[0]["elements"][1]["label"] = json!("Delete"),
+            "enabled" => driver.states[0]["elements"][1]["enabled"] = json!(false),
+            "pid" => driver.window["pid"] = json!(42),
+            "bounds" => driver.window["bounds"]["width"] = json!(471),
+            "title" => driver.window["title"] = json!("Changed"),
+            "snapshot_id" => cmd["snapshot_id"] = json!("old"),
+            _ => cmd["window_id"] = json!(11),
+        }
+        assert!(desktop.run(&mut driver, &action(cmd)).is_err(), "{change}");
+        assert!(driver.calls.iter().all(|(name, _)| name != "click"));
+    }
+}
+
+#[test]
+fn dispatches_single_atomic_inputs_but_does_not_claim_success_for_unchanged_ui() {
+    for (name, cmd) in [
+        ("click", json!({"op":"click","element_index":13})),
+        (
+            "double_click",
+            json!({"op":"click","element_index":13,"count":2}),
+        ),
+        (
+            "right_click",
+            json!({"op":"click","element_index":13,"button":"right"}),
+        ),
+        ("press_key", json!({"op":"press_key","key":"enter"})),
+        ("hotkey", json!({"op":"press_key","key":"Ctrl+S"})),
+        ("scroll", json!({"op":"scroll","direction":"down"})),
+        (
+            "type_text",
+            json!({"op":"type_text","text":"missing","element_index":12}),
+        ),
+    ] {
+        let mut driver = TestDriver::new("");
+        let mut desktop = driver.inspect();
+        let mut cmd = cmd;
+        cmd["window_id"] = json!(87);
+        cmd["snapshot_id"] = json!(desktop.last.as_ref().unwrap().id);
+        let cmd = action(cmd);
+        assert!(cmd.needs_confirmation());
+        let result = desktop.run(&mut driver, &cmd).unwrap();
+        assert!(!result.verified);
+        assert_eq!(driver.calls.iter().filter(|(n, _)| n == name).count(), 1);
+        assert_eq!(driver.calls.last().unwrap().0, "get_window_state");
+    }
+}
+
+#[test]
+fn held_keys_are_released_even_on_reported_input_interference() {
+    let mut driver = TestDriver::new("");
+    let mut desktop = driver.inspect();
+    let cmd = action(
+        json!({"op":"hold_key","key":"shift","ms":10,"window_id":87,"snapshot_id":desktop.last.as_ref().unwrap().id}),
+    );
+    assert!(cmd.advanced() && cmd.needs_confirmation());
+    assert!(desktop.run(&mut driver, &cmd).is_err());
+    let last = &driver.calls[driver.calls.len() - 2..];
+    assert_eq!(last[0].0, "key_down");
+    assert_eq!(last[1].0, "key_up");
+    assert_eq!(last[0].1, last[1].1);
+}
+
+fn picture(pixel: u8) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    let img = image::RgbImage::from_pixel(32, 32, image::Rgb([pixel, 0, 0]));
+    img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    bytes.into_inner()
+}
+
+#[test]
+fn native_png_shape_and_malformed_screenshot() {
+    struct Screen(Vec<u8>);
+    impl Rpc for Screen {
+        fn call(&mut self, tool: &str, _: Value) -> Result<Value> {
+            assert_eq!(tool, "get_desktop_state");
+            Ok(
+                json!({"content":[{"type":"image","mimeType":"image/png","data":STANDARD.encode(&self.0)}],
+            "structuredContent":{"screenshot_width":32,"screenshot_height":32,"scale_factor":1.5}}),
+            )
+        }
+    }
+    let mut screen = Screen(picture(7));
+    let cmd = DesktopAction::Screenshot { window_id: None };
+    let obs = Desktop::default().run(&mut screen, &cmd).unwrap();
+    assert_eq!(obs.image.unwrap(), screen.0);
+    assert!(obs.text.contains("1.5"));
+    screen.0 = vec![0, 1, 2];
+    assert!(Desktop::default().run(&mut screen, &cmd).is_err());
+}
+
+#[test]
+fn drag_rechecks_both_pixel_targets_and_window_extent() {
+    struct Screen {
+        driver: TestDriver,
+        images: VecDeque<Vec<u8>>,
+    }
+    impl Rpc for Screen {
+        fn call(&mut self, tool: &str, args: Value) -> Result<Value> {
+            let mut result = self.driver.call(tool, args)?;
+            if tool == "get_window_state" {
+                let bytes = self.images.pop_front().context("missing test frame")?;
+                result["content"] =
+                    json!([{"type":"image","mimeType":"image/png","data":STANDARD.encode(bytes)}]);
+                result["structuredContent"]["screenshot_width"] = json!(32);
+                result["structuredContent"]["screenshot_height"] = json!(32);
+            }
+            Ok(result)
+        }
+    }
+    for (second_frame, to_x, allowed) in [(7, 30, true), (8, 30, false), (7, 32, false)] {
+        let mut fixture = Screen {
+            driver: TestDriver::new("changed"),
+            images: VecDeque::from([picture(7), picture(second_frame), picture(8)]),
+        };
+        let mut desktop = Desktop::default();
+        let shot = desktop
+            .run(
+                &mut fixture,
+                &DesktopAction::Screenshot {
+                    window_id: Some(87),
+                },
+            )
+            .unwrap();
+        let cmd = action(
+            json!({"op":"drag","from_x":1,"from_y":1,"to_x":to_x,"to_y":30,"window_id":87,"snapshot_id":shot.snapshot_id}),
+        );
+        assert_eq!(desktop.run(&mut fixture, &cmd).is_ok(), allowed);
+        assert_eq!(
+            fixture.driver.calls.iter().any(|(name, _)| name == "drag"),
+            allowed
+        );
+    }
+}
+
+#[test]
+fn pixels_without_window_screenshot_are_rejected() {
+    let mut driver = TestDriver::new("");
+    let mut desktop = driver.inspect();
+    let cmd = action(
+        json!({"op":"click","x":10,"y":10,"window_id":87,"snapshot_id":desktop.last.as_ref().unwrap().id}),
+    );
+    assert!(desktop.run(&mut driver, &cmd).is_err());
+    assert!(driver.calls.iter().all(|(name, _)| name != "click"));
+}
+
+#[test]
+#[ignore = "Interactive Windows QA only. Needs an isolated LocalPC QA Sandbox window"]
+fn native_window_actions() -> Result<()> {
+    let exe =
+        PathBuf::from(std::env::var_os("TEST_CUA_DRIVER").context("TEST_CUA_DRIVER missing")?);
+    let window_id = std::env::var("TEST_CUA_WINDOW")?.parse::<u64>()?;
+    let mut driver = Driver::connect(&exe, Default::default())?;
+    let mut desktop = Desktop::default();
+    let window = state::resolve(&mut driver, Some(window_id))?;
+    ensure!(
+        window.title == "LocalPC QA Sandbox",
+        "Use the sandbox window only"
+    );
+    let shot = desktop.execute(
+        &mut driver,
+        &DesktopAction::Screenshot {
+            window_id: Some(window_id),
+        },
+    )?;
+    let png = shot.image.context("No window screenshot")?;
+    eprintln!(
+        "QA window PNG {} bytes, first UIA entries:\n{}",
+        png.len(),
+        shot.text.lines().take(12).collect::<Vec<_>>().join("\n")
+    );
+    let token = |desktop: &Desktop| -> Result<String> {
+        let current = desktop.last.as_ref().context("missing screenshot")?;
+        ensure!(
+            current.window.pid == window.pid && current.window.title == "LocalPC QA Sandbox",
+            "Sandbox changed"
+        );
+        Ok(current.id.clone())
+    };
+    let index = |desktop: &Desktop, role: &str, label: Option<&str>| -> Result<u32> {
+        let current = desktop.last.as_ref().context("missing UIA state")?;
+        let element = current
+            .elements
+            .iter()
+            .find(|e| {
+                e["role"]
+                    .as_str()
+                    .is_some_and(|r| r.eq_ignore_ascii_case(role))
+                    && label.is_none_or(|s| e["label"] == s)
+            })
+            .with_context(|| format!("QA target {role} {label:?} not found"))?;
+        Ok(u32::try_from(
+            element["element_index"].as_u64().context("missing index")?,
+        )?)
+    };
+    let edit = index(&desktop, "Edit", None)?;
+    index(&desktop, "Button", Some("Apply QA"))?;
+    let text = format!("LocalPC QA {}", uuid::Uuid::new_v4().simple());
+    let type_command = DesktopAction::TypeText {
+        window_id,
+        snapshot_id: token(&desktop)?,
+        text: text.clone(),
+        element_index: Some(edit),
+        foreground: false,
+    };
+    let typed = desktop.execute(&mut driver, &type_command)?;
+    eprintln!(
+        "type_text verified={} preview={}",
+        typed.verified,
+        typed.text.lines().take(4).collect::<Vec<_>>().join("\n")
+    );
+    ensure!(
+        typed.verified
+            && desktop
+                .last
+                .as_ref()
+                .and_then(|s| s.element(edit))
+                .is_some_and(|e| e["value"] == text || e["label"] == text),
+        "Text readback did not match"
+    );
+    let button = index(&desktop, "Button", Some("Apply QA"))?;
+    let click = action(
+        json!({"op":"click","window_id":window_id,"snapshot_id":token(&desktop)?,"element_index":button}),
+    );
+    let clicked = desktop.execute(&mut driver, &click)?;
+    eprintln!(
+        "click verified={} preview={}",
+        clicked.verified,
+        clicked.text.lines().take(6).collect::<Vec<_>>().join("\n")
+    );
+    index(&desktop, "Button", Some("Applied QA"))?;
+    ensure!(clicked.verified, "Button transition not verified");
+    let key = action(
+        json!({"op":"press_key","window_id":window_id,"snapshot_id":token(&desktop)?,"key":"f7"}),
+    );
+    let pressed = desktop.execute(&mut driver, &key)?;
+    eprintln!("F7 dispatched, UIA changed={}", pressed.verified);
+    index(&desktop, "Text", Some("Keyboard QA"))?;
+    ensure!(pressed.verified, "F7 did not change the sandbox state");
+    let list = index(&desktop, "List", None)?;
+    let scroll = action(
+        json!({"op":"scroll","window_id":window_id,"snapshot_id":token(&desktop)?,"element_index":list,"direction":"down","amount":3}),
+    );
+    let scrolled = desktop.execute(&mut driver, &scroll)?;
+    eprintln!(
+        "scroll dispatched, UIA changed={}, PNG changed={}",
+        scrolled.verified,
+        pressed.image != scrolled.image
+    );
+    ensure!(
+        scrolled.verified && pressed.image != scrolled.image,
+        "No observed scroll change"
+    );
+    let check = action(
+        json!({"op":"verify_element","window_id":window_id,"role":"Button","label_contains":"Applied QA"}),
+    );
+    let checked = desktop.execute(&mut driver, &check)?;
+    eprintln!("{}", checked.text);
+    ensure!(checked.verified, "Button transition was not stable");
+    Ok(())
+}

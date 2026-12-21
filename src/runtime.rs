@@ -36,7 +36,7 @@ pub enum RuntimeEvent {
     EngineInstalled(Result<String, String>),
     Status(String),
 }
-type Request = (Vec<ApiMessage>, Arc<AtomicBool>);
+type Request = (Vec<ApiMessage>, Arc<AtomicBool>, Option<Vec<u8>>);
 pub struct Session {
     tx: Sender<Request>,
     stop: Arc<AtomicBool>,
@@ -49,6 +49,7 @@ impl Session {
         model: Model,
         plans: Vec<Plan>,
         events: Sender<RuntimeEvent>,
+        projector: Option<PathBuf>,
     ) -> Result<Self> {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -58,7 +59,15 @@ impl Session {
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?;
-                rt.block_on(supervise(&exe, model, plans, rx, &events, &flag))
+                rt.block_on(supervise(
+                    &exe,
+                    model,
+                    plans,
+                    rx,
+                    &events,
+                    &flag,
+                    projector.as_deref(),
+                ))
             })
             .unwrap_or_else(|_| Err(anyhow::anyhow!("Ошибка потока llama.cpp")));
             if let Err(e) = result {
@@ -73,9 +82,16 @@ impl Session {
         })
     }
     pub fn ask(&mut self, messages: Vec<ApiMessage>) -> Result<()> {
+        self.ask_with_image(messages, None)
+    }
+    pub fn ask_with_image(
+        &mut self,
+        messages: Vec<ApiMessage>,
+        image: Option<Vec<u8>>,
+    ) -> Result<()> {
         self.cancel = Arc::default();
         self.tx
-            .send((messages, self.cancel.clone()))
+            .send((messages, self.cancel.clone(), image))
             .map_err(|_| anyhow::anyhow!("Сервер уже остановлен"))
     }
     pub fn cancel(&self) {
@@ -321,6 +337,7 @@ async fn supervise(
     rx: Receiver<Request>,
     events: &Sender<RuntimeEvent>,
     stop: &AtomicBool,
+    projector: Option<&Path>,
 ) -> Result<()> {
     if !engine::valid(exe) {
         bail!("Нужен llama-server.exe с комплектом DLL, не ggml-rpc-server.exe")
@@ -367,7 +384,16 @@ async fn supervise(
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
         let base = format!("http://127.0.0.1:{port}");
-        let args = args(p, &help, port);
+        let mut args = args(p, &help, port);
+        if let Some(path) = projector {
+            if !help.contains("--mmproj ") || !path.is_absolute() || !path.is_file() {
+                bail!(
+                    "Нужны поддержка --mmproj и подходящий файл проектора GGUF. Для текстового режима очистите путь к mmproj."
+                );
+            }
+            args.retain(|a| a != "--no-mmproj");
+            args.extend(["--mmproj".to_owned(), path.to_string_lossy().into_owned()]);
+        }
         let mut desc = format!("контекст {} · слоёв на GPU {}", p.ctx, p.gpu);
         if p.cpu_moe > 0 {
             desc.push_str(&format!(" · эксперты на CPU в {} слоях", p.cpu_moe));
@@ -454,7 +480,7 @@ async fn supervise(
                     }
                 }
             }
-            let Some((messages, cancel)) = pending.as_ref() else {
+            let Some((messages, cancel, image)) = pending.as_ref() else {
                 continue;
             };
             let mark = log.metadata()?.len();
@@ -464,11 +490,18 @@ async fn supervise(
             let mut progress = Instant::now();
             let request_start = progress;
             let result = {
-                let mut stream = Box::pin(chat::stream(&client, &base, p.ctx, messages, |token| {
-                    last.set(Instant::now());
-                    visible.set(true);
-                    let _ = events.send(RuntimeEvent::Token(token));
-                }));
+                let mut stream = Box::pin(chat::stream(
+                    &client,
+                    &base,
+                    p.ctx,
+                    messages,
+                    image.as_deref(),
+                    |token| {
+                        last.set(Instant::now());
+                        visible.set(true);
+                        let _ = events.send(RuntimeEvent::Token(token));
+                    },
+                ));
                 loop {
                     if stop.load(Ordering::Acquire) {
                         return Ok(());
@@ -499,13 +532,11 @@ async fn supervise(
                     if request_start.elapsed().as_secs() > 7200
                         || last.get().elapsed().as_secs() > if visible.get() { 300 } else { 1800 }
                     {
-                        break Err(anyhow::anyhow!(
-                            if visible.get() {
-                                "Модель не выдавала новых токенов 5 минут. Возможно, не хватает памяти или сервер завис."
-                            } else {
-                                "Модель не выдала первый токен за 30 минут. Проверьте llama-server.log, свободную RAM/VRAM и размер контекста."
-                            }
-                        ));
+                        break Err(anyhow::anyhow!(if visible.get() {
+                            "Модель не выдавала новых токенов 5 минут. Возможно, не хватает памяти или сервер завис."
+                        } else {
+                            "Модель не выдала первый токен за 30 минут. Проверьте llama-server.log, свободную RAM/VRAM и размер контекста."
+                        }));
                     }
                 }
             };
@@ -576,7 +607,7 @@ mod tests {
         let m = crate::model::inspect(&std::env::var("TEST_GGUF")?)?;
         let plans = m.plans(8., 0., Some((512, 0)));
         let (tx, rx) = mpsc::channel();
-        let mut session = Session::start(exe, m, plans, tx)?;
+        let mut session = Session::start(exe, m, plans, tx, None)?;
         let mut tokens = 0;
         let messages = vec![
             ApiMessage {
@@ -638,7 +669,7 @@ mod recovery_tests {
         let m = crate::model::inspect(&std::env::var("TEST_GGUF")?)?;
         let plans = m.plans(8., 0., Some((1024, 0)));
         let (tx, rx) = mpsc::channel();
-        let session = Session::start(exe, m, plans, tx)?;
+        let session = Session::start(exe, m, plans, tx, None)?;
         let mut ids = Vec::new();
         loop {
             match rx.recv_timeout(Duration::from_secs(30))? {

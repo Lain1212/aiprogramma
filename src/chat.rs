@@ -97,7 +97,9 @@ impl Stream {
             bail!("Сервер закрыл поток до завершения ответа")
         }
         if self.truncated {
-            bail!("Ответ достиг лимита генерации токенов. Увеличьте контекст или попросите модель продолжить.");
+            bail!(
+                "Ответ достиг лимита генерации токенов. Увеличьте контекст или попросите модель продолжить."
+            );
         }
         if !self.visible {
             if self.reasoning {
@@ -156,7 +158,7 @@ fn compact_system_prompt(prompt: &str) -> Option<String> {
             &prompt[..index]
         ));
     }
-    if prompt.chars().count() > 4_000 {
+    if prompt.chars().count() > 4_000 && !prompt.contains("[Computer Use]") {
         return Some(prompt.chars().take(4_000).collect());
     }
     None
@@ -167,12 +169,23 @@ pub async fn stream(
     base: &str,
     ctx: usize,
     messages: &[ApiMessage],
+    image: Option<&[u8]>,
     mut emit: impl FnMut(String),
 ) -> Result<()> {
     let mut msgs = messages.to_vec();
     if msgs.len() < 2 {
         bail!("Нет сообщения для отправки")
     }
+    // Keep pixels in memory and only attach them to this one observation.
+    // Never send image URLs or base64 into history, /tokenize or the journal.
+    let reserve = if let Some(bytes) = image {
+        let (w, h) = image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()?
+            .into_dimensions()?;
+        (w as usize).div_ceil(28) * (h as usize).div_ceil(28) + 100
+    } else {
+        0
+    };
     let used = loop {
         let n = match timeout(Duration::from_secs(10), count(client, base, &msgs)).await {
             Ok(Ok(n)) => n,
@@ -180,27 +193,53 @@ pub async fn stream(
             // Counting every character as a token rejects perfectly valid long agent notes.
             _ => approximate_token_count(&msgs),
         };
-        if n + 128 <= ctx {
-            break n;
+        if n + 160 + reserve <= ctx {
+            break n + reserve;
         }
         if msgs.len() > 3 {
             // Keep the system prompt, the original task, and the newest message.
             // Remove the oldest intermediate assistant/tool-result pair first.
-            msgs.remove(2);
-            if msgs.len() > 3 && msgs[2].role == "user" {
+            if msgs[2].role == "assistant"
+                && msgs.len() >= 5
+                && !msgs.last().unwrap().content.starts_with("[Результат]")
+            {
+                msgs.drain(1..3);
+            } else {
                 msgs.remove(2);
             }
         } else if let Some(compact) = compact_system_prompt(&msgs[0].content) {
             // Preserve tool instructions and trim optional long-term memory first.
             msgs[0].content = compact;
+        } else if msgs.len() == 3
+            && msgs[2].content.starts_with("[Результат]")
+            && msgs[2].content.chars().count() > 700
+        {
+            // Observation first. Drop older notes before the target, snapshot and goal.
+            let len = msgs[2].content.chars().count();
+            msgs[2].content = msgs[2]
+                .content
+                .chars()
+                .take(len * 2 / 3)
+                .collect::<String>()
+                + "\n[Сокращено. Уточни поиск.]";
         } else {
             bail!(
                 "Сообщение не помещается в контекст {ctx}. Сократите запрос или увеличьте контекст."
             )
         }
     };
-    let body = json!({"model":"local-model","messages":msgs,"stream":true,"temperature":0.65,
+    let desktop = msgs[0].content.contains("[Computer Use]");
+    let mut body = json!({"model":"local-model","messages":msgs,"stream":true,"temperature":if desktop {0.1} else {0.65},
         "max_tokens":(ctx-used-32).min(8192),"chat_template_kwargs":{"enable_thinking":false}});
+    if let Some(bytes) = image {
+        use base64::Engine;
+        let url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        );
+        let i = msgs.len() - 1;
+        body["messages"][i]["content"] = json!([{"type":"text","text":msgs[i].content},{"type":"image_url","image_url":{"url":url}}]);
+    }
     let response = client
         .post(format!("{base}/v1/chat/completions"))
         .json(&body)
@@ -228,13 +267,18 @@ mod tests {
     use super::*;
     #[test]
     fn approximate_token_count_does_not_count_each_character_as_a_token() {
-        let messages = [ApiMessage { role: "user".into(), content: "я".repeat(200) }];
+        let messages = [ApiMessage {
+            role: "user".into(),
+            content: "я".repeat(200),
+        }];
         assert_eq!(approximate_token_count(&messages), 108);
     }
 
     #[test]
     fn compact_system_prompt_preserves_instructions_and_drops_memory_first() {
-        let prompt = "tool rules\n\n--- ПАМЯТЬ ---\n".to_owned() + &"x".repeat(9_000) + "\n--- КОНЕЦ ПАМЯТИ ---";
+        let prompt = "tool rules\n\n--- ПАМЯТЬ ---\n".to_owned()
+            + &"x".repeat(9_000)
+            + "\n--- КОНЕЦ ПАМЯТИ ---";
         let compact = compact_system_prompt(&prompt).unwrap();
         assert!(compact.starts_with("tool rules"));
         assert!(!compact.contains(&"x".repeat(100)));
@@ -319,10 +363,10 @@ mod tests {
             let client=Client::builder().no_proxy().build().unwrap();
             let msgs=[ApiMessage{role:"system".into(),content:"ok".into()},ApiMessage{role:"user".into(),content:"test".into()}];
             let base=mock(b"HTTP/1.1 503 Busy\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"slot unavailable\"}}");
-            let e=stream(&client,&base,512,&msgs,|_|{}).await.unwrap_err().to_string();
+            let e=stream(&client,&base,512,&msgs,None,|_|{}).await.unwrap_err().to_string();
             assert!(e.contains("503")&&e.contains("slot unavailable"),"{e}");
             let base=mock(b"HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n80\r\ndata: {");
-            let e=stream(&client,&base,512,&msgs,|_|{}).await.unwrap_err().to_string();
+            let e=stream(&client,&base,512,&msgs,None,|_|{}).await.unwrap_err().to_string();
             assert!(e.contains("Оборван"),"{e}");
         })
     }
