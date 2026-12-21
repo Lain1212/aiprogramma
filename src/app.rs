@@ -21,6 +21,10 @@ const CARD: Color32 = Color32::from_rgb(35, 39, 45);
 const ACCENT: Color32 = Color32::from_rgb(86, 145, 234);
 const GREEN: Color32 = Color32::from_rgb(93, 190, 133);
 const MUTED: Color32 = Color32::from_rgb(157, 165, 176);
+const MAX_AGENT_STEPS: usize = 64;
+const MAX_AGENT_NOTE_CHARS: usize = 8_000;
+const MAX_AGENT_NOTE_ENTRY_CHARS: usize = 2_800;
+const MAX_REPEATED_TOOL_CALLS: usize = 3;
 
 pub struct LocalPcAgent {
     store: AppStore,
@@ -33,6 +37,8 @@ pub struct LocalPcAgent {
     pending_tool_response: Option<String>,
     agent_context: Option<Vec<ApiMessage>>,
     agent_steps: usize,
+    agent_notes: String,
+    agent_recent_tools: Vec<String>,
     input: String,
     memory_text: String,
     show_memory: bool,
@@ -92,6 +98,8 @@ impl LocalPcAgent {
             pending_tool_response: None,
             agent_context: None,
             agent_steps: 0,
+            agent_notes: String::new(),
+            agent_recent_tools: Vec::new(),
             input: String::new(),
             memory_text,
             show_memory: false,
@@ -269,20 +277,35 @@ impl LocalPcAgent {
             self.error = Some("Не удалось продолжить цепочку инструментов: отсутствует вызов инструмента.".into());
             return;
         };
-        messages.push(ApiMessage { role: "assistant".into(), content: tool_response });
-        const MAX_TOOL_RESULT_CHARS: usize = 12_000;
+        // Keep only the original task and system instructions in the prompt base.
+        // All accumulated tool findings are stored in a bounded rolling note below.
+        let system_message = messages.first().cloned().context("Потеряны системные инструкции агента");
+        let task_message = messages.get(1).cloned().context("Потеряна исходная задача агента");
+        let (Ok(system_message), Ok(task_message)) = (system_message, task_message) else {
+            self.agent_context = None;
+            self.pending_tool_response = None;
+            self.error = Some("Не удалось восстановить исходную задачу агента.".into());
+            return;
+        };
         let mut bounded_output = tool_output;
-        if bounded_output.chars().count() > MAX_TOOL_RESULT_CHARS {
-            bounded_output = bounded_output.chars().take(MAX_TOOL_RESULT_CHARS).collect::<String>();
-            bounded_output.push_str("\n\n[Результат сокращён для сохранения контекста. При необходимости запроси конкретный файл или фрагмент.]");
+        if bounded_output.chars().count() > 12_000 {
+            bounded_output = bounded_output.chars().take(12_000).collect::<String>();
+            bounded_output.push_str("\n\n[Результат сокращён для сохранения контекста.]");
         }
-        messages.push(ApiMessage {
-            role: "user".into(),
-            content: format!(
-                "Результат выполнения локального инструмента:\n{}\n\nПродолжай исходную задачу. При необходимости запроси следующий инструмент. Когда данных достаточно, дай полный итоговый ответ. Не повторяй уже выполненную операцию.",
-                bounded_output
-            ),
-        });
+        append_agent_note(&mut self.agent_notes, &bounded_output);
+
+        let messages = vec![
+            system_message,
+            task_message,
+            ApiMessage { role: "assistant".into(), content: tool_response },
+            ApiMessage {
+                role: "user".into(),
+                content: format!(
+                    "Сводка результатов всех предыдущих действий агента:\n{}\n\nПродолжай исходную задачу. При необходимости запроси следующий инструмент. Когда данных достаточно, дай полный итоговый ответ. Не повторяй уже выполненные операции.",
+                    self.agent_notes
+                ),
+            },
+        ];
 
         let Some(session) = self.session.as_mut() else {
             self.agent_context = None;
@@ -303,7 +326,7 @@ impl LocalPcAgent {
         self.reply_chat = Some(chat_id);
         self.generating = true;
         self.error = None;
-        self.status = format!("Инструмент выполнен · продолжаю задачу ({}/8)…", self.agent_steps);
+        self.status = format!("Инструмент выполнен · продолжаю задачу ({}/{})…", self.agent_steps, MAX_AGENT_STEPS);
     }
 
     fn select_model(&mut self) -> bool {
@@ -578,8 +601,13 @@ impl LocalPcAgent {
             self.input = prompt;
             return;
         }
-        self.agent_context = Some(messages);
+        self.agent_context = Some(vec![
+            messages.first().cloned().unwrap_or(ApiMessage { role: "system".into(), content: String::new() }),
+            messages.last().cloned().unwrap_or(ApiMessage { role: "user".into(), content: prompt.clone() }),
+        ]);
         self.agent_steps = 0;
+        self.agent_notes.clear();
+        self.agent_recent_tools.clear();
         self.pending_tool_response = None;
         self.add_message(Role::User, prompt);
         self.reply_chat = Some(self.active_chat_id.clone());
@@ -648,14 +676,26 @@ impl LocalPcAgent {
 
                     match parsed_tool {
                         Some(Ok(Some(tool))) => {
-                            if self.agent_steps >= 8 {
+                            if repeated_agent_tool(&mut self.agent_recent_tools, &tool.summary()) {
                                 self.agent_context = None;
                                 self.pending_tool_response = None;
+                                self.agent_notes.clear();
                                 if let Some(id) = tool_chat.as_deref() {
-                                    self.set_tool_status_message(id, "Достигнут лимит в 8 последовательных операций агента. Отправьте новый запрос, чтобы продолжить.");
+                                    self.set_tool_status_message(id, "Агент остановлен: модель трижды запросила одно и то же действие. Отправьте уточнение, чтобы избежать бесконечного повтора.");
                                 }
-                                self.error = Some("Агент остановлен до выполнения следующего действия: лимит 8 операций за один запрос.".into());
-                                self.status = "Лимит операций агента достигнут".into();
+                                self.error = Some("Обнаружен цикл: модель повторяет один и тот же вызов инструмента.".into());
+                                self.status = "Остановлен повторяющийся вызов инструмента".into();
+                                continue;
+                            }
+                            if self.agent_steps >= MAX_AGENT_STEPS {
+                                self.agent_context = None;
+                                self.pending_tool_response = None;
+                                self.agent_notes.clear();
+                                if let Some(id) = tool_chat.as_deref() {
+                                    self.set_tool_status_message(id, "Достигнут защитный предел в 64 действия агента за один запрос. Разбейте задачу на части, чтобы продолжить.");
+                                }
+                                self.error = Some("Агент достиг защитного предела в 64 действия за один запрос.".into());
+                                self.status = "Достигнут защитный предел действий".into();
                                 continue;
                             }
                             self.pending_tool_response = response;
@@ -676,12 +716,16 @@ impl LocalPcAgent {
                         Some(Err(parse_error)) => {
                             self.agent_context = None;
                             self.agent_steps = 0;
+                            self.agent_notes.clear();
+                            self.agent_recent_tools.clear();
                             self.error = Some(format!("Модель выдала некорректный вызов инструмента: {parse_error:#}"));
                             self.status = "Не удалось разобрать команду агента".into();
                         }
                         _ => {
                             self.agent_context = None;
                             self.agent_steps = 0;
+                            self.agent_notes.clear();
+                            self.agent_recent_tools.clear();
                             self.status = if err.as_deref() == Some("Ответ остановлен пользователем") {
                                 "Ответ остановлен"
                             } else {
@@ -694,6 +738,8 @@ impl LocalPcAgent {
                     {
                         self.agent_context = None;
                         self.agent_steps = 0;
+                        self.agent_notes.clear();
+                        self.agent_recent_tools.clear();
                         self.pending_tool_response = None;
                         self.error = Some(error);
                     }
@@ -1175,6 +1221,31 @@ impl Drop for LocalPcAgent {
     fn drop(&mut self) {
         self.stop_model("Приложение закрыто");
     }
+}
+
+fn append_agent_note(notes: &mut String, output: &str) {
+    let entry = output.chars().take(MAX_AGENT_NOTE_ENTRY_CHARS).collect::<String>();
+    if !notes.is_empty() {
+        notes.push_str("\n\n--- Следующий результат ---\n");
+    }
+    notes.push_str(&entry);
+    let count = notes.chars().count();
+    if count > MAX_AGENT_NOTE_CHARS {
+        let head_len = MAX_AGENT_NOTE_CHARS / 3;
+        let tail_len = MAX_AGENT_NOTE_CHARS - head_len;
+        let head = notes.chars().take(head_len).collect::<String>();
+        let tail = notes.chars().skip(count - tail_len).collect::<String>();
+        *notes = format!("{head}\n\n[Средняя часть старых результатов опущена для экономии контекста]\n\n{tail}");
+    }
+}
+
+fn repeated_agent_tool(recent: &mut Vec<String>, signature: &str) -> bool {
+    let repeats = recent.iter().filter(|item| item.as_str() == signature).count() + 1;
+    recent.push(signature.to_owned());
+    if recent.len() > 12 {
+        recent.remove(0);
+    }
+    repeats >= MAX_REPEATED_TOOL_CALLS
 }
 
 fn metric(ui: &mut egui::Ui, name: &str, value: String, extra: Option<String>) {
