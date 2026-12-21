@@ -1231,11 +1231,13 @@ fn append_agent_note(notes: &mut String, output: &str) {
     notes.push_str(&entry);
     let count = notes.chars().count();
     if count > MAX_AGENT_NOTE_CHARS {
-        let head_len = MAX_AGENT_NOTE_CHARS / 3;
-        let tail_len = MAX_AGENT_NOTE_CHARS - head_len;
+        let marker = "\n\n[Средняя часть старых результатов опущена для экономии контекста]\n\n";
+        let available = MAX_AGENT_NOTE_CHARS.saturating_sub(marker.chars().count());
+        let head_len = available / 3;
+        let tail_len = available - head_len;
         let head = notes.chars().take(head_len).collect::<String>();
         let tail = notes.chars().skip(count - tail_len).collect::<String>();
-        *notes = format!("{head}\n\n[Средняя часть старых результатов опущена для экономии контекста]\n\n{tail}");
+        *notes = format!("{head}{marker}{tail}");
     }
 }
 
@@ -1276,6 +1278,26 @@ fn auto_stop_label(minutes: u32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn agent_notes_stay_bounded_and_retain_early_and_recent_results() {
+        let mut notes = String::new();
+        append_agent_note(&mut notes, &"A".repeat(2_800));
+        append_agent_note(&mut notes, &"B".repeat(2_800));
+        append_agent_note(&mut notes, &"C".repeat(2_800));
+        assert!(notes.chars().count() <= MAX_AGENT_NOTE_CHARS);
+        assert!(notes.starts_with(&"A".repeat(100)));
+        assert!(notes.ends_with(&"C".repeat(100)));
+    }
+
+    #[test]
+    fn repeated_tool_guard_stops_third_duplicate_only() {
+        let mut recent = Vec::new();
+        assert!(!repeated_agent_tool(&mut recent, "list C:\\project"));
+        assert!(!repeated_agent_tool(&mut recent, "list C:\\project"));
+        assert!(repeated_agent_tool(&mut recent, "list C:\\project"));
+        assert!(!repeated_agent_tool(&mut recent, "read C:\\project\\main.rs"));
+    }
+
     #[test]
     fn chat_switch_failure_and_repaint() -> anyhow::Result<()> {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
