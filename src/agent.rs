@@ -9,7 +9,8 @@ use std::{
 
 const START: &str = "<localpc_tool>";
 const END: &str = "</localpc_tool>";
-const MAX_TEXT_BYTES: u64 = 128 * 1024;
+const MAX_TEXT_BYTES: u64 = 32 * 1024;
+const MAX_READ_LINES: usize = 180;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -130,11 +131,16 @@ impl ToolCall {
                 }
                 let size = fs::metadata(&target)?.len();
                 if size > MAX_TEXT_BYTES {
-                    bail!("Файл больше 128 КиБ. Чтение таких файлов пока отключено.");
+                    bail!("Файл больше 32 КиБ. Чтобы изучить его, сначала запроси список файлов или используй чтение меньшего файла.");
                 }
                 let content = fs::read_to_string(&target)
                     .with_context(|| format!("Не удалось прочитать текстовый файл {}", target.display()))?;
-                Ok(format!("Содержимое {}:\n{}", target.display(), content))
+                let lines = content.lines().collect::<Vec<_>>();
+                let shown = lines.iter().take(MAX_READ_LINES).copied().collect::<Vec<_>>();
+                let suffix = if lines.len() > shown.len() {
+                    format!("\n\n[Файл сокращён: показано {} из {} строк. Запроси нужный фрагмент отдельно.]", shown.len(), lines.len())
+                } else { String::new() };
+                Ok(format!("Содержимое {}:\n{}{}", target.display(), shown.join("\n"), suffix))
             }
             Self::WriteFile { path, content } => {
                 if content.len() as u64 > MAX_TEXT_BYTES {
