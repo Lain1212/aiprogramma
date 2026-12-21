@@ -270,11 +270,17 @@ impl LocalPcAgent {
             return;
         };
         messages.push(ApiMessage { role: "assistant".into(), content: tool_response });
+        const MAX_TOOL_RESULT_CHARS: usize = 12_000;
+        let mut bounded_output = tool_output;
+        if bounded_output.chars().count() > MAX_TOOL_RESULT_CHARS {
+            bounded_output = bounded_output.chars().take(MAX_TOOL_RESULT_CHARS).collect::<String>();
+            bounded_output.push_str("\n\n[Результат сокращён для сохранения контекста. При необходимости запроси конкретный файл или фрагмент.]");
+        }
         messages.push(ApiMessage {
             role: "user".into(),
             content: format!(
                 "Результат выполнения локального инструмента:\n{}\n\nПродолжай исходную задачу. При необходимости запроси следующий инструмент. Когда данных достаточно, дай полный итоговый ответ. Не повторяй уже выполненную операцию.",
-                tool_output
+                bounded_output
             ),
         });
 
