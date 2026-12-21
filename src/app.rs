@@ -277,6 +277,10 @@ impl LocalPcAgent {
             self.error = Some("Не удалось продолжить цепочку инструментов: отсутствует вызов инструмента.".into());
             return;
         };
+        let commentary = tool_commentary(&tool_response);
+        if !commentary.is_empty() {
+            append_agent_note(&mut self.agent_notes, &format!("Краткие выводы агента: {commentary}"));
+        }
         // Keep only the original task and system instructions in the prompt base.
         // All accumulated tool findings are stored in a bounded rolling note below.
         let system_message = messages.first().cloned().context("Потеряны системные инструкции агента");
@@ -1223,6 +1227,17 @@ impl Drop for LocalPcAgent {
     }
 }
 
+fn tool_commentary(response: &str) -> String {
+    response
+        .split("<localpc_tool>")
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(700)
+        .collect()
+}
+
 fn append_agent_note(notes: &mut String, output: &str) {
     let entry = output.chars().take(MAX_AGENT_NOTE_ENTRY_CHARS).collect::<String>();
     if !notes.is_empty() {
@@ -1278,6 +1293,13 @@ fn auto_stop_label(minutes: u32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tool_commentary_extracts_only_the_preamble() {
+        let response = "Проверил структуру; теперь читаю main.rs.\n<localpc_tool>{\"action\":\"list_directory\",\"path\":\"C:\\\\project\"}</localpc_tool>";
+        assert_eq!(tool_commentary(response), "Проверил структуру; теперь читаю main.rs.");
+        assert!(tool_commentary("<localpc_tool>{}</localpc_tool>").is_empty());
+    }
+
     #[test]
     fn agent_notes_stay_bounded_and_retain_early_and_recent_results() {
         let mut notes = String::new();
