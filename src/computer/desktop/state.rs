@@ -28,7 +28,7 @@ pub(super) struct Window {
     pub minimized: bool,
     #[serde(rename = "z_index")]
     pub z: Option<i64>,
-    is_on_screen: bool,
+    pub(super) is_on_screen: bool,
 }
 
 impl Window {
@@ -272,7 +272,26 @@ impl Snapshot {
         let mut args = window.args();
         args["include_screenshot"] = json!(image);
         args["max_elements"] = json!(1500);
-        let mut result = driver.call("get_window_state", args)?;
+        let mut result = match driver.call("get_window_state", args.clone()) {
+            Ok(result) => result,
+            Err(error)
+                if image && {
+                    let cause = format!("{error:#}").to_lowercase();
+                    ["uia", "accessibility", "element tree"]
+                        .iter()
+                        .any(|key| cause.contains(key))
+                        && !["user_input_detected", "refused", "denied", "permission"]
+                            .iter()
+                            .any(|key| cause.contains(key))
+                } =>
+            {
+                // Qwen can capture pixels independently of a failing UIA provider.
+                // This is a new observation, never replay a failed input.
+                args["include_accessibility"] = json!(false);
+                driver.call("get_window_state", args).context(error)?
+            }
+            Err(error) => return Err(error),
+        };
         let picture = if image { Some(png(&result)?) } else { None };
         let s = &mut result["structuredContent"];
         ensure!(
@@ -355,9 +374,9 @@ impl Snapshot {
             }
             let _ = write!(
                 out,
-                "[{}] {} {:?}",
-                e["element_index"],
+                "{} element_index={} {:?}",
                 short(&e["role"], 40),
+                e["element_index"],
                 short(&e["label"], 160)
             );
             if e["value"].is_string() && e["label"] != e["value"] {

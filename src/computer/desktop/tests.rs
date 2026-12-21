@@ -47,7 +47,7 @@ impl TestDriver {
                 },
             )
             .unwrap();
-        assert!(obs.text.contains("[12] Edit") && obs.text.contains("s00000001"));
+        assert!(obs.text.contains("Edit element_index=12") && obs.text.contains("s00000001"));
         assert_eq!(obs.element_labels[1], (13, "Button \"OK\"".into()));
         assert_eq!(obs.snapshot_id, Some(d.last.as_ref().unwrap().id.clone()));
         d
@@ -189,6 +189,20 @@ fn active_window_and_running_app_use_live_process() {
         )
         .unwrap();
     assert!(obs.text.contains("running=true") && obs.text.contains("active=true"));
+}
+
+#[test]
+fn type_text_cannot_target_a_button_or_reuse_an_old_token() {
+    for (index, token) in [(13, ""), (12, "expired")] {
+        let mut driver = TestDriver::new("");
+        let mut desktop = driver.inspect();
+        let mut cmd = action(
+            json!({"op":"type_text","window_id":87,"snapshot_id":token,"text":"test","element_index":index}),
+        );
+        cmd.bind_observation(Some(&desktop.last.as_ref().unwrap().id));
+        assert!(desktop.run(&mut driver, &cmd).is_err());
+        assert!(driver.calls.iter().all(|(name, _)| name != "type_text"));
+    }
 }
 
 #[test]
@@ -378,6 +392,99 @@ fn pixels_without_window_screenshot_are_rejected() {
     );
     assert!(desktop.run(&mut driver, &cmd).is_err());
     assert!(driver.calls.iter().all(|(name, _)| name != "click"));
+}
+
+#[test]
+#[ignore = "Interactive Windows desktop, opens a new blank LibreOffice Calc window"]
+fn windows_calc_observation() -> Result<()> {
+    let exe = PathBuf::from(std::env::var("TEST_CUA_DRIVER")?);
+    let mut driver = Driver::connect(&exe, Default::default())?;
+    let mut desktop = Desktop::default();
+    ensure!(
+        !windows(&mut driver)?
+            .iter()
+            .any(|w| w.app.eq_ignore_ascii_case("soffice.bin")),
+        "Use an isolated session with LibreOffice closed"
+    );
+    let result = desktop.execute(
+        &mut driver,
+        &DesktopAction::Launch {
+            app: "libreoffice_calc".into(),
+        },
+    )?;
+    ensure!(
+        result.target.contains("LibreOffice"),
+        "Launch not confirmed"
+    );
+    thread::sleep(Duration::from_secs(2));
+    let all = windows(&mut driver)?;
+    let w = all
+        .iter()
+        .find(|w| w.app.eq_ignore_ascii_case("soffice.bin") && w.title.contains("Calc"))
+        .context("Calc window missing")?;
+    let id = w.id;
+    let obs = desktop.execute(
+        &mut driver,
+        &DesktopAction::Screenshot {
+            window_id: Some(id),
+        },
+    )?;
+    let img = obs.image.context("No Calc screenshot")?;
+    eprintln!(
+        "Calc PNG {} bytes, {} UIA elements",
+        img.len(),
+        obs.element_labels.len()
+    );
+    ensure!(
+        img.len() > 1024 && obs.snapshot_id.is_some(),
+        "No usable Calc snapshot"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "Interactive Windows, observe Explorer and browser. TEST_OPEN_EDGE=1 opens a new Edge window"]
+fn windows_application_observation() -> Result<()> {
+    let exe = PathBuf::from(std::env::var("TEST_CUA_DRIVER")?);
+    let mut driver = Driver::connect(&exe, Default::default())?;
+    let mut desktop = Desktop::default();
+    if std::env::var("TEST_OPEN_EDGE").as_deref() == Ok("1") {
+        desktop.execute(&mut driver, &DesktopAction::Launch { app: "edge".into() })?;
+        thread::sleep(Duration::from_secs(2));
+    }
+    let entries = windows(&mut driver)?;
+    for apps in [
+        &["explorer.exe"][..],
+        &["chrome.exe", "msedge.exe", "firefox.exe", "zen.exe"][..],
+    ] {
+        let w = entries
+            .iter()
+            .find(|w| {
+                apps.iter().any(|name| w.app.eq_ignore_ascii_case(name))
+                    && !w.minimized
+                    && !w.title.is_empty()
+                    && w.bounds["width"].as_i64().unwrap_or(0) > 400
+            })
+            .context("No suitable window in this category")?;
+        let obs = desktop.execute(
+            &mut driver,
+            &DesktopAction::Screenshot {
+                window_id: Some(w.id),
+            },
+        )?;
+        let bytes = obs.image.context("No screenshot")?.len();
+        eprintln!(
+            "{} PNG {} bytes, {} UIA elements",
+            w.app,
+            bytes,
+            obs.element_labels.len()
+        );
+        ensure!(
+            bytes > 1024 && obs.snapshot_id.is_some(),
+            "No usable snapshot"
+        );
+    }
+    Ok(())
 }
 
 #[test]

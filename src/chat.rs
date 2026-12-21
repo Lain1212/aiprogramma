@@ -205,7 +205,23 @@ pub async fn stream(
             {
                 msgs.drain(1..3);
             } else {
-                msgs.remove(2);
+                // Preserve role alternation required by strict GGUF templates.
+                msgs[2].content = "Запрашиваю результат.".into();
+                if msgs[3].content.chars().count() > 700 {
+                    let length = msgs[3].content.chars().count();
+                    msgs[3].content = msgs[3]
+                        .content
+                        .chars()
+                        .take(length * 2 / 3)
+                        .collect::<String>()
+                        + "\n[Сокращено. Уточни поиск.]";
+                } else if let Some(compact) = compact_system_prompt(&msgs[0].content) {
+                    msgs[0].content = compact;
+                } else {
+                    bail!(
+                        "Для результата инструмента нужен больший контекст, сейчас {ctx} токенов."
+                    );
+                }
             }
         } else if let Some(compact) = compact_system_prompt(&msgs[0].content) {
             // Preserve tool instructions and trim optional long-term memory first.

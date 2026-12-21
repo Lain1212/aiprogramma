@@ -208,6 +208,17 @@ fn dispatch(
             );
             if let Some(i) = *element_index {
                 recheck_element(before, now, i, &mut args)?;
+                let role = now
+                    .element(i)
+                    .and_then(|e| e["role"].as_str())
+                    .unwrap_or("");
+                ensure!(
+                    matches!(
+                        role,
+                        "Edit" | "Document" | "ComboBox" | "Spinner" | "TextBox" | "DataItem"
+                    ),
+                    "Элемент {i} с ролью {role} не является полем ввода. Обнови inspect и найди Edit"
+                );
             }
             args["text"] = json!(text);
             args["delay_ms"] = json!(1);
@@ -278,13 +289,7 @@ fn dispatch(
     driver.call(tool, args)
 }
 
-fn effect(
-    before: &Snapshot,
-    after: &Snapshot,
-    action: &DesktopAction,
-    result: &Value,
-) -> (bool, &'static str) {
-    let s = &result["structuredContent"];
+fn effect(before: &Snapshot, after: &Snapshot, action: &DesktopAction) -> (bool, &'static str) {
     if let TypeText {
         text,
         element_index,
@@ -299,8 +304,7 @@ fn effect(
                         && e["label"].as_str() == Some(text.as_str())
                         && matches!(e["role"].as_str(), Some("Edit" | "Document")))
             });
-        if exact || (element_index.is_some() && s["verified"] == true && s["effect"] == "confirmed")
-        {
+        if exact {
             return (true, "Содержимое поля подтверждено чтением.");
         }
         return (
@@ -412,7 +416,7 @@ impl Desktop {
                 "Состояние ввода изменилось. Обнови inspect"
             );
         }
-        let result = dispatch(driver, &before, &now, action)?;
+        dispatch(driver, &before, &now, action)?;
         // Never repeat input to compensate for delayed UIA or an uncertain
         // delivery. Always read back from the same HWND and owning process.
         thread::sleep(Duration::from_millis(120));
@@ -424,7 +428,7 @@ impl Desktop {
         );
         let after = Snapshot::capture(driver, window, image)
             .context("Ввод отправлен, проверить результат не удалось. Повтори наблюдение")?;
-        let (verified, details) = effect(&now, &after, action, &result);
+        let (verified, details) = effect(&now, &after, action);
         let mut obs = self.observe(after, None)?;
         obs.verified = verified;
         obs.text = format!("{details}\n{}", obs.text);

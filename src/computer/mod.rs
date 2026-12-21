@@ -384,8 +384,8 @@ impl ComputerUseAdapter {
             if let Some(t) = link.shortcut {
                 let _ = t.join();
             }
-            // Driver cleanup is bounded. An interrupted HTTP install may still
-            // finish caching a verified archive but cannot start a driver.
+            // An interrupted install can finish validation and a --version
+            // probe, but cannot enter the interactive MCP session.
             if link.worker.is_finished() {
                 let _ = link.worker.join();
             }
@@ -401,6 +401,43 @@ impl Drop for ComputerUseAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "interactive Windows only, opens Notepad without editing"]
+    fn windows_notepad_and_desktop() -> Result<()> {
+        let exe = PathBuf::from(std::env::var("TEST_CUA_DRIVER")?);
+        let mut d = Driver::connect(&exe, Arc::default())?;
+        let mut desktop = Desktop::default();
+        let shot = desktop.execute(&mut d, &DesktopAction::Screenshot { window_id: None })?;
+        let image = shot.image.unwrap_or_default();
+        ensure!(image.len() > 1024, "Empty screenshot");
+        eprintln!("{} · {} bytes", shot.text, image.len());
+        let found = desktop.execute(
+            &mut d,
+            &DesktopAction::FindApplication {
+                query: "notepad".into(),
+            },
+        )?;
+        eprintln!("Notepad discovery length {}", found.text.len());
+        let launched = desktop.execute(
+            &mut d,
+            &DesktopAction::Launch {
+                app: "notepad".into(),
+            },
+        )?;
+        ensure!(
+            launched.target.to_lowercase().contains("notepad.exe")
+                && launched.snapshot_id.is_some(),
+            "No window snapshot"
+        );
+        let windows = desktop.execute(&mut d, &DesktopAction::ListWindows)?;
+        ensure!(
+            windows.text.to_lowercase().contains("notepad.exe"),
+            "Not found in list_windows"
+        );
+        eprintln!("Notepad verified via launch, UIA and window list. No input sent.");
+        Ok(())
+    }
+
     #[test]
     fn fail_closed() {
         let click = DesktopAction::PressKey {

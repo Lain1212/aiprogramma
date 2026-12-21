@@ -545,6 +545,48 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "interactive Windows sandbox only, cancel during read-only verification"]
+    fn stop_during_native_verification() -> Result<()> {
+        let exe = std::env::var("TEST_CUA_DRIVER")?;
+        let id = std::env::var("TEST_CUA_WINDOW")?.parse::<u64>()?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut driver = Driver::connect(Path::new(&exe), cancel.clone())?;
+        let windows = driver.call("list_windows", json!({}))?;
+        let window = windows["structuredContent"]["windows"]
+            .as_array()
+            .context("missing list")?
+            .iter()
+            .find(|w| w["window_id"] == id && w["title"] == "LocalPC QA Sandbox")
+            .context("sandbox only")?;
+        let signal = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            cancel.store(true, Ordering::Release);
+        });
+        let start = Instant::now();
+        let result=driver.call("verify_state",json!({"pid":window["pid"],"window_id":id,
+            "timeout_ms":8000,"stable_samples":2,
+            "expect":[{"element":{"selector":{"role":"Button","label_contains":"NEVER_MATCH_QA"},"exists":true}}]}));
+        signal.join().unwrap();
+        ensure!(
+            result.unwrap_err().to_string().contains("остановлено"),
+            "unexpected stop result"
+        );
+        ensure!(
+            !driver.alive() && driver.child.try_wait()?.is_some(),
+            "driver still running"
+        );
+        ensure!(
+            start.elapsed() < Duration::from_secs(2),
+            "late cancellation"
+        );
+        eprintln!(
+            "Native Qwen exited in {:?} including 150 ms before stop",
+            start.elapsed()
+        );
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "TEST_CUA_DRIVER: verified exe in an interactive Windows session, no desktop actions"]
     fn native_mcp_handshake() -> Result<()> {
         let exe = std::env::var_os("TEST_CUA_DRIVER").context("TEST_CUA_DRIVER")?;

@@ -102,6 +102,7 @@ pub struct Checkpoint {
     pub steps: usize,
     pub status: String,
     pub unverified: bool,
+    pub verify_save: bool,
     pub desktop: bool,
 }
 

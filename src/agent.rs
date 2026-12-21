@@ -79,18 +79,24 @@ pub fn parse_tool_call(text: &str) -> Result<Option<ToolCall>> {
         bail!("Команда инструмента слишком большая");
     }
     let json = text[body_start..end].trim();
-    // Some local models emit a flat desktop_* action. Normalize only this
-    // allowlisted namespace, never interpret plain prose as a command.
+    // Small GGUF models sometimes duplicate the tag delimiter after a
+    // complete JSON object. No other trailing text or second call is legal.
+    let json = json.strip_suffix('>').unwrap_or(json).trim_end();
+    // Local models may emit either a nested command or a flat action.
+    // Both must deserialize into the same closed type before authorization.
     let json = json
         .strip_prefix("```json")
         .and_then(|v| v.strip_suffix("```"))
         .unwrap_or(json)
         .trim();
+    if let Ok(call) = serde_json::from_str::<ToolCall>(json) {
+        return Ok(Some(call));
+    }
     let mut value: serde_json::Value =
         serde_json::from_str(json).context("Некорректный JSON вызова инструмента")?;
     if let Some(op) = value["action"]
         .as_str()
-        .and_then(|s| s.strip_prefix("desktop_"))
+        .map(|s| s.strip_prefix("desktop_").unwrap_or(s))
         .map(str::to_owned)
         && let Some(fields) = value.as_object_mut()
     {
@@ -370,6 +376,7 @@ fn verify_file(path: &Path, contains: &[String]) -> Result<String> {
         if archive.len() > 4096 {
             bail!("Слишком много частей документа")
         }
+        let mut remaining = LIMIT;
         for i in 0..archive.len() {
             let part = archive.by_index(i)?;
             let name = part.name();
@@ -379,11 +386,10 @@ fn verify_file(path: &Path, contains: &[String]) -> Result<String> {
             ) || name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml")
             {
                 let mut xml = String::new();
-                part.take(LIMIT + 1 - body.len() as u64)
-                    .read_to_string(&mut xml)?;
-                if xml.len() + body.len() >= LIMIT as usize {
-                    bail!("Превышен лимит распаковки")
-                }
+                part.take(remaining + 1).read_to_string(&mut xml)?;
+                remaining = remaining
+                    .checked_sub(xml.len() as u64)
+                    .context("Превышен лимит распаковки")?;
                 // Compare visible text nodes only, never OOXML tags or attributes.
                 for node in xml
                     .split('>')
@@ -548,6 +554,60 @@ fn reject_root(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalizes_single_desktop_action_only() {
+        for item in [
+            r#"{"action":"desktop","command":{"op":"inspect","window_id":10}}"#,
+            r#"{"action":"desktop_inspect","window_id":10}"#,
+            r#"{"action":"inspect","window_id":10}>"#,
+        ] {
+            let call = parse_tool_call(&format!("<localpc_tool>{item}</localpc_tool>")).unwrap();
+            assert!(matches!(
+                call,
+                Some(ToolCall::Desktop {
+                    command: DesktopAction::Inspect {
+                        window_id: Some(10)
+                    },
+                    ..
+                })
+            ));
+        }
+        for item in [
+            r#"{"action":"inspect","shell":"x"}"#,
+            r#"{"action":"desktop_js"}"#,
+            r#"{"action":"inspect"}{}"#,
+        ] {
+            assert!(parse_tool_call(&format!("<localpc_tool>{item}</localpc_tool>")).is_err());
+        }
+    }
+
+    #[test]
+    fn verifies_saved_text_and_office_parts_instead_of_trusting_paths() -> Result<()> {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir)?;
+        let path = dir.join("result.xlsx");
+        assert!(verify_file(&path, &[]).is_err());
+        let mut zip = zip::ZipWriter::new(fs::File::create_new(&path)?);
+        zip.start_file(
+            "xl/sharedStrings.xml",
+            zip::write::SimpleFileOptions::default(),
+        )?;
+        zip.write_all("<sst><si><t>Товар &amp; цена</t></si></sst>".as_bytes())?;
+        zip.start_file(
+            "xl/worksheets/sheet1.xml",
+            zip::write::SimpleFileOptions::default(),
+        )?;
+        zip.write_all(b"<worksheet><c><v>42</v></c></worksheet>")?;
+        drop(zip.finish()?);
+        assert!(verify_file(&path, &["Товар & цена".into(), "42".into()]).is_ok());
+        assert!(verify_file(&path, &["worksheet".into()]).is_err());
+        let path = dir.join("result.txt");
+        fs::write(&path, "Test 123")?;
+        assert!(verify_file(&path, &["Test 123".into()]).is_ok());
+        assert!(verify_file(&path, &["missing".into()]).is_err());
+        Ok(())
+    }
 
     #[test]
     fn parses_only_a_single_tool_call() {

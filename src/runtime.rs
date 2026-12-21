@@ -44,6 +44,19 @@ pub struct Session {
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Session {
+    #[cfg(test)]
+    pub(crate) fn test_channel() -> (Self, Receiver<Request>) {
+        let (tx, rx) = mpsc::channel();
+        (
+            Self {
+                tx,
+                stop: Arc::default(),
+                cancel: Arc::default(),
+                worker: None,
+            },
+            rx,
+        )
+    }
     pub fn start(
         exe: PathBuf,
         model: Model,
@@ -638,9 +651,21 @@ mod tests {
                 RuntimeEvent::Complete(result) => {
                     if stage == 1 {
                         println!("first stream: {tokens} tokens {result:?}");
+                        assert!(result.as_ref().is_err_and(|e| e.contains("остановлен")));
                         stage = 2;
                         tokens = 0;
-                        session.ask(messages.clone())?;
+                        // A second open-ended story legitimately hits a 512-token
+                        // limit. Probe recovery with a bounded ordinary request.
+                        session.ask(vec![
+                            ApiMessage {
+                                role: "system".into(),
+                                content: "Answer briefly.".into(),
+                            },
+                            ApiMessage {
+                                role: "user".into(),
+                                content: "What is 2+2? Give only the number.".into(),
+                            },
+                        ])?;
                         continue;
                     }
                     if let Err(e) = result {
