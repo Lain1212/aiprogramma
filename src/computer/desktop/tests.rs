@@ -138,7 +138,7 @@ fn a_shortcut_never_turns_into_a_letter() {
     let mut desktop = driver.inspect();
     let press = action(json!({"op":"press_key","key":"ctrl+s","window_id":87,
         "snapshot_id":desktop.last.as_ref().unwrap().id}));
-    let error = desktop.run(&mut driver, &press).unwrap_err().to_string();
+    let error = desktop.run(&mut driver, &press).err().unwrap().to_string();
     assert!(error.contains("не нажато"), "{error}");
     assert_eq!(driver.calls.iter().filter(|(name, _)| name == "press_key").count(), 1);
 }
