@@ -1,4 +1,3 @@
-//! Pinned native MCP runtime. All I/O and process probes run on the adapter worker.
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -16,7 +15,12 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use windows_sys::Win32::{Foundation::TRUST_E_NOSIGNATURE, Security::WinTrust::*};
+use windows_sys::Win32::{
+    Foundation::TRUST_E_NOSIGNATURE,
+    Security::WinTrust::*,
+    Storage::FileSystem::FILE_SHARE_READ,
+    System::Threading::CREATE_NO_WINDOW,
+};
 
 pub const VERSION: &str = "0.33.1";
 const EXE: &str = "qwen-cua-driver.exe";
@@ -43,7 +47,6 @@ struct Release {
 
 impl Release {
     fn pinned() -> Result<Self> {
-        // Never load the trust manifest from a writable runtime directory.
         let release: Self =
             serde_json::from_str(include_str!("../../third_party/qwen/release.json"))?;
         ensure!(
@@ -92,7 +95,6 @@ impl Release {
     }
 
     fn extract(&self, bytes: &[u8], dest: &mut File) -> Result<()> {
-        // Never extract user-selected paths, DLLs, or the optional UIAccess worker.
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).context("Архив CUA повреждён")?;
         let entry = zip
             .by_name(EXE)
@@ -110,8 +112,7 @@ impl Release {
 
     fn verify(&self, exe: &Path) -> Result<()> {
         plain_file(exe)?;
-        // Deny writes/removal until the version probe returns.
-        let mut file = File::options().read(true).share_mode(1).open(exe)?;
+        let mut file = File::options().read(true).share_mode(FILE_SHARE_READ).open(exe)?;
         ensure!(
             file.metadata()?.len() == self.exe_bytes,
             "Неверный размер драйвера CUA"
@@ -147,7 +148,6 @@ fn verify_signature(path: &Path, unsigned_pin: bool) -> Result<()> {
     // SAFETY: the UTF-16 path and both input structs outlive the synchronous call.
     let result =
         unsafe { WinVerifyTrust(std::ptr::null_mut(), &mut action, (&raw mut trust).cast()) };
-    // Only the known unsigned release may lack a signature, never an invalid signature.
     ensure!(
         result == 0 || (unsigned_pin && result == TRUST_E_NOSIGNATURE),
         "Не удалось проверить Authenticode драйвера ({result:#x})"
@@ -170,7 +170,7 @@ fn probe_version(exe: &Path) -> Result<()> {
         .env("CUA_DRIVER_RS_TELEMETRY_ENABLED", "false")
         .env("CUA_DRIVER_RS_UPDATE_CHECK", "false")
         .env_remove("CUA_DRIVER_USE_UIACCESS")
-        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -204,7 +204,7 @@ fn probe_version(exe: &Path) -> Result<()> {
 fn plain_file(path: &Path) -> Result<()> {
     let meta = fs::symlink_metadata(path)?;
     ensure!(
-        meta.is_file() && meta.file_attributes() & 0x400 == 0, // FILE_ATTRIBUTE_REPARSE_POINT
+        meta.is_file() && meta.file_attributes() & 0x400 == 0,
         "Ожидался обычный файл {}",
         path.display()
     );
@@ -242,8 +242,6 @@ fn managed_payload(name: &std::ffi::OsStr) -> bool {
             .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
 }
 
-/// Рядом с драйвером опасно только то, что Windows загрузит вместе с ним. Обычные
-/// файлы сюда попадали из окон сохранения, и работе они не мешают.
 fn loadable(name: &std::ffi::OsStr) -> bool {
     let name = name.to_string_lossy().to_lowercase();
     let code = [".dll", ".exe", ".manifest", ".config", ".local", ".drv", ".cpl", ".ocx"];
@@ -274,7 +272,6 @@ fn lock(dir: &Path, create: bool) -> Result<File> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
-        // Reject foreign DLLs next to the executable, including during the probe.
         if name != OWNER && (managed_payload(&name) || loadable(&name)) {
             ensure!(
                 managed_payload(&name),
@@ -327,7 +324,6 @@ fn install(
         file.sync_all()?;
         drop(file);
         release.verify(&candidate)?;
-        // Rename also protects against following a hard link to an unrelated file.
         let notices = dir.join(NOTICES);
         let temp = dir.join(format!(".partial-{}.txt", uuid::Uuid::new_v4()));
         File::create_new(&temp)?.write_all(NOTICE_TEXT.as_bytes())?;
@@ -345,8 +341,6 @@ fn install(
     Ok(exe)
 }
 
-/// Проверенный драйвер из папки Runtime. Если его нет или файлы повреждены,
-/// ставится заново: сначала из архива рядом с приложением, потом из интернета.
 pub fn ensure() -> Result<PathBuf> {
     ensure!(
         cfg!(target_arch = "x86_64"),
@@ -419,7 +413,6 @@ mod tests {
         let owner = lock(&dir, true)?;
         assert!(lock(&dir, false).is_err());
         drop(owner);
-        // Файл, сохранённый сюда из Блокнота, управление окнами не ломает.
         fs::write(dir.join("СИСЮЛИ.txt"), "текст")?;
         fs::create_dir(dir.join("Новая папка"))?;
         drop(lock(&dir, false)?);
@@ -456,7 +449,6 @@ mod tests {
         assert_eq!(offline()?, path);
         assert!(install(&local, None, |_| bail!("connection lost")).is_err());
         assert_eq!(detect(&local)?, path);
-        // Tamper only with this test's own copy, leaving the original ZIP intact.
         File::options().write(true).open(&path)?.write_all(b"!!")?;
         assert!(detect(&local).unwrap_err().to_string().contains("SHA-256"));
         offline()?;

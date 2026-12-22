@@ -12,6 +12,7 @@ mod model;
 mod monitor;
 mod paths;
 mod platform;
+mod plugins;
 mod presence;
 mod projector;
 mod runtime;

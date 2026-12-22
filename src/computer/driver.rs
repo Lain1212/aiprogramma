@@ -1,5 +1,3 @@
-//! Private, single-flight Qwen 0.33 MCP transport. The model never gets a
-//! generic MCP endpoint. Each connection owns its input state and AX caches.
 use super::{NotSent, runtime::VERSION};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -25,8 +23,6 @@ use windows_sys::Win32::System::{JobObjects::*, Threading::CREATE_NO_WINDOW};
 const PROTOCOL: &str = "2025-06-18";
 const MAX_REPLY: usize = 32 * 1024 * 1024;
 const POLL: Duration = Duration::from_millis(15);
-// EXTRA_TOOLS also publishes browser, clipboard, process termination,
-// recording and configuration methods. Never expose the entire catalogue.
 const DESKTOP: &[&str] = &[
     "list_apps",
     "list_windows",
@@ -72,12 +68,9 @@ impl Driver {
         ensure!(exe.is_absolute(), "Нужен абсолютный путь к CUA Driver");
         let bin = exe.parent().context("Нет папки CUA Driver")?;
         let home = bin.parent().unwrap_or(bin).join("QwenState");
-        // Открытые программы получают ту же текущую папку, и файл, сохранённый по
-        // короткому имени, должен оказаться на виду, а не рядом с драйвером.
-        let desktop = crate::agent::policy::desktop();
+        // Программы наследуют текущую папку: в неё попадёт файл, сохранённый по короткому имени.
+        let desktop = crate::paths::desktop();
         let start = if desktop.is_dir() { desktop.as_path() } else { bin };
-        // Avoid an existing Qwen daemon, autostart, UIAccess or a shared
-        // ~/.cua-driver/config.json. Managed/user policy ceilings still apply.
         let job = new_job()?;
         let mut child = Command::new(exe)
             .args(["mcp", "--direct"])
@@ -108,8 +101,6 @@ impl Driver {
         }
         let mut input = child.stdin.take().context("Нет канала ввода CUA")?;
         let mut output = BufReader::new(child.stdout.take().context("Нет канала вывода CUA")?);
-        // Either pipe (including writes of long text) can block if the driver
-        // hangs. Neither may block the deadline or Stop All checks.
         let (tx, requests) = mpsc::sync_channel::<Vec<u8>>(1);
         let (replies, rx) = mpsc::sync_channel(1);
         let stopped = cancel.clone();
@@ -170,8 +161,6 @@ impl Driver {
         false
     }
 
-    /// Return the unmodified MCP result. Images stay in content[], UIA in
-    /// structuredContent. No implicit retries, even for broken connections.
     pub fn call(&mut self, name: &str, args: Value) -> Result<Value> {
         ensure!(self.alive(), "CUA остановлен или соединение потеряно");
         let key = args["key"].as_str().unwrap_or_default();
@@ -186,8 +175,7 @@ impl Driver {
             "Инструмент Qwen CUA недоступен: {name}"
         );
         ensure!(args.is_object(), "Ожидался объект аргументов CUA");
-        // A crash of the LocalPC host must not kill Qwen between physical
-        // press and release. A closed pipe still ends its private SDK session.
+        // Если приложение упадёт посреди нажатия, драйвер должен успеть отпустить клавишу.
         let gesture = matches!(
             name,
             "click" | "right_click" | "double_click" | "drag" | "press_key" | "hotkey"
@@ -250,8 +238,6 @@ impl Driver {
             .map_err(|_| anyhow::anyhow!("Потерян канал отправки CUA"))
             .and_then(|_| wait_reply(&self.rx, self.id, &self.cancel, timeout));
         if reply.is_err() {
-            // Late frames and stale state from failed sessions must never be
-            // accepted as the result of a new action.
             self.stop();
         }
         reply
@@ -261,10 +247,7 @@ impl Driver {
         if self.tx.take().is_none() {
             return;
         }
-        // Closing the writer sends EOF: Qwen shuts down the SDK, releases
-        // held keys and destroys its own overlay. Escalate only if hung.
-        // A drag is a single native call lasting up to 800 ms. Its release
-        // belongs to Qwen, so allow this one in-flight gesture time to unwind.
+        // Закрытый канал велит драйверу отпустить клавиши. Перетаскивание длится до 800 мс.
         let grace = if self.dragging { 1800 } else { 450 };
         let deadline = Instant::now() + Duration::from_millis(grace);
         while Instant::now() < deadline {
@@ -296,8 +279,7 @@ fn new_job() -> Result<OwnedHandle> {
 }
 
 fn set_limits(job: &OwnedHandle, kill_on_exit: bool) -> Result<()> {
-    // Exclude user applications launched by the driver. Closing LocalPC must
-    // not kill an editor, browser or unsaved document.
+    // Программы, открытые драйвером, не должны закрываться вместе с ним.
     let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
     if kill_on_exit {
@@ -530,7 +512,6 @@ mod tests {
             .is_err()
         );
         assert!(check_result(json!({})).is_err());
-        // Повтор другим способом разрешён, только если ввода точно не было.
         let refused = |sent: Value, text: &str| {
             check_result(json!({"isError":true,"content":[{"type":"text","text":text}],
                 "structuredContent":{"code":"background_unavailable","sent":sent}}))

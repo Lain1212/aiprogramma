@@ -1,24 +1,24 @@
-//! Картинки экранов для проверки глазами: PREVIEW_DIR=папка cargo test --features preview preview
 use super::*;
 use crate::{
     agent::State,
     host::Status,
-    runtime::Ready,
-    storage::{Outcome, ToolCall, ToolResult},
+    runtime::{Outbox, Ready},
+    storage::{Look, Outcome, ToolCall, ToolResult},
 };
-use crate::storage::Look;
 use egui::vec2;
 use egui_kittest::{Harness, kittest::Queryable};
+use std::sync::mpsc;
 
 fn shot(name: &str, size: [f32; 2], setup: impl FnOnce(&mut App)) {
     take(name, size, setup, |_| ())
 }
 
-/// Нажимает на надпись и снимает экран через `frames` кадров.
-fn click(name: &str, size: [f32; 2], label: &str, frames: usize, setup: impl FnOnce(&mut App)) {
+fn click(name: &str, size: [f32; 2], labels: &[&str], frames: usize, setup: impl FnOnce(&mut App)) {
     take(name, size, setup, |harness| {
-        harness.get_by_label_contains(label).click();
-        harness.run_steps(frames);
+        for label in labels {
+            harness.get_by_label_contains(label).click();
+            harness.run_steps(frames);
+        }
     });
 }
 
@@ -28,7 +28,6 @@ fn take(name: &str, size: [f32; 2], setup: impl FnOnce(&mut App), act: impl FnOn
     let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let mut harness = Harness::builder()
         .with_size(size)
-        // Нажатия в тестовом рендере попадают в цель только без масштаба.
         .with_pixels_per_point(1.)
         .with_step_dt(1. / 60.)
         .wgpu()
@@ -58,9 +57,20 @@ fn message(role: Role, text: &str) -> ChatMessage {
 }
 
 fn step(chat: &mut ChatThread, title: &str, outcome: Outcome, args: &str, text: &str) {
+    named(chat, "run_command", title, outcome, args, text);
+}
+
+fn named(
+    chat: &mut ChatThread,
+    tool: &str,
+    title: &str,
+    outcome: Outcome,
+    args: &str,
+    text: &str,
+) {
     let id = uuid::Uuid::new_v4().to_string();
     let mut call = message(Role::Assistant, "");
-    call.calls.push(ToolCall { id: id.clone(), name: "run_command".into(), arguments: args.into() });
+    call.calls.push(ToolCall { id: id.clone(), name: tool.into(), arguments: args.into() });
     chat.push(call);
     let mut result = message(Role::Tool, text);
     result.tool =
@@ -80,19 +90,23 @@ fn fill(app: &mut App) {
     let chat = &mut app.current;
     chat.push(message(Role::User, "Посмотри, почему скрипт не запускается, и почини"));
     step(chat, "Читаю backup.ps1", Outcome::Ok, r#"{"path":"backup.ps1"}"#, "строки 1–20 из 20");
+    chat.messages[1].calls[0].name = "read_file".into();
     step(chat, "powershell ./backup.ps1", Outcome::Failed, r#"{"command":"./backup.ps1"}"#, "Ошибка, код 1");
+    named(chat, "edit_file", "Меняю backup.ps1", Outcome::Ok, EDIT, "Заменено: 1");
     let mut answer = message(
         Role::Assistant,
         "Скрипт падал из-за **опечатки в пути**: папка называется `Backup`, а в коде написано `Bakup`.\n\n1. Исправил путь.\n2. Добавил проверку, что папка существует.\n\n```powershell\n$target = \"D:\\Backup\"\nif (!(Test-Path $target)) { New-Item $target -ItemType Directory }\n```\n\n| Файл | Что изменилось |\n|---|---|\n| backup.ps1 | путь и проверка |\n\nТеперь он отрабатывает без ошибок.",
     );
     answer.thinking = THOUGHTS.into();
     answer.thought = 12.;
+    (answer.took, answer.speed) = (72., 41.);
     chat.push(answer);
 }
 
+const EDIT: &str = r#"{"path":"backup.ps1","old_text":"$source = \"C:\\Games\"\n$target = \"D:\\Bakup\"\nCopy-Item $source $target -Recurse","new_text":"$source = \"C:\\Games\"\n$target = \"D:\\Backup\"\nif (!(Test-Path $target)) {\n    New-Item $target -ItemType Directory\n}\nCopy-Item $source $target -Recurse"}"#;
+
 const THOUGHTS: &str = "Пользователь просит починить скрипт. Сначала прочитаю файл и запущу его, чтобы увидеть ошибку.\n\nВ выводе **код 1** и путь `D:\\Bakup`. Такой папки нет, зато есть `D:\\Backup`:\n\n1. похоже на опечатку;\n2. проверки, что папка существует, тоже нет.\n\nИсправлю путь и добавлю проверку.";
 
-/// Модель ещё рассуждает.
 fn thinking(app: &mut App) {
     fill(app);
     app.current.push(message(Role::User, "А почему он вообще не писал об ошибке?"));
@@ -114,6 +128,38 @@ fn online(app: &mut App) {
     let last = chat.messages.len() - 2;
     chat.messages[last].calls[0].name = "web_search".into();
     chat.push(message(Role::Assistant, "Последняя версия с долгой поддержкой — **Unity 6.7 LTS**, вышла 9 декабря 2026 года ([Unity](https://unity.com/releases/editor/whats-new/6000.7.0))."));
+}
+
+fn plugin(id: &str, name: &str, about: &str, skills: &[(&str, &str, bool)]) -> Plugin {
+    let skill = |(name, about, on): &(&str, &str, bool)| Skill {
+        name: (*name).into(),
+        about: (*about).into(),
+        path: PathBuf::new(),
+        on: *on,
+    };
+    Plugin {
+        id: id.into(),
+        name: name.into(),
+        about: about.into(),
+        source: "https://github.com".into(),
+        version: "03f38c8".into(),
+        on: true,
+        skills: skills.iter().map(skill).collect(),
+    }
+}
+
+fn extended(app: &mut App) {
+    fill(app);
+    app.page = Page::Plugins;
+    app.plugins = vec![
+        plugin("unity", "Unity", "Чистый код, производительность и устройство проекта на Unity 6", &[
+            ("unity-clean-code", "Writes and reviews Unity C# gameplay code", true),
+            ("unity-game-feel", "Hit stop, screen shake, tweens, feedback", true),
+            ("unity-pixel-art", "Pixel-art camera, blurry or jittering sprites", false),
+        ]),
+        plugin("obra-notes", "Заметки", "Свой плагин по ссылке", &[("notes", "Keeps meeting notes", true)]),
+    ];
+    app.skills = crate::plugins::enabled(&app.plugins);
 }
 
 #[test]
@@ -159,16 +205,38 @@ fn preview() {
             }
         });
     }
-    for (name, look) in [("16-light", Look::Light), ("16-midnight", Look::Midnight), ("16-black", Look::Black)] {
+    for (name, look) in [("16-light", Look::Light), ("16-midnight", Look::Midnight), ("16-codex", Look::Black)] {
         shot(name, [1120., 860.], |app| {
             fill(app);
             app.settings.look = look;
         });
     }
-    shot("17-welcome", [1120., 780.], |app| {
+    for (name, look) in [("17-welcome", Look::Graphite), ("17-welcome-codex", Look::Black), ("17-welcome-light", Look::Light)] {
+        shot(name, [1120., 780.], |app| {
+            fill(app);
+            app.current = ChatThread::blank();
+            app.focus = true;
+            app.settings.look = look;
+        });
+    }
+    shot("17-welcome-small", [660., 560.], |app| {
         fill(app);
         app.current = ChatThread::blank();
-        app.focus = true;
+    });
+    shot("20-plugins", [1120., 1000.], extended);
+    click("20-plugins-skills", [1120., 860.], &["Навыки: включено"], 20, extended);
+    shot("21-commands", [1120., 700.], |app| {
+        extended(app);
+        app.page = Page::Chat;
+        app.input = "/".into();
+    });
+    click("22-plus", [1120., 700.], &[egui_phosphor::regular::PLUS], 20, |app| {
+        extended(app);
+        app.page = Page::Chat;
+    });
+    shot("23-no-sidebar", [1120., 700.], |app| {
+        fill(app);
+        app.settings.sidebar = false;
     });
     shot("18-helpers", [1120., 780.], |app| {
         fill(app);
@@ -183,7 +251,7 @@ fn preview() {
         app.agent.addition = Some(message(Role::User, "И скажи, какая проще для новичка"));
         app.input = "А ещё".into();
     });
-    click("19-helpers-done", [1120., 780.], "Помощники", 20, |app| {
+    click("19-helpers-done", [1120., 780.], &["Работал", "Помощники"], 20, |app| {
         fill(app);
         app.current = ChatThread::blank();
         app.current.push(message(Role::User, "Где чай дешевле?"));
@@ -193,18 +261,17 @@ fn preview() {
         (answer.took, answer.speed) = (14.2, 41.);
         app.current.push(answer);
     });
-    click("7-menu", [1120., 600.], "Q4_K_M", 20, |app| {
+    click("7-menu", [1120., 600.], &["Qwen3.5 9B"], 20, |app| {
         fill(app);
         app.agent.host.status =
             Status::Ready(Ready { ctx: 16384, vision: true, gpu: true, spills: Some(45) });
     });
-    click("8-mode", [1120., 600.], "Спрашивать", 20, fill);
-    click("9-steps", [1120., 860.], "powershell ./", 20, fill);
+    click("8-mode", [1120., 600.], &["Спрашивать"], 20, fill);
+    click("9-steps", [1120., 860.], &["Работал", "Меняю", "powershell ./"], 20, fill);
     shot("10-thinking", [1120., 860.], thinking);
-    // Середина анимации и её конец.
-    click("11-closing", [1120., 860.], "Рассуждает", 6, thinking);
-    click("12-closed", [1120., 860.], "Рассуждает", 20, thinking);
-    click("13-web", [1120., 700.], "Ищу в интернете", 20, online);
+    click("11-closing", [1120., 860.], &["Рассуждает"], 6, thinking);
+    click("12-closed", [1120., 860.], &["Рассуждает"], 20, thinking);
+    click("13-web", [1120., 700.], &["Шагов: 1", "Ищу в интернете"], 20, online);
     shot("14-edit", [1120., 700.], |app| {
         online(app);
         app.edit(0);
@@ -217,7 +284,6 @@ fn preview() {
         app.chats[0].pinned = true;
         app.input = "Первая строка\nвторая\nтретья\nчетвёртая\nпятая\nшестая".into();
     };
-    // Прокрутили вверх: кнопка «вниз» и действия под сообщением.
     take("15-above", [1120., 640.], long, |harness| {
         harness.event(egui::Event::PointerMoved(egui::pos2(900., 300.)));
         harness.event(egui::Event::MouseWheel {

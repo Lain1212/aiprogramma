@@ -1,27 +1,30 @@
-//! Переписка: сообщения, действия помощника, вопросы пользователю.
-use super::{App, theme};
+use super::{
+    App,
+    steps::{ask, duration, helpers, pace},
+    theme,
+};
 use crate::{
-    agent::{Decision, Helper, Question, Stage, State, tools},
+    agent::{Decision, State},
     platform,
-    storage::{ChatMessage, Mode, Outcome, Role, ToolCall},
+    storage::{ChatMessage, Role},
 };
 use egui::{
     Align, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Ui, vec2,
 };
 use egui_phosphor::regular as icon;
 
-enum Act {
+pub(super) enum Act {
     Retry,
     Edit(usize),
-    /// Рассуждения раскрыли или скрыли.
     Thinking(bool),
     Decide(Decision),
 }
 
 impl App {
     pub(super) fn chat_page(&mut self, ctx: &egui::Context) {
-        self.header(ctx);
-        self.composer(ctx);
+        if !self.current.messages.is_empty() {
+            self.composer(ctx);
+        }
         egui::CentralPanel::default().frame(Frame::new().fill(theme::c().back)).show(ctx, |ui| {
             if self.current.messages.is_empty() {
                 self.welcome(ui);
@@ -29,54 +32,6 @@ impl App {
                 self.messages(ui);
             }
         });
-    }
-
-    fn welcome(&mut self, ui: &mut Ui) {
-        ui.add_space(ui.available_height() * 0.36);
-        ui.vertical_centered(|ui| {
-            if self.settings.model_path.is_empty() {
-                ui.label(theme::title("Осталось выбрать модель", 26.));
-                ui.label(theme::weak("Она скачается один раз и будет работать без интернета."));
-                ui.add_space(10.);
-                if theme::primary(ui, "Выбрать модель").clicked() {
-                    self.page = super::Page::Models;
-                }
-            } else {
-                ui.label(theme::title("Чем помочь?", 26.));
-                ui.add_space(10.);
-                self.ideas(ui);
-            }
-        });
-    }
-
-    /// С чего можно начать. Нажатие только вписывает текст, его можно поправить.
-    fn ideas(&mut self, ui: &mut Ui) {
-        let computer = self.settings.mode != Mode::Chat;
-        let ideas = [
-            (computer, icon::FOLDER_OPEN, "Разобрать «Загрузки»", "Посмотри, что лежит в папке «Загрузки», и предложи, как всё разложить. Пока ничего не трогай."),
-            (computer, icon::GAUGE, "Почему тормозит компьютер", "Проверь, что сейчас сильнее всего нагружает компьютер: процессор, память и диск. Объясни простыми словами и скажи, что можно закрыть."),
-            (self.settings.web, icon::GLOBE, "Узнать свежие новости", "Найди главные новости про нейросети за последнюю неделю и коротко перескажи со ссылками."),
-            (self.settings.web && self.settings.helpers > 1, icon::USERS_THREE, "Сравнить с помощниками", "Раздай помощникам и сравни три бесплатные программы для монтажа видео: возможности, требования к компьютеру, минусы."),
-            (true, icon::PENCIL_SIMPLE, "Написать текст", "Помоги написать вежливое письмо: "),
-            (true, icon::LIGHTBULB, "Объяснить просто", "Объясни простыми словами, как работает "),
-        ];
-        let shown: Vec<_> = ideas.into_iter().filter(|idea| idea.0).take(4).collect();
-        let width = 250_f32.min((ui.available_width() - 60.) / 2.);
-        let side = (ui.available_width() - width * 2. - 10.) / 2.;
-        for pair in shown.chunks(2) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.;
-                ui.add_space(side);
-                for (_, mark, name, text) in pair {
-                    let label = RichText::new(format!("{mark}  {name}")).size(14.);
-                    let button = egui::Button::new(label).truncate().corner_radius(12).right_text("");
-                    if ui.add_sized([width, 44.], button).clicked() {
-                        self.input = (*text).to_owned();
-                        self.focus = true;
-                    }
-                }
-            });
-        }
     }
 
     fn messages(&mut self, ui: &mut Ui) {
@@ -91,10 +46,7 @@ impl App {
                 ui.add_space(18.);
                 theme::column(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.;
-                    let count = self.current.messages.len();
-                    for index in 0..count {
-                        self.sized(ui, index, count, &mut act);
-                    }
+                    self.conversation(ui, &mut act);
                     if self.working_here() {
                         self.activity(ui, &mut act);
                     }
@@ -130,9 +82,7 @@ impl App {
         }
     }
 
-    /// Сообщения за пределами экрана не раскладываются заново: в длинном
-    /// чате это экономит процессор на каждом слове ответа.
-    fn sized(&mut self, ui: &mut Ui, index: usize, count: usize, act: &mut Option<Act>) {
+    pub(super) fn sized(&mut self, ui: &mut Ui, index: usize, count: usize, act: &mut Option<Act>) {
         let width = ui.available_width();
         let top = ui.cursor().top();
         if index + 2 < count
@@ -174,7 +124,6 @@ impl App {
             }
             let text = &self.current.messages[index].content;
             if !text.is_empty() {
-                // Пузырь по ширине текста, но не шире четырёх пятых колонки.
                 let galley = egui::WidgetText::from(text.as_str()).into_galley(
                     ui,
                     Some(egui::TextWrapMode::Wrap),
@@ -183,11 +132,10 @@ impl App {
                 );
                 Frame::new()
                     .fill(theme::c().raised)
-                    .corner_radius(CornerRadius::same(16))
+                    .corner_radius(CornerRadius::same(18))
                     .inner_margin(Margin::symmetric(14, 9))
                     .show(ui, |ui| ui.label(galley));
             }
-            // Кнопки под сообщением видны, только пока на него наведён указатель.
             let row = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 28.));
             let zone = ui.max_rect().with_min_y(top).with_max_y(row.bottom());
             let layout = Layout::right_to_left(Align::Center);
@@ -249,59 +197,12 @@ impl App {
                 }
                 if self.settings.stats && message.took > 0. {
                     ui.add_space(6.);
-                    ui.label(theme::weak(pace(message.took, message.speed)).size(12.5))
+                    let took = if self.worked(index) { 0. } else { message.took };
+                    ui.label(theme::weak(pace(took, message.speed)).size(12.5))
                         .on_hover_text("Сколько заняла вся задача и как быстро писался ответ");
                 }
             });
         }
-    }
-
-    fn call_of(&self, index: usize) -> Option<&ToolCall> {
-        let id = &self.current.messages[index].tool.as_ref()?.call_id;
-        self.current.messages[..index]
-            .iter()
-            .rev()
-            .take(20)
-            .flat_map(|m| &m.calls)
-            .find(|c| c.id == *id)
-    }
-
-    fn tool(&mut self, ui: &mut Ui, index: usize) {
-        let message: &ChatMessage = &self.current.messages[index];
-        let Some(result) = &message.tool else { return };
-        let (mark, color) = match result.outcome {
-            Outcome::Ok => (icon::CHECK, theme::c().good),
-            Outcome::Failed => (icon::WARNING, theme::c().warn),
-            Outcome::Denied => (icon::PROHIBIT, theme::c().weak),
-        };
-        let images = message.images.clone();
-        let call = self.call_of(index);
-        let readable = call.and_then(|c| match c.name.as_str() {
-            "web_search" | "open_page" => Some(icon::GLOBE),
-            tools::HELPERS => Some(icon::USERS_THREE),
-            _ => None,
-        });
-        let arguments = call.map(|c| pretty(&c.arguments));
-        let content = message.content.clone();
-        let title = result.title.clone();
-        if let Some(mark) = readable.filter(|_| result.outcome == Outcome::Ok) {
-            step(ui, mark, &title, theme::c().weak, |ui| {
-                theme::scroll("page", 360.).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    super::markdown::show_quiet(ui, &content);
-                });
-            });
-            return;
-        }
-        step(ui, mark, &title, color, |ui| {
-            if let Some(text) = arguments.filter(|a| !a.is_empty()) {
-                code(ui, "Запрос", &text);
-            }
-            for name in &images {
-                self.picture(ui, name, vec2(560., 360.));
-            }
-            code(ui, "Результат", content.trim());
-        });
     }
 
     pub(super) fn picture(&mut self, ui: &mut Ui, name: &str, max: egui::Vec2) {
@@ -333,12 +234,10 @@ impl App {
         }
     }
 
-    /// Модель уже закончила рассуждать и пишет вызов инструмента.
     fn preparing(&self) -> bool {
         matches!(self.agent.state, State::Thinking { tool: Some(_), .. })
     }
 
-    /// Чем помощник занят прямо сейчас.
     fn activity(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
         let started = self
             .current
@@ -381,85 +280,6 @@ fn fit(size: egui::Vec2, max: egui::Vec2) -> egui::Vec2 {
     size * (max.x / size.x).min(max.y / size.y).min(1.)
 }
 
-fn pretty(arguments: &str) -> String {
-    let Ok(serde_json::Value::Object(fields)) = serde_json::from_str(arguments) else {
-        return arguments.to_owned();
-    };
-    fields
-        .iter()
-        .map(|(key, value)| match value.as_str() {
-            Some(text) if text.contains('\n') => format!("{key}:\n{text}"),
-            Some(text) => format!("{key}: {text}"),
-            None => format!("{key}: {value}"),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// Строка действия, под которой раскрываются подробности.
-fn step(ui: &mut Ui, mark: &str, title: &str, color: egui::Color32, body: impl FnOnce(&mut Ui)) {
-    let header = |ui: &mut Ui| {
-        theme::caption(ui, RichText::new(mark).color(color).size(15.));
-        theme::caption(ui, theme::weak(title).size(14.));
-    };
-    theme::unfold(ui, "step", false, header, |ui| {
-        Frame::new()
-            .stroke(Stroke::new(1_f32, theme::c().line))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::same(12))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                body(ui)
-            });
-    });
-}
-
-fn duration(seconds: f32) -> String {
-    match seconds.round().max(1.) as u32 {
-        s @ 0..60 => format!("{s} с"),
-        s => format!("{} мин {} с", s / 60, s % 60),
-    }
-}
-
-fn pace(took: f32, speed: f32) -> String {
-    let mut text = duration(took);
-    if speed > 0. {
-        text.push_str(&format!(" · {speed:.0} ток/с"));
-    }
-    text
-}
-
-/// Помощники за работой: кто закончил, кто занят и чем.
-fn helpers(ui: &mut Ui, helpers: &[Helper]) {
-    theme::card().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 6.;
-        for helper in helpers {
-            ui.horizontal(|ui| {
-                let (mark, color) = match helper.stage {
-                    Stage::Done => (icon::CHECK, theme::c().good),
-                    Stage::Failed => (icon::WARNING, theme::c().warn),
-                    Stage::Working => (icon::ROBOT, theme::c().text),
-                    Stage::Waiting => (icon::HOURGLASS, theme::c().weak),
-                };
-                theme::caption(ui, RichText::new(mark).color(color).size(15.));
-                let bright = helper.stage == Stage::Working;
-                let color = if bright { theme::c().text } else { theme::c().weak };
-                let task = helper.task.split_whitespace().collect::<Vec<_>>().join(" ");
-                theme::caption(ui, RichText::new(task).color(color).size(14.));
-            });
-            if helper.stage == Stage::Working {
-                ui.horizontal(|ui| {
-                    ui.add_space(23.);
-                    theme::busy(ui);
-                    theme::caption(ui, theme::weak(&helper.note).size(13.));
-                });
-            }
-        }
-    });
-}
-
-/// Рассуждения модели. Возвращает, раскрыты ли они, если это поменяли.
 fn thoughts(ui: &mut Ui, message: &ChatMessage, busy: bool, open: bool) -> Option<bool> {
     let name = if busy { "Рассуждает" } else { "Рассуждения" };
     let title = match message.thought {
@@ -478,7 +298,6 @@ fn thoughts(ui: &mut Ui, message: &ChatMessage, busy: bool, open: bool) -> Optio
             ui.add_space(12.);
             ui.vertical(|ui| super::markdown::show_quiet(ui, message.thinking.trim()));
         });
-        // Линия слева отделяет рассуждения от ответа.
         let rect = response.response.rect;
         let line = egui::Rect::from_min_size(rect.min + vec2(6., 0.), vec2(2., rect.height()));
         ui.painter().rect_filled(line, CornerRadius::same(1), theme::c().line);
@@ -486,67 +305,3 @@ fn thoughts(ui: &mut Ui, message: &ChatMessage, busy: bool, open: bool) -> Optio
     })
 }
 
-fn code(ui: &mut Ui, title: &str, text: &str) {
-    ui.label(theme::weak(title).size(12.));
-    theme::scroll(title, 260.).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(RichText::new(text).monospace().size(12.5));
-    });
-}
-
-fn ask(ui: &mut Ui, question: &Question, act: &mut Option<Act>) {
-    ui.add_space(8.);
-    let border = if question.danger.is_some() { theme::c().bad } else { theme::c().line };
-    theme::card().stroke(Stroke::new(1_f32, border)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(theme::title("Разрешить действие?", 16.));
-        if let Some(why) = question.danger {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(icon::WARNING).color(theme::c().bad));
-                ui.label(RichText::new(why).color(theme::c().bad));
-            });
-        }
-        if !question.detail.contains(&question.title) {
-            ui.label(&question.title);
-        }
-        if question.detail != question.title {
-            Frame::new()
-                .fill(theme::c().side)
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::same(10))
-                .show(ui, |ui| {
-                    theme::scroll("detail", 220.).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(&question.detail).monospace().size(12.5));
-                    });
-                });
-        }
-        ui.add_space(4.);
-        ui.horizontal_wrapped(|ui| {
-            if theme::primary(ui, "Разрешить").clicked() {
-                *act = Some(Act::Decide(Decision::Once));
-            }
-            if question.danger.is_none() {
-                let more = if question.window { "Разрешить в этом окне" } else { "До конца задачи" };
-                if theme::second(ui, more).clicked() {
-                    *act = Some(Act::Decide(Decision::More));
-                }
-            }
-            if theme::second(ui, "Отклонить").clicked() {
-                *act = Some(Act::Decide(Decision::Deny));
-            }
-        });
-        ui.label(theme::weak("Или напишите ниже, как сделать иначе").size(12.5));
-    });
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn duration_is_readable() {
-        assert_eq!(super::duration(0.2), "1 с");
-        assert_eq!(super::duration(59.4), "59 с");
-        assert_eq!(super::duration(72.), "1 мин 12 с");
-        assert_eq!((super::pace(8.2, 41.6).as_str(), super::pace(8., 0.).as_str()), ("8 с · 42 ток/с", "8 с"));
-    }
-}

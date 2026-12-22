@@ -1,23 +1,14 @@
 use super::*;
+use crate::text::clip;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{collections::BTreeMap, fmt::Write};
 
 const TEXT_LIMIT: usize = 6_000;
-/// Если изменилось больше элементов, проще показать окно целиком.
-const FEW: usize = 12;
-/// Без названия эти элементы ничего не говорят, только занимают место.
+const MAX_CHANGES: usize = 12;
 const DECOR: &[&str] = &[
     "Pane", "Group", "Custom", "Image", "Text", "Separator", "Thumb", "TitleBar", "MenuBar",
     "ToolBar", "StatusBar", "Window",
 ];
-
-fn clip(text: &str, chars: usize) -> String {
-    let mut out: String = text.chars().take(chars).collect();
-    if out.len() < text.len() {
-        out.push('…');
-    }
-    out
-}
 
 fn short(value: &Value, limit: usize) -> String {
     clip(value.as_str().unwrap_or_default(), limit)
@@ -53,7 +44,6 @@ impl Window {
         format!("window_id={} {} {:?}", self.id, self.app, clip(&self.title, 120))
     }
 
-    /// Редакторы ставят звёздочку перед названием, пока файл не сохранён.
     pub fn name(&self) -> &str {
         self.title.trim_start_matches(['*', ' '])
     }
@@ -111,7 +101,6 @@ impl Window {
     }
 }
 
-/// В такой элемент можно печатать.
 pub(super) fn is_field(element: &Value) -> bool {
     matches!(
         element["role"].as_str(),
@@ -138,8 +127,6 @@ pub(super) fn active_pid(driver: &mut dyn Rpc) -> Result<Option<u64>> {
         .and_then(|a| a["pid"].as_u64()))
 }
 
-/// Без номера — переднее окно. Своё не в счёт: просьбу пишут в нём,
-/// поэтому впереди почти всегда оно.
 pub(super) fn resolve(driver: &mut dyn Rpc, window_id: Option<u64>) -> Result<Window> {
     let entries = windows(driver)?;
     if let Some(id) = window_id {
@@ -302,8 +289,6 @@ impl Snapshot {
                             .any(|key| cause.contains(key))
                 } =>
             {
-                // Qwen can capture pixels independently of a failing UIA provider.
-                // This is a new observation, never replay a failed input.
                 args["include_accessibility"] = json!(false);
                 driver.call("get_window_state", args).context(error)?
             }
@@ -320,8 +305,7 @@ impl Snapshot {
         } else {
             Vec::new()
         };
-        // Tokens intentionally change at every observation. Index + snapshot_id
-        // is the official alternative, supplied from the new snapshot at dispatch.
+        // element_token меняется при каждом осмотре и мешал бы сравнивать элементы.
         for element in &mut elements {
             if let Some(obj) = element.as_object_mut() {
                 obj.remove("element_token");
@@ -330,8 +314,6 @@ impl Snapshot {
         let degraded =
             elements.is_empty() || s["degraded"] == true || s["element_bindings_retained"] == false;
         let partial = s["capture_truncated"] == true || s["capture_complete"] == false;
-        // Qwen restarts its sequence at s00000001 on each connection. A
-        // saved model transcript must never alias the next session's IDs.
         let driver_id = s["snapshot_id"]
             .as_str()
             .filter(|v| !v.is_empty())
@@ -357,7 +339,6 @@ impl Snapshot {
         })
     }
 
-    /// Осмотр окна. Картинка добавляется сама, если по элементам ничего не понять.
     pub fn look(driver: &mut dyn Rpc, window: Window, image: bool) -> Result<Self> {
         let shot = Self::capture(driver, window.clone(), image)?;
         if image || !shot.poor() {
@@ -366,7 +347,6 @@ impl Snapshot {
         Ok(Self::capture(driver, window, true).unwrap_or(shot))
     }
 
-    /// Окно, которое только что появилось: поля в нём возникают не сразу.
     pub fn arrival(driver: &mut dyn Rpc, window: Window) -> Result<Self> {
         for _ in 0..4 {
             match Self::capture(driver, window.clone(), false) {
@@ -377,17 +357,14 @@ impl Snapshot {
         Self::look(driver, window, true)
     }
 
-    /// Элементов нет или их слишком мало, чтобы работать без картинки.
     pub fn poor(&self) -> bool {
         self.degraded || self.lines().len() < 2
     }
 
-    /// Здесь есть что нажать или заполнить.
     pub fn actionable(&self) -> bool {
         self.elements.iter().any(|e| e["role"].as_str().is_some_and(|r| !DECOR.contains(&r)))
     }
 
-    /// Обычное окно Windows, где выбирают файл: в нём есть поле с его именем.
     fn files(&self) -> bool {
         self.elements.iter().any(|e| {
             let label = e["label"].as_str().unwrap_or("").to_lowercase();
@@ -399,7 +376,6 @@ impl Snapshot {
         crate::computer::auto::editor(&self.window.app, &self.window.title, &self.surface)
     }
 
-    /// Строки для модели по номерам элементов.
     pub fn lines(&self) -> BTreeMap<u64, String> {
         let mut parents: BTreeMap<u64, (String, String)> = BTreeMap::new();
         let mut out = BTreeMap::new();
@@ -407,7 +383,6 @@ impl Snapshot {
             let Some(index) = e["element_index"].as_u64() else { continue };
             let role = short(&e["role"], 40);
             let label = short(&e["label"], 160);
-            // Стрелки полос прокрутки и подписи, повторяющие свою кнопку.
             let extra = role == "ScrollBar"
                 || e["parent_index"].as_u64().and_then(|i| parents.get(&i)).is_some_and(
                     |(kind, name)| kind == "ScrollBar" || (role == "Text" && *name == label),
@@ -434,14 +409,12 @@ impl Snapshot {
         out
     }
 
-    /// Чем окно отличается от того, что модель уже видела. None — изменилось
-    /// слишком многое, например сдвинулись номера.
     pub fn changes(&self, known: &BTreeMap<u64, String>) -> Option<String> {
         let now = self.lines();
         let fresh: Vec<_> = now.iter().filter(|(i, line)| known.get(i) != Some(line)).collect();
         let gone: Vec<_> =
             known.keys().filter(|i| !now.contains_key(i)).map(u64::to_string).collect();
-        if fresh.len() + gone.len() > FEW {
+        if fresh.len() + gone.len() > MAX_CHANGES {
             return None;
         }
         let mut out = format!("{}\n", self.window.brief());
@@ -459,7 +432,6 @@ impl Snapshot {
         self.elements.iter().find(|e| e["element_index"] == index)
     }
 
-    /// Номера доступных полей ввода.
     pub fn fields(&self) -> Vec<u32> {
         let open = self.elements.iter().filter(|e| is_field(e) && e["enabled"] != false);
         open.filter_map(|e| u32::try_from(e["element_index"].as_u64()?).ok()).collect()

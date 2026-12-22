@@ -1,9 +1,5 @@
 name: Real windows
 
-# Настоящий Блокнот: сам драйвер на двух версиях Windows и вся задача с моделью.
-# Настоящее обновление: последний релиз встаёт на место работающей программы.
-# Модель считает на процессоре и отвечает немного по-разному, поэтому это
-# измерение, а не условие выпуска.
 on:
   push:
     branches-ignore: [main]
@@ -92,8 +88,7 @@ jobs:
           Expand-Archive driver.zip driver
           $env:TEST_CUA_DRIVER = (Get-ChildItem driver -Recurse -Filter qwen-cua-driver.exe | Select-Object -First 1).FullName
           [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-          # На свежей Windows 11 всё загораживает предложение войти в учётную
-          # запись, а за ним открытый поиск. Живой человек закрыл бы их сам.
+          # На свежей Windows 11 всё загораживает предложение войти в учётную запись, а за ним поиск.
           Add-Type -Namespace Win -Name Api -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint id);'
           foreach ($try in 1..5) {
             $id = [uint32]0
@@ -134,7 +129,7 @@ jobs:
             if ($titles -contains 'снимок 100%.png') { "Открылось за $try с"; exit 0 }
           }
           Get-Process | Where-Object MainWindowTitle | Format-Table ProcessName, MainWindowTitle -AutoSize
-          Get-ChildItem $env:LOCALAPPDATA\Packages -Filter *Photos* | Select-Object Name
+          Get-AppxPackage *Photos* | Format-List PackageFullName, Status
           throw "Окна «Фото»: $titles"
 
   update:

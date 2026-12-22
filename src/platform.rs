@@ -1,5 +1,3 @@
-//! Всё, что зависит от Windows. Вариант для других систем нужен только
-//! для разработки и тестов.
 use anyhow::{Context, Result};
 use std::{
     fs::{File, Metadata, OpenOptions},
@@ -8,20 +6,14 @@ use std::{
     process::{Child, Command},
 };
 
-/// Код PowerShell, когда команда заметила ошибку, но ни одна программа её не
-/// вернула. Часто это закрытая папка, которую просили пропустить.
 pub const MUTED: i32 = 29_117;
 
-/// Диск, на который можно сохранять.
 #[derive(Clone, Debug)]
 pub struct Drive {
     pub root: PathBuf,
-    /// Свободно байт.
     pub free: u64,
 }
 
-/// Дочерний процесс вместе со всеми потомками. При уничтожении (и при падении
-/// приложения) Windows закрывает всё дерево.
 pub struct Process {
     pub child: Child,
     #[cfg(windows)]
@@ -45,9 +37,13 @@ mod imp {
         process::CommandExt,
     };
     use windows_sys::Win32::{
-        Storage::FileSystem::{
-            FILE_ATTRIBUTE_HIDDEN, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
-            MOVEFILE_WRITE_THROUGH, MoveFileExW, SetFileAttributesW,
+        Storage::{
+            FileSystem::{
+                FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ,
+                GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, MOVEFILE_WRITE_THROUGH,
+                MoveFileExW, SetFileAttributesW,
+            },
+            Packaging::Appx::GetPackagesByPackageFamily,
         },
         System::{
             Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
@@ -65,7 +61,6 @@ mod imp {
     impl Process {
         pub fn spawn(cmd: &mut Command) -> Result<Self> {
             let child = cmd.creation_flags(CREATE_NO_WINDOW).spawn()?;
-            // Структура владеет процессом до привязки: при ошибке он будет закрыт.
             let mut process = Self { child, job: None };
             // SAFETY: безымянный объект задания, владелец один.
             let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
@@ -86,12 +81,10 @@ mod imp {
         }
 
         pub fn kill_tree(&mut self) {
-            // Закрытие последнего дескриптора завершает потомков.
             self.job = None;
             let _ = self.child.kill();
         }
 
-        /// Команда завершилась сама. Программы, которые она открыла, остаются жить.
         pub fn release(&mut self) {
             if let Some(job) = self.job.take() {
                 let _ = limit(&job, false);
@@ -120,19 +113,17 @@ mod imp {
     }
 
     pub fn is_link(meta: &Metadata) -> bool {
-        meta.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
     }
 
-    /// Пока файл открыт, другие процессы могут его только читать.
     pub fn deny_writers(options: &mut OpenOptions) -> &mut OpenOptions {
-        options.share_mode(1)
+        options.share_mode(FILE_SHARE_READ)
     }
 
     fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
         text.encode_wide().chain([0]).collect()
     }
 
-    /// В отличие от fs::rename никогда не заменяет существующий файл.
     pub fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
         let (from, to) = (wide(from.as_os_str()), wide(to.as_os_str()));
         // SAFETY: строки завершены нулём и живут до конца вызова.
@@ -148,9 +139,7 @@ mod imp {
             Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
         );
         cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
-        // Начало: иначе PowerShell 5 отдаёт кириллицу в кодировке старой консоли.
-        // Encoding: иначе он читает и пишет файлы в старой кодировке, а не в UTF-8.
-        // Конец: иначе вместо кода ошибки программы он всегда возвращает 1.
+        // PowerShell 5: вывод и файлы без этого в старой кодировке, а код ошибки программы всегда 1.
         cmd.arg(format!(
             "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$OutputEncoding=[Console]::OutputEncoding;$ProgressPreference='SilentlyContinue';\
              foreach($c in 'Get-Content','Set-Content','Add-Content','Out-File','Select-String','Import-Csv','Export-Csv'){{$PSDefaultParameterValues[$c+':Encoding']='UTF8'}}\n\
@@ -160,7 +149,6 @@ mod imp {
         cmd
     }
 
-    /// Папка пропадает из обычного просмотра и из поиска по всему диску.
     pub fn hide(path: &Path) {
         // SAFETY: строка завершена нулём. Неудача ничему не мешает.
         unsafe { SetFileAttributesW(wide(path.as_os_str()).as_ptr(), FILE_ATTRIBUTE_HIDDEN) };
@@ -173,13 +161,11 @@ mod imp {
         Ok(())
     }
 
-    /// Открывает картинку в «Фото», а если их удалили, в программе по умолчанию.
     pub fn open_picture(path: &Path) -> Result<()> {
         // Без «Фото» Windows на такую ссылку предложила бы поискать программу.
-        let photos = std::env::var_os("LOCALAPPDATA").is_some_and(|dir| {
-            Path::new(&dir).join(r"Packages\Microsoft.Windows.Photos_8wekyb3d8bbwe").is_dir()
-        });
-        if photos && let Some(text) = path.to_str() {
+        if installed("Microsoft.Windows.Photos_8wekyb3d8bbwe")
+            && let Some(text) = path.to_str()
+        {
             let mut link = String::from("ms-photos:viewer?fileName=");
             for byte in text.bytes() {
                 match byte {
@@ -197,11 +183,25 @@ mod imp {
         Ok(())
     }
 
-    /// Открывает файл или ссылку так же, как двойной щелчок.
+    fn installed(family: &str) -> bool {
+        let family = wide(family.as_ref());
+        let (mut count, mut length) = (0, 0);
+        // SAFETY: строка завершена нулём, без буферов функция только считает пакеты.
+        unsafe {
+            GetPackagesByPackageFamily(
+                family.as_ptr(),
+                &mut count,
+                std::ptr::null_mut(),
+                &mut length,
+                std::ptr::null_mut(),
+            )
+        };
+        count > 0
+    }
+
     fn start(what: &std::ffi::OsStr) -> bool {
         let (what, open) = (wide(what), wide("open".as_ref()));
-        // SAFETY: нулевая структура допустима, строки живут до конца вызова,
-        // а каждой удачной подготовке COM соответствует завершение.
+        // SAFETY: нулевая структура допустима, строки живут до конца вызова, COM закрывается после удачной подготовки.
         unsafe {
             let ready = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) >= 0;
             let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
@@ -218,7 +218,6 @@ mod imp {
         }
     }
 
-    /// Постоянные диски. Флешки и сетевые папки выбирают через «Другая папка».
     pub fn drives() -> Vec<Drive> {
         const FIXED: u32 = 3;
         // SAFETY: функция без параметров.
@@ -294,7 +293,6 @@ mod imp {
 
 pub use imp::*;
 
-/// Запись целиком или никак: сбой питания не оставит половину файла.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     use io::Write;
     let dir = path.parent().context("Нет папки назначения")?;
@@ -323,7 +321,6 @@ mod tests {
         assert!(drives.iter().any(|d| d.root == Path::new(&system) && d.free > 0), "{drives:?}");
     }
 
-    /// Что открылось, проверяет `windows.yml`: заголовок окна «Фото» — имя файла.
     #[test]
     #[ignore = "открывает настоящее окно"]
     fn live_picture_opens() {
@@ -332,7 +329,6 @@ mod tests {
         let path = dir.join("снимок 100%.png");
         image::RgbaImage::from_pixel(400, 300, image::Rgba([255, 140, 0, 255])).save(&path).unwrap();
         open_picture(&path).unwrap();
-        // Windows открывает ссылку от имени этого процесса, рано выходить нельзя.
         std::thread::sleep(std::time::Duration::from_secs(8));
     }
 }

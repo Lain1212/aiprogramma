@@ -1,4 +1,3 @@
-//! Модель глазами приложения: выключена, загружается, готова, упала.
 use crate::{
     chat::{Delta, Failure, Reply},
     runtime::{Config, Event, Outbox, Ready, Session},
@@ -31,7 +30,6 @@ pub struct Host {
     wake: Arc<dyn Fn() + Send + Sync>,
     pub status: Status,
     used: Instant,
-    /// Отменённые ответы, хвост которых ещё может прийти.
     stale: usize,
     busy: bool,
 }
@@ -91,10 +89,8 @@ impl Host {
         Ok(())
     }
 
-    /// Запрос ради кэша: ответ никому не нужен. Настоящих запросов в это время нет.
     pub fn warm(&mut self, body: Value) {
         let Some(session) = &mut self.session else { return };
-        // Прошлый прогрев, если он ещё идёт, был для других настроек.
         session.cancel();
         if session.warm(body).is_ok() {
             self.used = Instant::now();
@@ -121,7 +117,6 @@ impl Host {
                     self.used = Instant::now();
                     return Some(Signal::Ready);
                 }
-                // Чтение инструкций видно и тогда, когда ответа ждут уже после него.
                 Event::Delta(delta @ Delta::Reading(_)) => return Some(Signal::Delta(delta)),
                 Event::Delta(_) if self.stale > 0 => (),
                 Event::Done(_) if self.stale > 0 => self.stale -= 1,
@@ -140,7 +135,6 @@ impl Host {
         }
     }
 
-    /// Освобождает память, если моделью давно не пользовались.
     pub fn rest(&mut self, minutes: u32) {
         let limit = Duration::from_secs(u64::from(minutes) * 60);
         if minutes > 0 && !self.busy && self.ready().is_some() && self.used.elapsed() > limit {

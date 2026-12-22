@@ -1,4 +1,3 @@
-# Run from the repository root in PowerShell 7. Only the packaging host needs PowerShell.
 [CmdletBinding()]
 param(
     [string] $Exe = 'target/x86_64-pc-windows-msvc/release/local-pc-agent.exe',
@@ -51,7 +50,6 @@ if ($DriverZip) {
 }
 Assert-ReleaseFile $bundle $release.archive_bytes $release.archive_sha256
 
-# Check the actual command, including the executable digest, before any probe.
 $probe = (New-Item -ItemType Directory -Path "$root/verify").FullName
 $driver = Join-Path $probe 'qwen-cua-driver.exe'
 $archive = [System.IO.Compression.ZipFile]::OpenRead($bundle)
@@ -98,7 +96,6 @@ $name = 'LocalPC-Agent-windows-x64.zip'
 $output = Join-Path $root $name
 [System.IO.Compression.ZipFile]::CreateFromDirectory($app, $output, [System.IO.Compression.CompressionLevel]::Optimal, $true)
 
-# Read back every entry. This catches missing or altered files in the delivered ZIP.
 $check = [System.IO.Compression.ZipFile]::OpenRead($output)
 try {
     foreach ($file in $digests.Keys) {

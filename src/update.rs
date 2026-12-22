@@ -1,6 +1,3 @@
-//! Обновление одной кнопкой. Новый EXE скачивается из последнего релиза на GitHub,
-//! сверяется с контрольной суммой и встаёт на место старого, после чего приложение
-//! перезапускается. Чаты, модели и движок лежат в своих папках и не трогаются.
 use crate::{
     download::{self, Asset},
     paths,
@@ -23,7 +20,6 @@ const RELEASE: &str = "https://api.github.com/repos/Lain1212/aiprogramma/release
 const FILES: &str = "https://github.com/Lain1212/aiprogramma/releases/download/";
 const FILE: &str = "LocalPC-Agent.exe";
 pub const PAGE: &str = "https://github.com/Lain1212/aiprogramma/releases/latest";
-/// С этим словом новая версия запускается сразу после замены старой.
 const UPDATED: &str = "--updated";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,8 +44,6 @@ pub enum State {
 pub struct Check(Arc<Mutex<State>>);
 
 impl Check {
-    /// При запуске проверяет сама. Собранное не из main сравнивать с релизом
-    /// имеет смысл только по просьбе.
     pub fn at_start(ctx: &egui::Context) -> Self {
         let check = Self::default();
         if !cfg!(test) && option_env!("GITHUB_REF_NAME") == Some("main") {
@@ -91,7 +85,6 @@ impl Check {
     }
 }
 
-/// Приложение из последнего релиза, если его описание полное и ведёт на GitHub.
 fn latest(release: &Value) -> Option<Release> {
     let assets = release["assets"].as_array()?;
     let file = assets.iter().find(|a| a["name"] == FILE)?;
@@ -132,14 +125,12 @@ fn previous() -> PathBuf {
     dir().join("previous.exe")
 }
 
-/// Скачивает новую версию и проверяет её. Рабочий EXE пока не трогает.
 pub fn download(release: &Release, out: &Outbox, stop: &AtomicBool) -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
     ensure!(
         exe.parent() == Some(paths::root()),
         "Папка с приложением защищена от записи. Скачайте новую версию со страницы на GitHub."
     );
-    // Имя зависит от содержимого: недокачанное от прошлого релиза сюда не попадёт.
     let name = format!("{}.exe", release.sha256);
     for old in fs::read_dir(dir()).into_iter().flatten().flatten() {
         if !old.file_name().to_string_lossy().starts_with(&release.sha256) {
@@ -156,7 +147,6 @@ pub fn download(release: &Release, out: &Outbox, stop: &AtomicBool) -> Result<Pa
     })
 }
 
-/// Меняет работающий EXE на новый и запускает его. Текущую копию нужно закрыть.
 pub fn apply(new: &Path) -> Result<()> {
     let exe = std::env::current_exe()?;
     let old = previous();
@@ -168,7 +158,7 @@ pub fn apply(new: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Работающий EXE нельзя удалить или перезаписать, но можно переименовать.
+// Работающий EXE нельзя удалить или перезаписать, но можно переименовать.
 fn replace(exe: &Path, new: &Path, old: &Path) -> Result<()> {
     if old.exists() {
         fs::remove_file(old).context("Прошлое обновление ещё не закончилось")?;
@@ -181,8 +171,6 @@ fn replace(exe: &Path, new: &Path, old: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Убирает прошлую версию. Сразу после обновления она ещё закрывается, и новая
-/// ждёт её: иначе обе держали бы в памяти по модели.
 pub fn finish() {
     let patient = std::env::args().any(|a| a == UPDATED);
     clean(&previous(), if patient { 100 } else { 1 });
@@ -237,8 +225,6 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Настоящий релиз скачивается, проверяется и встаёт на место этой программы.
-    /// Она работает и при этом заменяется, поэтому запускать нужно её копию.
     #[cfg(windows)]
     #[test]
     #[ignore = "Downloads the latest release and replaces this executable"]
@@ -261,7 +247,6 @@ mod tests {
         thread::sleep(Duration::from_secs(60));
     }
 
-    /// Программа заменяется, пока работает, а прошлая удаляется, когда закроется.
     #[cfg(windows)]
     #[test]
     fn a_running_program_can_be_replaced() {

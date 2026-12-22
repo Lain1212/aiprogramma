@@ -1,5 +1,8 @@
 use super::*;
-use crate::runtime::{Event, Outbox};
+use crate::{
+    runtime::{Event, Outbox},
+    storage::Tone,
+};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -10,6 +13,7 @@ struct Bench {
     chat: ChatThread,
     settings: AppSettings,
     store: AppStore,
+    skills: Vec<Skill>,
     dir: PathBuf,
     out: Outbox,
     asked: Box<dyn Fn() -> Option<Value>>,
@@ -30,12 +34,27 @@ impl Bench {
             workspace: dir.join("work").to_string_lossy().into_owned(),
             ..AppSettings::default()
         };
-        agent.warmed = Some(Setup::of(&settings));
-        Self { agent, chat: ChatThread::blank(), settings, store, dir, out, asked: Box::new(asked) }
+        let mut bench = Self {
+            agent,
+            chat: ChatThread::blank(),
+            settings,
+            store,
+            skills: Vec::new(),
+            dir,
+            out,
+            asked: Box::new(asked),
+        };
+        bench.settle();
+        bench
+    }
+
+    fn settle(&mut self) {
+        let setup = self.with(|_, _, env| Setup::of(env));
+        self.agent.warmed = Some(setup);
     }
 
     fn with<T>(&mut self, f: impl FnOnce(&mut Agent, &mut ChatThread, &Env) -> T) -> T {
-        let env = Env { settings: &self.settings, store: &self.store };
+        let env = Env { settings: &self.settings, store: &self.store, skills: &self.skills };
         f(&mut self.agent, &mut self.chat, &env)
     }
 
@@ -59,7 +78,6 @@ impl Bench {
         self.plan(&[(name, args)]);
     }
 
-    /// Несколько вызовов в одном ответе модели.
     fn plan(&mut self, calls: &[(&str, Value)]) {
         let calls = calls
             .iter()
@@ -73,7 +91,6 @@ impl Bench {
         self.tick();
     }
 
-    /// Ждёт, пока инструмент закончит и модель получит новый запрос.
     fn next_request(&mut self) -> Value {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(10) {
@@ -120,7 +137,6 @@ fn reads_freely_but_asks_before_writing() {
     b.say("Поправь a.txt");
     b.call("read_file", json!({"path":"a.txt"}));
     let body = b.next_request();
-    // Переписка не забывается после первого же инструмента.
     let messages = body["messages"].as_array().unwrap();
     assert!(messages[1]["content"].as_str().unwrap().ends_with("Поправь a.txt"));
     assert!(messages.last().unwrap()["content"].as_str().unwrap().contains("содержимое"));
@@ -131,7 +147,6 @@ fn reads_freely_but_asks_before_writing() {
     b.with(|a, c, e| a.decide(c, e, Decision::Once));
     b.next_request();
     assert_eq!(std::fs::read_to_string(b.dir.join("work/a.txt")).unwrap(), "новое");
-    // Разрешение было на один раз.
     b.call("write_file", json!({"path":"b.txt","content":"1"}));
     assert!(matches!(b.agent.state, State::Asking(_)));
     b.with(|a, c, e| a.decide(c, e, Decision::More));
@@ -139,14 +154,12 @@ fn reads_freely_but_asks_before_writing() {
     b.call("write_file", json!({"path":"c.txt","content":"2"}));
     b.next_request();
     assert!(b.dir.join("work/c.txt").is_file());
-    // Но не на опасное.
     b.call("run_command", json!({"command":"rm -rf ."}));
     let State::Asking(q) = &b.agent.state else { panic!() };
     assert!(q.danger.is_some());
     b.with(|a, c, e| a.decide(c, e, Decision::Deny));
     assert!(b.agent.idle() && b.dir.join("work/c.txt").is_file());
     assert_eq!(b.results().last().unwrap().0, Outcome::Denied);
-    // На следующую задачу разрешение не переходит.
     b.say("Ещё");
     b.call("write_file", json!({"path":"d.txt","content":"3"}));
     assert!(matches!(b.agent.state, State::Asking(_)));
@@ -194,7 +207,6 @@ fn one_answer_can_hold_a_plan_for_a_window() {
     assert!(matches!(asked.try_recv().unwrap().action, DesktopAction::Launch { .. }));
     done.send(seen(7, false)).unwrap();
     b.tick();
-    // Номер окна модель не называла: печатать нужно туда, что только что открылось.
     let DesktopAction::TypeText { window_id: 7, .. } = asked.try_recv().unwrap().action else {
         panic!()
     };
@@ -203,7 +215,6 @@ fn one_answer_can_hold_a_plan_for_a_window() {
     assert!(matches!(asked.try_recv().unwrap().action, DesktopAction::PressKey { .. }));
     done.send(seen(8, true)).unwrap();
     b.tick();
-    // Диалога модель ещё не видела, а файлов это не касается.
     let body = b.next_request();
     assert!(asked.try_recv().is_err() && b.dir.join("work/b.txt").is_file());
     let outcomes: Vec<_> = b.results().into_iter().map(|(o, _)| o).collect();
@@ -212,7 +223,6 @@ fn one_answer_can_hold_a_plan_for_a_window() {
         [Outcome::Ok, Outcome::Ok, Outcome::Ok, Outcome::Denied, Outcome::Ok]
     );
     assert_eq!(body["thinking_budget_tokens"], free);
-    // В окне сохранения модель сразу видит, какой путь вводить.
     let hint = b.dir.join("work").join("имя.txt").display().to_string();
     assert!(b.results()[2].1.contains(&hint) && !b.results()[1].1.contains(&hint));
     b.call("type_text", json!({"text":"C:\\a.txt","enter":true}));
@@ -261,7 +271,6 @@ fn stop_is_immediate_and_late_events_are_ignored() {
     assert_eq!(b.chat.messages[3].content, "Ответ");
 }
 
-/// Последнее, что в запросе сказал пользователь, и сколько в нём сообщений.
 fn asked_last(body: &Value) -> (String, usize) {
     let messages = body["messages"].as_array().unwrap();
     let last = messages.iter().rfind(|m| m["role"] == "user").unwrap();
@@ -276,10 +285,8 @@ fn a_correction_interrupts_thinking_at_once() {
     b.tick();
     b.with(|a, c, e| a.add(c, e, "синюю", Vec::new()));
     let (text, count) = asked_last(&(b.asked)().expect("новый запрос"));
-    // Два сообщения подряд уходят одним, чужой ответ между ними не нужен.
     assert!(text.contains("Сделай страницу") && text.contains("синюю"), "{text}");
     assert!(text.contains("продолжай") && count == 2);
-    // Хвост прерванных раздумий ничего не портит.
     b.out.send(Event::Delta(Delta::Text("красная".into())));
     b.out.send(Event::Done(Err(Failure::Stopped)));
     b.reply("Готово, синяя");
@@ -300,7 +307,6 @@ fn a_correction_cancels_the_rest_of_the_plan() {
     ]);
     b.with(|a, c, e| a.add(c, e, "хватит одного", Vec::new()));
     b.with(|a, c, e| a.add(c, e, "и назови его главным", Vec::new()));
-    // Начатое действие закончится, остальные уже не нужны.
     assert!((b.asked)().is_none() && b.agent.addition.is_some());
     let body = b.next_request();
     let (text, _) = asked_last(&body);
@@ -308,7 +314,6 @@ fn a_correction_cancels_the_rest_of_the_plan() {
     let outcomes: Vec<_> = b.results().into_iter().map(|(o, _)| o).collect();
     assert_eq!(outcomes, [Outcome::Ok, Outcome::Denied, Outcome::Denied]);
     assert!(b.dir.join("work/a.txt").is_file() && !b.dir.join("work/b.txt").exists());
-    // Каждый вызов в запросе получил свой результат.
     let roles = |role: &str| {
         body["messages"].as_array().unwrap().iter().filter(|m| m["role"] == role).count()
     };
@@ -326,7 +331,6 @@ fn a_correction_answers_the_question_instead_of_a_button() {
     assert!(text.contains("не туда"));
     assert_eq!(b.results()[0].0, Outcome::Denied);
     assert!(!b.dir.join("work/a.txt").exists());
-    // Разрешения это не даёт.
     b.call("write_file", json!({"path":"b.txt","content":"1"}));
     assert!(matches!(b.agent.state, State::Asking(_)) && !b.dir.join("work/b.txt").exists());
 }
@@ -340,11 +344,9 @@ fn a_started_answer_is_finished_before_the_correction() {
     b.with(|a, c, e| a.add(c, e, "а кофе?", Vec::new()));
     assert!((b.asked)().is_none());
     b.reply(" разный.");
-    // Дальше приложение начнёт с этого новую задачу.
     assert!(b.agent.idle() && !b.agent.stopped);
     assert_eq!(b.agent.addition.take().unwrap().content, "а кофе?");
     assert_eq!(b.chat.messages[1].content, "Чай бывает разный.");
-    // А вот вызов, начатый после вступления, выполнять уже незачем.
     b.say("Создай файл");
     b.out.send(Event::Delta(Delta::Text("Сейчас создам.".into())));
     b.tick();
@@ -387,7 +389,6 @@ fn the_same_error_does_not_repeat_forever() {
     let mut b = Bench::new(Mode::Auto);
     b.say("Прочитай");
     for i in 0..7 {
-        // Аргументы разные, ошибка одна.
         let args = json!({"path":"нет.txt","lines":i + 1});
         b.call("read_file", args);
         b.next_request();
@@ -400,7 +401,6 @@ fn the_same_error_does_not_repeat_forever() {
     }
     let notice = b.chat.messages.last().unwrap().notice.clone();
     assert!(notice.unwrap().contains("одна и та же ошибка"));
-    // Удача начинает счёт заново.
     b.say("Ещё");
     for i in 0..9 {
         let new: String = (0..20).map(|w| format!("слово{i}x{w} ")).collect();
@@ -426,13 +426,11 @@ fn going_in_circles_ends_with_an_explanation() {
         body = b.next_request();
         let warned = b.results()[i - 1].1.contains("Собери корзину");
         assert_eq!(warned, i == 4 || i == 7, "шаг {i}");
-        // Перед сменой способа модель думает, даже если «Думать» выключено.
         assert_eq!(body["chat_template_kwargs"]["enable_thinking"], warned);
     }
     assert_eq!(body["tool_choice"], "none");
     b.reply("Не вышло: на странице одно и то же. Открыть магазин в вашем браузере?");
     assert!(b.agent.idle() && b.chat.messages.last().unwrap().notice.is_none());
-    // На следующую просьбу запрет не действует.
     assert_eq!(b.say("Открой")["tool_choice"], Value::Null);
 }
 
@@ -448,7 +446,6 @@ fn own_chats_are_not_an_answer() {
     for (outcome, text) in b.results() {
         assert!(outcome == Outcome::Failed && text.contains("служебная папка"), "{text}");
     }
-    // Если попросил сам пользователь, можно.
     b.with(|a, c, _| a.stop(c, "Остановлено"));
     b.out.send(Event::Done(Err(Failure::Stopped)));
     b.say(&format!("Посмотри, сколько файлов в {}", chats.display()));
@@ -501,7 +498,6 @@ fn changed_mode_is_read_ahead_too() {
     let warm = (b.asked)().expect("прогрев");
     b.tick();
     assert!((b.asked)().is_none());
-    // Отправили сразу после переключения: сначала инструкции, потом вопрос.
     b.settings.mode = Mode::Chat;
     let first = b.say("Привет");
     let second = (b.asked)().expect("сам вопрос");
@@ -544,12 +540,149 @@ fn invented_addresses_need_permission() {
     assert!(known("https://example.com/a") && !known("https://example.com/b"));
 }
 
-/// Как `Bench::new`, но с другими настройками, уже прочитанными моделью.
 fn bench(mode: Mode, change: impl FnOnce(&mut AppSettings)) -> Bench {
     let mut b = Bench::new(mode);
     change(&mut b.settings);
-    b.agent.warmed = Some(Setup::of(&b.settings));
+    b.settle();
     b
+}
+
+fn skilled(mode: Mode) -> Bench {
+    let mut b = Bench::new(mode);
+    for name in ["чистый-код", "pdf"] {
+        let folder = b.dir.join("skills").join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("SKILL.md");
+        let about = format!("Умеет {name}");
+        let text = format!("---\nname: {name}\ndescription: {about}\n---\nШаги для {name}.");
+        std::fs::write(&path, text).unwrap();
+        b.skills.push(Skill { name: name.into(), about, path, on: true });
+    }
+    b.settle();
+    b
+}
+
+#[test]
+fn a_skill_is_offered_and_read_without_a_question() {
+    let mut b = skilled(Mode::Ask);
+    let body = b.say("Поправь код");
+    let system = body["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("- pdf: Умеет pdf\n") && system.contains("кроме навыков из use_skill"));
+    let tools = body["tools"].as_array().unwrap();
+    let tool = tools.iter().find(|t| t["function"]["name"] == tools::SKILL).unwrap();
+    let names = &tool["function"]["parameters"]["properties"]["name"]["enum"];
+    assert_eq!(*names, json!(["чистый-код", "pdf"]));
+    b.call("use_skill", json!({"name":"/Чистый-код"}));
+    let last = b.next_request()["messages"].as_array().unwrap().last().unwrap().clone();
+    assert!(last["content"].as_str().unwrap().contains("Шаги для чистый-код."));
+    assert_eq!(b.chat.messages[2].tool.as_ref().unwrap().title, "Подключаю навык Чистый-код");
+    b.call("use_skill", json!({"name":"docx"}));
+    b.next_request();
+    let (outcome, text) = b.results().remove(1);
+    assert!(outcome == Outcome::Failed && text.contains("Доступны: чистый-код, pdf"), "{text}");
+}
+
+#[test]
+fn a_skill_can_be_called_by_name() {
+    let mut b = skilled(Mode::Chat);
+    let body = b.say("/pdf собери отчёт");
+    assert_eq!(body["tools"].as_array().unwrap().len(), 2);
+    let messages = body["messages"].as_array().unwrap();
+    let roles: Vec<_> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["system", "user", "assistant", "tool"]);
+    assert!(messages[1]["content"].as_str().unwrap().contains("/pdf собери отчёт"));
+    assert_eq!(messages[2]["tool_calls"][0]["function"]["name"], "use_skill");
+    assert_eq!(messages[2]["tool_calls"][0]["id"], messages[3]["tool_call_id"]);
+    assert!(messages[3]["content"].as_str().unwrap().contains("Шаги для pdf."));
+    b.reply("Готово");
+    assert!(b.agent.idle() && b.chat.messages.len() == 4);
+    b.chat.messages.truncate(1);
+    b.with(|a, c, e| a.begin(c, e));
+    let again = (b.asked)().expect("повтор");
+    assert_eq!(again["messages"].as_array().unwrap().len(), 4);
+    b.reply("Готово");
+    for text in ["/pdfs", "/ pdf", "pdf", "/нет такого"] {
+        b.say(text);
+        assert_eq!(b.chat.messages[b.chat.messages.len() - 2].role, Role::User, "{text}");
+        b.reply("Да");
+    }
+}
+
+#[test]
+fn switching_a_skill_off_is_told_to_the_model() {
+    let mut b = skilled(Mode::Auto);
+    b.tick();
+    assert!((b.asked)().is_none());
+    b.skills.clear();
+    b.tick();
+    let warm = (b.asked)().expect("прогрев").to_string();
+    assert!(!warm.contains("use_skill"));
+    b.out.send(Event::Done(Ok(Reply::default())));
+    b.say("Привет");
+    b.call("use_skill", json!({"name":"pdf"}));
+    b.next_request();
+    let (outcome, text) = b.results().remove(0);
+    assert!(outcome == Outcome::Failed && text.contains("навыков нет"), "{text}");
+}
+
+#[test]
+fn plugin_code_asks_even_in_auto_mode() {
+    let mut b = skilled(Mode::Auto);
+    b.say("Собери отчёт");
+    let script = crate::paths::plugins().join("pdf").join("files").join("run.py");
+    b.call("run_command", json!({"command":format!("python '{}'", script.display())}));
+    let State::Asking(q) = &b.agent.state else { panic!("{:?}", b.agent.state) };
+    assert_eq!(q.danger, Some("Запускает код из плагина"));
+}
+
+#[test]
+fn a_question_shows_what_will_change() {
+    let mut b = Bench::new(Mode::Ask);
+    let path = b.dir.join("work").join("a.txt");
+    b.say("Запиши");
+    let asked = |b: &Bench| match &b.agent.state {
+        State::Asking(q) => {
+            q.change().map(|(about, old, new)| (about, old.to_owned(), new.to_owned()))
+        }
+        other => panic!("{other:?}"),
+    };
+    b.call("write_file", json!({"path":"a.txt","content":"1"}));
+    let shown = path.display().to_string();
+    assert_eq!(asked(&b), Some((shown.clone(), String::new(), "1".into())));
+    b.with(|a, c, e| a.decide(c, e, Decision::Once));
+    b.next_request();
+    b.call("write_file", json!({"path":"a.txt","content":"2"}));
+    let (about, ..) = asked(&b).unwrap();
+    assert_eq!(about, format!("{shown} · файл уже есть и будет заменён целиком"));
+    b.with(|a, c, e| a.decide(c, e, Decision::Once));
+    b.next_request();
+    b.call("edit_file", json!({"path":"a.txt","old_text":"2","new_text":"3"}));
+    assert_eq!(asked(&b), Some((shown, "2".into(), "3".into())));
+    b.with(|a, c, e| a.decide(c, e, Decision::Once));
+    b.next_request();
+    b.call("run_command", json!({"command":"git status"}));
+    assert_eq!(asked(&b), None);
+}
+
+#[test]
+fn helpers_do_not_read_own_files_or_skills() {
+    let root = crate::paths::root().to_string_lossy().into_owned();
+    let mut b = skilled(Mode::Auto);
+    b.settings.workspace = root;
+    b.settle();
+    b.say("Разберись");
+    b.call("ask_helpers", json!({"tasks":["Найди настройки"]}));
+    let first = (b.asked)().unwrap();
+    assert!(!first["tools"].to_string().contains("use_skill"));
+    let chats = crate::paths::data().join("chats");
+    b.plan(&[
+        ("read_file", json!({"path":"Data/settings.json"})),
+        ("list_files", json!({"path":chats})),
+        ("use_skill", json!({"name":"pdf"})),
+    ]);
+    let body = b.next_request().to_string();
+    assert_eq!(body.matches("служебная папка").count(), 2, "{body}");
+    assert!(body.contains("только ищет и читает") && !body.contains("Шаги для"));
 }
 
 #[test]
@@ -619,7 +752,6 @@ fn a_helper_cannot_work_forever() {
     (b.asked)().expect("снова главный");
     let (outcome, text) = b.results().remove(0);
     assert!(outcome == Outcome::Failed && text.contains("Не раздано заданий: 1"), "{text}");
-    // Остановка действует и на помощников.
     b.call("ask_helpers", json!({"tasks":["Ещё"]}));
     b.with(|a, c, _| a.stop(c, "Остановлено"));
     assert!(b.agent.idle() && b.agent.helpers().is_empty());
@@ -635,7 +767,6 @@ fn helpers_open_only_addresses_that_were_found() {
     b.plan(&[("open_page", json!({"url":url})), ("read_file", json!({"path":"a.txt"}))]);
     let body = b.next_request().to_string();
     assert!(body.contains("только адреса из поиска") && body.contains("Доступ к файлам выключен"));
-    // Адрес, который помощник назвал в выводе, тоже придуман моделью.
     b.reply(&format!("Подробнее: {url}"));
     (b.asked)().unwrap();
     assert!(b.results()[0].1.contains(url) && !given(&b.chat.messages, url));
@@ -695,7 +826,6 @@ fn model_crash_is_reported() {
     assert_eq!(b.chat.messages[1].notice.as_deref(), Some("Не хватило памяти"));
 }
 
-/// Настоящая модель выполняет настоящую задачу в отдельной папке.
 #[test]
 #[ignore = "Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
 fn real_model_edits_a_file_and_sees_a_picture() {
@@ -745,8 +875,6 @@ fn real_model_edits_a_file_and_sees_a_picture() {
     assert!(answer.content.to_lowercase().contains("красн"));
 }
 
-/// Настоящий движок отвечает за двух помощников и возвращается к главному
-/// разговору. Печатает время и то, что движок взял из памяти.
 #[test]
 #[ignore = "Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
 fn real_server_runs_helpers_in_turn() {
@@ -808,8 +936,6 @@ fn real_server_runs_helpers_in_turn() {
     assert_eq!(outcome, Outcome::Ok);
 }
 
-/// Папка, Блокнот, текст, сохранение. Печатает каждый шаг и время, чтобы было
-/// видно, на что оно уходит. Блокнот остаётся открытым.
 #[test]
 #[ignore = "Interactive Windows. Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
 fn window_task_with_a_real_model() {

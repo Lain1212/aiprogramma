@@ -1,8 +1,8 @@
 /target/
 /artifacts/
 /qa-*/
-# Папки приложения, если запускать его из корня репозитория.
 /Data/
 /Models/
+/Plugins/
 /Runtime/
 /Vision/

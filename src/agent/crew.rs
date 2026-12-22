@@ -1,9 +1,5 @@
-//! Маленькие помощники. За каждого отвечает та же загруженная модель, по очереди:
-//! второй модели в памяти нет, и нагрузка на компьютер не растёт. У помощника своя
-//! короткая переписка, поэтому найденное не забивает память основного разговора,
-//! туда попадает только вывод. Помощники только ищут и читают.
 use super::{
-    Agent, Env, Output, State, files, given,
+    Agent, Env, Output, PRIVATE, State, files, given,
     policy::{Places, Risk},
     tools::{self, Access, Tool},
 };
@@ -19,11 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Сколько раз модель отвечает за одного помощника.
 const STEPS: usize = 6;
-/// Потом помощник подводит итог по тому, что успел.
 const LIMIT: Duration = Duration::from_secs(240);
-/// Память одного помощника в токенах.
 const CONTEXT: usize = 12288;
 const ANSWER: usize = 900;
 const REPORT: usize = 3000;
@@ -42,7 +35,6 @@ pub enum Stage {
 pub struct Helper {
     pub task: String,
     pub stage: Stage,
-    /// Чем занят прямо сейчас.
     pub note: String,
     chat: ChatThread,
     steps: usize,
@@ -84,7 +76,6 @@ impl Helper {
 pub(super) struct Crew {
     pub helpers: Vec<Helper>,
     queue: VecDeque<ToolCall>,
-    /// Заданий было больше, чем разрешено помощников.
     extra: usize,
 }
 
@@ -132,16 +123,13 @@ impl Agent {
         self.help(chat, env);
     }
 
-    /// Спрашивает модель за текущего помощника, а если он закончил, за следующего.
     pub(super) fn help(&mut self, chat: &mut ChatThread, env: &Env) {
         let Some(ready) = self.host.ready().cloned() else {
-            // Движок перезапускается после сбоя.
             self.state = State::Waiting;
             return;
         };
         let Some(mut crew) = self.crew.take() else { return };
         let total = crew.helpers.len();
-        // Пользователь дописал задачу: начатое помощник закончит, новое решит модель.
         if self.addition.is_some() {
             for helper in crew.helpers.iter_mut().filter(|h| h.stage == Stage::Waiting) {
                 helper.end(Stage::Failed, "Не начато: пользователь дополнил задачу.".into());
@@ -165,7 +153,7 @@ impl Agent {
             found.content.push_str(WRAP_UP);
         }
         let access = Access { windows: false, helpers: 0, ..Access::of(env.settings) };
-        let mut tools = tools::schemas(&access);
+        let mut tools = tools::schemas(&access, &[]);
         tools.retain(|t| TOOLS.iter().any(|name| t["function"]["name"] == *name));
         let place = Ready { ctx: ready.ctx.min(CONTEXT), vision: false, ..ready };
         let system = brief(&access, &env.settings.workspace);
@@ -234,7 +222,6 @@ impl Agent {
                     return self.errand(chat, env);
                 }
                 let text = answer.map_or("", |m| m.content.as_str());
-                // Вместо вывода модель иногда всё равно пишет вызов.
                 let text = text.split("<tool_call>").next().unwrap_or("").trim().to_owned();
                 if text.is_empty() {
                     helper.end(Stage::Failed, "Не получилось: помощник не дал ответа.".into());
@@ -247,7 +234,6 @@ impl Agent {
         self.help(chat, env);
     }
 
-    /// Следующее действие текущего помощника.
     fn errand(&mut self, chat: &mut ChatThread, env: &Env) {
         let places = Places::new(&env.settings.workspace, env.settings.picture_folder());
         while let Some(crew) = &mut self.crew
@@ -285,8 +271,6 @@ impl Agent {
     }
 }
 
-/// Помощник не может спросить разрешения, поэтому ему доступно только то,
-/// на что оно не нужно.
 fn allowed(
     tool: &Tool,
     env: &Env,
@@ -307,6 +291,7 @@ fn allowed(
         }
         Tool::Read { path, .. } | Tool::List { path, .. } => {
             ensure!(settings.mode != Mode::Chat, "Доступ к файлам выключен пользователем");
+            ensure!(!tool.pries(), PRIVATE);
             ensure!(!files::is_image(path), "Помощник не видит картинки");
             ensure!(places.read(path) == Risk::Free, "К этому файлу помощнику нельзя");
         }

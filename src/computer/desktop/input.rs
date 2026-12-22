@@ -3,11 +3,8 @@ use DesktopAction::*;
 use image::GenericImageView;
 use std::time::Instant;
 
-/// Между проверками того, что изменилось после действия.
-const PAUSE: u64 = 120;
-/// Сколько всего ждать. Дольше этого думает уже сама программа.
+const PAUSE_MS: u64 = 120;
 const PATIENCE: Duration = Duration::from_millis(1800);
-/// Сколько ждать окно выбора файла.
 const DIALOG: Duration = Duration::from_secs(4);
 
 pub(super) fn move_cursor(driver: &mut dyn Rpc, x: u32, y: u32) -> Result<Observation> {
@@ -85,8 +82,6 @@ fn hold(driver: &mut dyn Rpc, window: &Window, key: &str, ms: u64) -> Result<Val
     if down.is_ok() {
         thread::sleep(Duration::from_millis(ms));
     }
-    // On a timeout/cancellation the transport closes the owning Qwen session,
-    // which is also responsible for releasing any remaining held keys.
     let up = driver.call("key_up", args);
     down?;
     up
@@ -160,10 +155,6 @@ fn recheck_pixels(before: &Snapshot, now: &Snapshot, points: &[(u32, u32)]) -> R
     Ok(())
 }
 
-/// Отправляет ввод, а если драйвер отказался до отправки, пробует другой способ.
-/// `front` — настоящее нажатие в переднем окне, иначе ввод без переключения.
-/// Сочетание без переключения не отправляется никогда: многие программы не
-/// видят в нём Ctrl и печатают букву.
 fn deliver(driver: &mut dyn Rpc, tool: &str, mut args: Value, front: bool) -> Result<Value> {
     let modes = if front { ["foreground", "background"] } else { ["background", "foreground"] };
     args["delivery_mode"] = json!(modes[0]);
@@ -179,8 +170,7 @@ fn deliver(driver: &mut dyn Rpc, tool: &str, mut args: Value, front: bool) -> Re
     driver.call(tool, args)
 }
 
-/// Печатает. Если поле в окне одно, драйвер сначала ставит в него курсор и
-/// проверяет это: окно, которое только что вышло вперёд, иногда теряет текст.
+// Окно, которое только что вышло вперёд, иногда теряет текст, если не поставить курсор в поле.
 fn write(
     driver: &mut dyn Rpc,
     args: Value,
@@ -201,9 +191,7 @@ fn write(
     deliver(driver, "type_text", args, front)
 }
 
-/// Фоновые нажатия многие программы не слышат, а клавиатура и так одна. Меню
-/// у окна без переключения часто не раскрывается. Уже открытому меню в своём
-/// окошке переключение, наоборот, мешает: оно закроется.
+// Фоновые нажатия слышат не все программы, а меню в своём окошке от переключения закроется.
 fn needs_front(action: &DesktopAction, now: &Snapshot) -> bool {
     let role = |e: &Value, role: &str| e["role"] == role;
     match action {
@@ -288,14 +276,13 @@ fn dispatch(
             if !enter {
                 return Ok(typed);
             }
-            driver.wait(PAUSE);
+            driver.wait(PAUSE_MS);
             key["key"] = json!("enter");
             return deliver(driver, "press_key", key, true)
                 .context("Текст введён, а Enter нажать не удалось");
         }
         PressKey { key, .. } => {
-            // Для сочетаний есть и отдельный hotkey, но в современных окнах он
-            // не нажимает клавиши, а ищет подходящую кнопку, и Ctrl+S теряется.
+            // hotkey в современных окнах ищет подходящую кнопку вместо нажатия, и Ctrl+S теряется.
             let mut parts = keys(key)?;
             args["key"] = json!(parts.pop());
             if !parts.is_empty() {
@@ -358,7 +345,6 @@ fn dispatch(
     deliver(driver, tool, args, front)
 }
 
-/// Сколько раз начало текста встречается в полях окна.
 fn holds(snapshot: &Snapshot, text: &str) -> usize {
     let Some(line) = text.lines().map(str::trim).find(|l| !l.is_empty()) else { return 0 };
     let start: String = line.chars().take(60).collect();
@@ -414,8 +400,6 @@ fn effect(before: &Snapshot, after: &Snapshot, action: &DesktopAction) -> (bool,
     )
 }
 
-/// Окно, которого не было до действия: диалог, меню, другая программа.
-/// Чужое окно могло появиться и само, поэтому оно должно быть ещё и активным.
 fn newcomer(
     driver: &mut dyn Rpc,
     list: &[Window],
@@ -434,15 +418,12 @@ fn newcomer(
     })
 }
 
-/// Всплывающая подсказка — тоже окно, но делать в ней нечего.
 fn hint(driver: &mut dyn Rpc, window: &Window) -> bool {
     window.bounds["height"].as_i64().unwrap_or(0) < 90
         && !Snapshot::capture(driver, window.clone(), false).is_ok_and(|s| s.actionable())
 }
 
-/// После этого обычно открывается окно выбора файла или печати. На медленном
-/// компьютере ему нужно несколько секунд, а путь к файлу, введённый раньше
-/// времени, попал бы прямо в документ.
+// Окно файла появляется через несколько секунд, а путь, введённый раньше, попал бы в документ.
 fn calls_dialog(action: &DesktopAction, now: &Snapshot) -> bool {
     match action {
         PressKey { key, .. } => {
@@ -461,14 +442,12 @@ fn calls_dialog(action: &DesktopAction, now: &Snapshot) -> bool {
     }
 }
 
-/// Чем закончилось действие.
 enum Outcome {
     Same(Snapshot),
     Opened(Snapshot),
     Closed(Option<Window>),
 }
 
-/// Ждёт, пока действие подействует. Ввод никогда не повторяется.
 fn settle(
     driver: &mut dyn Rpc,
     action: &DesktopAction,
@@ -476,7 +455,6 @@ fn settle(
     seen: &mut Vec<u64>,
     image: bool,
 ) -> Result<Outcome> {
-    // Клавиши и клики открывают окна не сразу, а вот текст виден тут же.
     let opens = matches!(action, PressKey { .. } | Click { .. } | TypeText { enter: true, .. });
     let (first, last) = match action {
         _ if opens => (3, 9),
@@ -490,7 +468,7 @@ fn settle(
     let mut last_seen = now.elements.clone();
     loop {
         attempt += 1;
-        driver.wait(PAUSE);
+        driver.wait(PAUSE_MS);
         let list = windows(driver).context("Ввод отправлен, проверить результат не удалось")?;
         if let Some(window) = newcomer(driver, &list, seen, &now.window)? {
             seen.push(window.id);
@@ -517,30 +495,34 @@ fn settle(
         ensure!(window.same_owner(&now.window), "После ввода изменился владелец окна");
         let after = match Snapshot::capture(driver, window.clone(), image) {
             Ok(after) => after,
-            // Окно могло закрыться прямо сейчас.
             Err(_) if !late => continue,
             Err(e) => {
                 return Err(e)
                     .context("Ввод отправлен, проверить результат не удалось. Повтори наблюдение");
             }
         };
-        // Диалог появился, пока читалось само окно. Модели нужен он.
         if above != after.surface["owned_surfaces"] {
             above = after.surface["owned_surfaces"].clone();
             if attempt <= last {
                 continue;
             }
         }
-        // Текст ещё печатается: в поле видна только его часть.
         let growing = matches!(action, TypeText { .. })
             && std::mem::replace(&mut last_seen, after.elements.clone()) != after.elements
             && started.elapsed() < PATIENCE * 2;
-        // Звёздочка в заголовке пропала: сохранилось и без вопросов.
         let expected = dialog && window.title == now.window.title && attempt < 24 && started.elapsed() < DIALOG;
         let done = effect(now, &after, action).0 || after.image != now.image;
         if !expected && (done || late && !growing) {
             return Ok(Outcome::Same(after));
         }
+    }
+}
+
+fn covered(before: &Snapshot, now: &Snapshot) -> bool {
+    let (old, new) = (&before.surface["owned_surfaces"], &now.surface["owned_surfaces"]);
+    match (old.as_array(), new.as_array()) {
+        (Some(old), Some(new)) => new.iter().any(|surface| !old.contains(surface)),
+        _ => old != new,
     }
 }
 
@@ -563,8 +545,6 @@ impl Desktop {
             .context("Окно закрыто или недоступно. Вызови list_windows")?
             .clone();
         window.check_target()?;
-        // Клавишам хватает того же окна. Заголовок у редакторов меняется
-        // от самого ввода, а мышь должна попасть туда, куда смотрела модель.
         let typing = matches!(action, TypeText { .. } | PressKey { .. } | HoldKey { .. });
         ensure!(
             !window.minimized
@@ -575,7 +555,14 @@ impl Desktop {
             "Окно изменилось или свёрнуто. Вызови look ещё раз"
         );
         let image = before.image.is_some() && (action.by_point() || before.poor());
-        let now = Snapshot::capture(driver, window, image)?;
+        let mut now = Snapshot::capture(driver, window.clone(), image)?;
+        for _ in 0..4 {
+            if action.keyboard().is_none() || !covered(&before, &now) {
+                break;
+            }
+            driver.wait(PAUSE_MS * 2);
+            now = Snapshot::capture(driver, window.clone(), image)?;
+        }
         ensure!(
             before.image.is_some()
                 || (!before.degraded
@@ -585,8 +572,7 @@ impl Desktop {
             "Нет надёжного наблюдения окна. Сначала вызови look с window_id"
         );
         ensure!(
-            action.keyboard().is_none()
-                || before.surface["owned_surfaces"] == now.surface["owned_surfaces"],
+            action.keyboard().is_none() || !covered(&before, &now),
             "Поверх окна открылось другое. Вызови look"
         );
         if self.grant.is_some() {
@@ -650,7 +636,6 @@ impl Desktop {
         {
             self.uncertain_input = Some(text.clone());
         }
-        // Заголовок изменился от разрешённого ввода, а окно осталось тем же.
         if self.grant.is_some() && after.window.same_owner(&now.window) && after.editor() {
             self.grant = Some(after.window.clone());
         }

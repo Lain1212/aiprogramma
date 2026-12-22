@@ -1,4 +1,3 @@
-//! Команды PowerShell с ограничением времени и объёма вывода.
 use super::Output;
 use crate::platform;
 use anyhow::{Context, Result, ensure};
@@ -20,7 +19,6 @@ use std::borrow::Cow;
 const EDGE: usize = 64 * 1024;
 const SHOWN: usize = 8_000;
 
-/// Начало и конец вывода. Середина бесконечного вывода не копится в памяти.
 #[derive(Default)]
 struct Capture {
     head: Vec<u8>,
@@ -48,7 +46,6 @@ impl Capture {
         bytes.extend(self.tail.iter());
         let text = String::from_utf8_lossy(&bytes);
         let text: String = text.split_inclusive('\n').map(repaired).collect();
-        // Цвета и движения курсора модели не нужны.
         let mut out = String::with_capacity(text.len());
         let mut chars = text.chars().peekable();
         while let Some(c) = chars.next() {
@@ -64,8 +61,6 @@ impl Capture {
     }
 }
 
-/// UTF-8, прочитанный как кириллица Windows: «Р“РѕС‚РѕРІРѕ» вместо «Готово».
-/// Настоящий русский текст такой проверки не проходит.
 fn repaired(line: &str) -> Cow<'_, str> {
     if line.chars().filter(|c| !c.is_ascii()).count() < 4 {
         return line.into();
@@ -77,7 +72,6 @@ fn repaired(line: &str) -> Cow<'_, str> {
     }
 }
 
-/// Строки про служебные файлы приложения модели только мешают.
 fn without_own(text: &str) -> String {
     let own = crate::paths::data().to_string_lossy().to_lowercase();
     let kept: Vec<_> = text.lines().filter(|l| !l.to_lowercase().contains(&own)).collect();
@@ -138,7 +132,7 @@ pub fn run(script: &str, dir: &Path, seconds: u64, cancel: &AtomicBool) -> Resul
     }
     ensure!(!cancel.load(Ordering::Acquire), "Остановлено пользователем");
     let text = output.lock().map(|o| o.text()).unwrap_or_default();
-    let text = if super::policy::pries(script) { text } else { without_own(&text) };
+    let text = if super::policy::pries(script, dir) { text } else { without_own(&text) };
     let text = crate::text::clip_middle(&text, SHOWN);
     let muted = |s: &std::process::ExitStatus| s.code() == Some(platform::MUTED);
     let (ok, head) = match status {
@@ -155,10 +149,8 @@ pub fn run(script: &str, dir: &Path, seconds: u64, cancel: &AtomicBool) -> Resul
     Ok(Output { failed: !ok, ..Output::text(format!("{head}\n{body}{note}")) })
 }
 
-/// Иначе маленькая модель запускает программу и сразу говорит, что всё готово.
 const WINDOW: &str = "\n[Программа запущена, но что в её окне, отсюда не видно: там может быть вопрос или ошибка. Внутри окна ещё ничего не сделано и не сохранено. Если задача этого требует, доделай её и проверь результат.]";
 
-/// Команда открывает программу или файл в отдельном окне.
 fn opens(script: &str) -> bool {
     let script = script.to_lowercase();
     let hidden = script.contains("-wait") || script.contains("-nonewwindow");
@@ -244,12 +236,10 @@ mod tests {
         assert!(!ok.failed && ok.text.contains("привет"), "{}", ok.text);
         let bad = run("cmd /c exit 3", &dir, 60, &go).unwrap();
         assert!(bad.failed && bad.text.contains("код 3"), "{}", bad.text);
-        // Ошибку, которую просили не показывать, за неудачу не считаем.
         let quiet = run("Get-Item C:\\нет, C:\\Windows -ErrorAction SilentlyContinue | ForEach-Object Name", &dir, 60, &go).unwrap();
         assert!(!quiet.failed && quiet.text.contains("Windows"), "{}", quiet.text);
         let loud = run("Get-Item C:\\нет", &dir, 60, &go).unwrap();
         assert!(loud.failed && loud.text.starts_with("Ошибка, код 1"), "{}", loud.text);
-        // Файлы без пометки о кодировке, как их пишет сам Блокнот.
         let work = dir.join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir(&work).unwrap();
         std::fs::write(work.join("a.txt"), "СИСЮЛИ").unwrap();

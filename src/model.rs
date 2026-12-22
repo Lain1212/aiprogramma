@@ -5,15 +5,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Сведения из заголовка GGUF, нужные для запуска.
 #[derive(Clone, Debug, Default)]
 pub struct Model {
     pub path: PathBuf,
     pub gib: f64,
     pub trained_context: usize,
-    /// Байт памяти диалога на один токен при f16.
     pub kv_bytes: f64,
-    /// В файле есть слой, который угадывает следующие слова (MTP).
     pub draft: bool,
 }
 
@@ -124,7 +121,6 @@ pub fn inspect(name: &str) -> Result<Model> {
         if ty == 9 {
             let t = number(&mut r, 4)?;
             let count = number(&mut r, 8)?;
-            // У гибридных моделей число голов задано для каждого слоя.
             if key.ends_with(b".attention.head_count_kv") && matches!(t, 4 | 5) && count <= 1024 {
                 for _ in 0..count {
                     meta.kv_heads += number(&mut r, 4)?;
@@ -175,10 +171,8 @@ pub fn inspect(name: &str) -> Result<Model> {
 }
 
 const GIB: f64 = 1073741824.;
-/// Видеопамять сверх самой модели: запас системе и рабочие буферы.
-const RESERVE: f64 = 1.5;
-/// Модуль зрения вместе с его буферами.
-const SIGHT: f64 = 1.3;
+const RESERVE_GIB: f64 = 1.5;
+const VISION_GIB: f64 = 1.3;
 
 #[derive(Default)]
 struct Meta {
@@ -202,27 +196,21 @@ impl Meta {
             (0, false) => (heads * self.layers) as f64,
             (n, false) => (n * self.layers) as f64,
         };
-        // Поломанные метаданные не должны давать ни ноль, ни бесконечность.
         (total * (size(self.key) + size(self.value)) * 2.).clamp(1024., 4e6)
     }
 }
 
-/// Один вариант запуска. Раскладку слоёв по видеопамяти считает сам llama.cpp
-/// (`--fit`): он знает точные размеры тензоров, а приложение может только гадать.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
     pub ctx: usize,
     pub gpu: bool,
-    /// Сколько видеопамяти оставить системе, МиБ.
     pub margin: usize,
     pub batch: usize,
     pub vision_on_gpu: bool,
-    /// Угадывать слова наперёд и проверять их пачкой.
     pub draft: bool,
 }
 
 impl Model {
-    /// Памяти хватает впритык: лишние кэши в RAM только навредят.
     pub fn tight(&self, ram: f64, vram: f64) -> bool {
         self.gib > (ram + (vram - 1.).max(0.)) * 0.8
     }
@@ -232,7 +220,6 @@ impl Model {
             return wanted.clamp(2048, self.trained_context.max(2048));
         }
         let kv = |ctx: usize| self.kv_bytes * ctx as f64 / GIB;
-        // Память диалога лежит там же, где слои: на видеокарте либо в RAM.
         let pool = if vram > 2. { vram } else { ram };
         let ctx = if !self.tight(ram, vram) && kv(32768) < pool * 0.12 {
             32768
@@ -244,15 +231,11 @@ impl Model {
         ctx.min(self.trained_context)
     }
 
-    /// Варианты по убыванию скорости. Следующий берётся, если предыдущему не хватило памяти.
     pub fn plans(&self, ram: f64, vram: f64, wanted: usize) -> Vec<Plan> {
         let ctx = self.context(ram, vram, wanted);
         let less = (ctx / 2).max(4096).min(ctx);
-        // Зрение занимает больше гигабайта. Если из-за него модель перестаёт
-        // помещаться целиком, картинки пусть читает процессор: они нужны редко,
-        // а отвечает модель постоянно.
-        let need = self.gib + self.kv_bytes * ctx as f64 / GIB + RESERVE;
-        let vision_on_gpu = need + SIGHT <= vram || need > vram;
+        let need = self.gib + self.kv_bytes * ctx as f64 / GIB + RESERVE_GIB;
+        let vision_on_gpu = need + VISION_GIB <= vram || need > vram;
         let cpu = |ctx| Plan { ctx, gpu: false, margin: 0, batch: 256, vision_on_gpu: false, draft: false };
         let mut plans = if vram > 0. {
             vec![
@@ -272,13 +255,11 @@ mod tests {
     use super::*;
 
     fn moe35() -> Model {
-        // 40 слоёв, 4 KV-головы по 128.
         Model { gib: 22.6, trained_context: 262144, kv_bytes: 81920., ..Default::default() }
     }
 
     #[test]
     fn a_model_that_fits_the_gpu_is_not_limited_by_free_ram() {
-        // Раньше при 20 ГиБ свободной RAM такая модель получала 1024 токена.
         let m = Model { gib: 18., trained_context: 131072, kv_bytes: 81920., ..Default::default() };
         let plans = m.plans(20., 23., 0);
         assert_eq!((plans[0].ctx, plans[0].batch, plans[0].gpu), (32768, 512, true));

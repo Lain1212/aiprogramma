@@ -1,4 +1,3 @@
-//! Заглушка для разработки не на Windows.
 pub mod runtime {
     pub fn ensure() -> anyhow::Result<std::path::PathBuf> {
         anyhow::bail!("Управление окнами работает только в Windows")

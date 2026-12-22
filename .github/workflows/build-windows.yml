@@ -14,7 +14,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     env:
-      # Ship on clean Windows without relying on a global Visual C++ redistributable.
+      # На чистой Windows нет библиотек Visual C++, без crt-static приложение не запустится.
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
       CUA_DRIVER_RS_TELEMETRY_ENABLED: "false"
       CUA_DRIVER_RS_UPDATE_CHECK: "false"
@@ -82,8 +82,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Каждая успешная сборка main становится свежим релизом. Постоянная ссылка:
-  # https://github.com/Lain1212/aiprogramma/releases/latest/download/LocalPC-Agent.exe
   release:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build

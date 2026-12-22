@@ -1,14 +1,12 @@
-//! Выбор и загрузка модели, её состояние в шапке.
 use super::{App, Kind, Page, theme};
 use crate::{catalog, host::Status, model};
-use egui::{Align, Frame, Layout, Margin, RichText, ScrollArea, Ui};
+use egui::{Align, Frame, Layout, Margin, Popup, RichText, ScrollArea, Ui};
 use egui_phosphor::regular as icon;
 use std::{
     path::{Path, PathBuf},
     sync::atomic::Ordering,
 };
 
-/// Модели в папке приложения: без модулей зрения и продолжений разбитых файлов.
 pub(super) fn scan(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut pending = vec![(root.to_owned(), 0)];
@@ -30,7 +28,6 @@ pub(super) fn scan(root: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Короткое имя без расширения и номера части.
 pub(super) fn name(path: &str) -> String {
     let stem = Path::new(path).file_stem().unwrap_or_default().to_string_lossy().into_owned();
     match stem.find("-00001-of-") {
@@ -39,49 +36,55 @@ pub(super) fn name(path: &str) -> String {
     }
 }
 
+fn brief(name: &str) -> String {
+    let service = |part: &str| {
+        let part = part.to_uppercase();
+        let packed = part.trim_start_matches('I').strip_prefix('Q');
+        packed.is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+            || ["UD", "MTP", "GGUF", "F16", "BF16", "INSTRUCT", "IT"].contains(&part.as_str())
+    };
+    let parts: Vec<_> = name.split(['-', ' ']).take_while(|part| !service(part)).collect();
+    let short = if parts.is_empty() { name.to_owned() } else { parts.join(" ") };
+    crate::text::clip(&short, 24)
+}
+
 impl App {
-    pub(super) fn header(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("header")
-            .show_separator_line(false)
-            .frame(Frame::new().fill(theme::c().back).inner_margin(Margin::symmetric(14, 10)))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if self.settings.model_path.is_empty() {
-                        if theme::quiet(ui, format!("Выбрать модель  {}", icon::CARET_DOWN), "").clicked() {
-                            self.page = Page::Models;
-                        }
-                        return;
-                    }
-                    let color = match &self.agent.host.status {
-                        Status::Off => theme::c().weak,
-                        Status::Loading(..) => theme::c().warn,
-                        Status::Ready(_) => theme::c().good,
-                        Status::Failed(_) => theme::c().bad,
-                    };
-                    ui.add_space(4.);
-                    theme::dot(ui, color);
-                    let label = format!("{}  {}", name(&self.settings.model_path), icon::CARET_DOWN);
-                    let button = theme::quiet(ui, RichText::new(label).size(15.), "");
-                    egui::Popup::menu(&button)
-                        .width(330.)
-                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                        .show(|ui| self.model_menu(ui));
-                    match &self.agent.host.status {
-                        Status::Loading(label, part) => {
-                            let part = part.map_or(String::new(), |p| format!(" · {:.0}%", p * 100.));
-                            ui.label(theme::weak(format!("{label}{part}")));
-                        }
-                        // Модель включается сама, поэтому о неудаче говорим сразу.
-                        Status::Failed(error) => {
-                            ui.add(egui::Label::new(theme::weak(error)).truncate()).on_hover_text(error);
-                        }
-                        Status::Ready(ready) if ready.spills.is_some() => {
-                            ui.label(theme::weak("часть считает процессор"));
-                        }
-                        _ => (),
-                    }
-                });
-            });
+    pub(super) fn model_button(&mut self, ui: &mut Ui) {
+        if self.settings.model_path.is_empty() {
+            if theme::quiet(ui, format!("Выбрать модель  {}", icon::CARET_DOWN), "").clicked() {
+                self.page = Page::Models;
+            }
+            return;
+        }
+        let color = match &self.agent.host.status {
+            Status::Off => theme::c().weak,
+            Status::Loading(..) => theme::c().warn,
+            Status::Ready(_) => theme::c().good,
+            Status::Failed(_) => theme::c().bad,
+        };
+        let label = format!("{}  {}", brief(&name(&self.settings.model_path)), icon::CARET_DOWN);
+        let button = theme::quiet(ui, label, "");
+        theme::dot(ui, color);
+        Popup::menu(&button)
+            .width(330.)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| self.model_menu(ui));
+    }
+
+    pub(super) fn model_status(&self, ui: &mut Ui) {
+        let (text, color) = match &self.agent.host.status {
+            Status::Loading(label, part) => {
+                let part = part.map_or(String::new(), |p| format!(" · {:.0}%", p * 100.));
+                (format!("{label}{part}"), theme::c().weak)
+            }
+            Status::Failed(error) => (error.clone(), theme::c().bad),
+            Status::Ready(ready) if ready.spills.is_some() => {
+                ("Часть модели считает процессор".to_owned(), theme::c().weak)
+            }
+            _ => return,
+        };
+        let label = RichText::new(&text).size(12.5).color(color);
+        ui.add(egui::Label::new(label).truncate()).on_hover_text(text);
     }
 
     fn model_menu(&mut self, ui: &mut Ui) {
@@ -105,7 +108,6 @@ impl App {
                         if self.model_size().is_some_and(|size| size > better.gigabytes()) {
                             text.push_str(&format!(" «{}» поместится целиком и ответит быстрее.", better.title));
                         }
-                        // Меню растягивает строки по ширине, для абзаца это лишнее.
                         ui.vertical(|ui| ui.label(theme::weak(text)));
                     }
                     let words = ready.ctx * 6 / 10 / 1000;
@@ -147,7 +149,6 @@ impl App {
         for path in &self.found {
             let text = path.to_string_lossy();
             let current = *text == self.settings.model_path;
-            // Одинаковые файлы из разных папок различаются только папкой.
             let mut label = name(&text);
             let twins = self.found.iter().filter(|p| name(&p.to_string_lossy()) == label).count();
             if twins > 1
@@ -186,13 +187,12 @@ impl App {
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.add_space(48.);
                 theme::column(ui, |ui| {
-                    ui.label(theme::title("Выберите модель", 26.));
+                    ui.label(theme::headline("Выберите модель", 28.));
                     ui.label(theme::weak(
                         "Скачается один раз и будет работать без интернета. Всё хранится в папке приложения.",
                     ));
                     ui.add_space(14.);
                     let best = catalog::recommended(&self.usage);
-                    // Подходящая этому компьютеру стоит первой.
                     let order = [best].into_iter().chain((0..3).filter(|i| *i != best));
                     for index in order {
                         self.offer(ui, index, index == best);
@@ -277,7 +277,6 @@ impl App {
         });
     }
 
-    /// Что сейчас выбрано, для страницы настроек.
     pub(super) fn model_size(&self) -> Option<f64> {
         model::inspect(&self.settings.model_path).ok().map(|m| m.gib)
     }
@@ -296,6 +295,9 @@ mod tests {
         }
         assert_eq!(scan(&dir), [dir.join("a/x-00001-of-00002.gguf"), dir.join("m.gguf")]);
         assert_eq!(name("D/x-00001-of-00002.gguf"), "x");
+        assert_eq!(brief("Qwen3.5-9B-Q4_K_M"), "Qwen3.5 9B");
+        assert_eq!(brief("Qwen4-35B-A3B-UD-IQ2_XS"), "Qwen4 35B A3B");
+        assert_eq!(brief("Q4_K_M"), "Q4_K_M");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

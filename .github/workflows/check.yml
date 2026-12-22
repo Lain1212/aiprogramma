@@ -1,7 +1,5 @@
 name: Check
 
-# Вид экранов, настоящий движок с маленькой моделью и настоящий поиск.
-# Релиз от этого не зависит: сеть и чужие сервисы иногда не отвечают.
 on:
   push:
     branches-ignore: [main]
@@ -81,6 +79,6 @@ jobs:
         if: always()
         run: cargo test --locked --features preview real_server -- --ignored --nocapture --test-threads 1
 
-      - name: Real search
+      - name: Real search and a real plugin
         if: always()
-        run: cargo test --locked --features preview live_search -- --ignored --nocapture
+        run: cargo test --locked --features preview live_ -- --ignored --nocapture

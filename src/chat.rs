@@ -1,4 +1,3 @@
-//! Разговор с llama-server: один запрос, поток ответа, понятные ошибки.
 use crate::storage::ToolCall;
 use anyhow::{Context, Result, anyhow};
 use reqwest::Client;
@@ -8,9 +7,7 @@ use serde_json::Value;
 pub enum Delta {
     Text(String),
     Thinking(String),
-    /// Модель начала вызов инструмента.
     Tool(String),
-    /// Доля прочитанного запроса.
     Reading(f32),
 }
 
@@ -25,19 +22,16 @@ pub enum Finish {
 pub struct Reply {
     pub calls: Vec<ToolCall>,
     pub finish: Finish,
-    /// Весь запрос в токенах, включая взятое из кэша.
     pub prompt_tokens: usize,
     pub cached_tokens: usize,
     pub tokens_per_second: f32,
     pub answer_tokens: usize,
-    /// Сколько секунд читался запрос.
     pub reading: f32,
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Failure {
     Stopped,
-    /// Запрос длиннее памяти модели.
     Overflow { prompt: usize, ctx: usize },
     Other(String),
 }
@@ -143,7 +137,6 @@ impl Parser {
                 call.id = format!("call-{}-{i}", uuid::Uuid::new_v4().simple());
             }
         }
-        // Недописанный вызов выполнять нельзя.
         if self.reply.finish == Finish::Length {
             self.reply.calls.clear();
         }

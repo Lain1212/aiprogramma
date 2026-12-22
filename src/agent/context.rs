@@ -1,34 +1,13 @@
-//! Какая часть переписки уходит в модель.
-//!
-//! llama.cpp не перечитывает начало запроса, если оно не изменилось. Поэтому
-//! переписка только дописывается в конец, а сжимается редко и сразу с запасом.
-use crate::storage::{ChatMessage, ChatThread, Outcome, Role};
-use serde::{Deserialize, Serialize};
+use crate::storage::{ChatMessage, ChatThread, Outcome, Role, Window};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Window {
-    /// С какого сообщения начинается видимая моделью переписка.
-    pub start: usize,
-    /// До какого сообщения результаты инструментов показаны кратко.
-    pub brief: usize,
-    /// До какого сообщения шаги текущей задачи заменены списком.
-    pub steps: usize,
-}
-
-/// Столько символов «стоит» картинка при оценке размера.
 const IMAGE: usize = 3_000;
 const BRIEF: usize = 300;
-/// Старые снимки экрана врут о текущем состоянии и занимают больше всего места.
 const FRESH: usize = 3;
 const PICTURES: usize = 4;
-/// Без этой строки маленькие модели ищут приложенную картинку инструментами.
 const SEEN: &str = "[Пользователь приложил картинку, ты её уже видишь. Инструменты для неё не нужны.]";
 
-/// Дата стоит у сообщения, а не в инструкциях: иначе каждую полночь модели
-/// пришлось бы перечитывать их заново.
 fn today(message: &ChatMessage) -> String {
     let day = message.created_at.with_timezone(&chrono::Local).date_naive();
     const NAMES: [&str; 7] =
@@ -37,22 +16,17 @@ fn today(message: &ChatMessage) -> String {
     format!("[Сегодня {}, {name}]", day.format("%d.%m.%Y"))
 }
 
-/// Маленькая модель иначе начинает задачу заново или бросает её.
 const ADDED: &str = "[Пользователь дописал это, пока ты работал. Учти и продолжай с того места, где остановился. Сделанное не повторяй.]";
 
-/// С какого сообщения началась текущая задача. Правки посреди работы — её часть.
 fn task(messages: &[ChatMessage]) -> usize {
     messages.iter().rposition(|m| m.role == Role::User && !m.added).unwrap_or(0)
 }
 
-/// Номера, начиная с которых содержимое ещё показывается. Сдвигаются пачками,
-/// чтобы не менять начало запроса на каждом шаге.
 fn recent(indexes: Vec<usize>, keep: usize) -> usize {
     let cut = indexes.len().saturating_sub(1) / keep * keep;
     indexes.get(cut).copied().unwrap_or(0)
 }
 
-/// Задача пользователя одной строкой, вместе с правками.
 pub fn goal(messages: &[ChatMessage]) -> String {
     let asks: Vec<_> = messages[task(messages).min(messages.len())..]
         .iter()
@@ -66,8 +40,8 @@ fn line(text: &str, longest: usize) -> String {
     crate::text::clip(&text.split_whitespace().collect::<Vec<_>>().join(" "), longest)
 }
 
+// llama.cpp не перечитывает неизменное начало запроса, поэтому переписка только дописывается.
 impl Window {
-    /// Освобождает место. false — сжимать больше нечего.
     fn squeeze(&mut self, messages: &[ChatMessage]) -> bool {
         let current = task(messages);
         let results: Vec<_> = (self.start..messages.len())
@@ -84,7 +58,6 @@ impl Window {
                 .unwrap_or(current);
             return true;
         }
-        // Шаг — ответ модели вместе с результатами. Последние два не трогаем.
         let steps: Vec<_> = (current + 1..messages.len())
             .filter(|i| messages[*i].role == Role::Assistant && !messages[*i].calls.is_empty())
             .collect();
@@ -99,8 +72,6 @@ impl Window {
         false
     }
 
-    /// Держит размер переписки в пределах `limit` символов. Если не помещается,
-    /// сжимает сразу до 60%, чтобы следующие шаги снова шли из кэша.
     pub fn fit(&mut self, chat: &ChatThread, limit: usize) {
         let count = chat.messages.len();
         if self.start > count || self.brief > count || self.steps > count {
@@ -115,8 +86,6 @@ impl Window {
         self.render(chat, usize::MAX, &mut |_| Some(String::new())).iter().map(measure).sum()
     }
 
-    /// Сообщения в формате сервера. `load` возвращает картинку как data URL.
-    /// Слишком длинный текст пользователя сокращается до `longest` символов.
     pub fn render(
         &self,
         chat: &ChatThread,
@@ -132,7 +101,6 @@ impl Window {
             recent(of(&|m| m.tool.as_ref().is_some_and(|t| t.observation)), FRESH);
         let pictured = recent(of(&|m| m.role == Role::User && !m.images.is_empty()), PICTURES);
         let mut out: Vec<Value> = Vec::new();
-        // Вызовы без результата: приложение закрыли посреди работы.
         let mut open: Vec<String> = Vec::new();
         let close = |out: &mut Vec<Value>, open: &mut Vec<String>| {
             for id in open.drain(..) {
@@ -221,7 +189,6 @@ impl Window {
                         json!({"role":"tool","tool_call_id":result.call_id,"content":content}),
                     );
                 }
-                // Служебные записи прошлых версий и пустые ответы.
                 _ => (),
             }
         }
@@ -230,7 +197,7 @@ impl Window {
     }
 }
 
-/// Шаблоны моделей ждут правильный JSON даже в неудачных вызовах.
+// Шаблоны моделей ломаются от неправильного JSON даже в неудачных вызовах.
 fn valid(arguments: &str) -> &str {
     if serde_json::from_str::<Value>(arguments).is_ok_and(|v| v.is_object()) {
         arguments
@@ -239,7 +206,7 @@ fn valid(arguments: &str) -> &str {
     }
 }
 
-/// Два сообщения пользователя подряд часть моделей не принимает.
+// Два сообщения пользователя подряд часть моделей не принимает.
 fn push_user(out: &mut Vec<Value>, text: String, images: Vec<String>) {
     let mut parts = vec![json!({"type":"text","text":text})];
     parts.extend(images.into_iter().map(|u| json!({"type":"image_url","image_url":{"url":u}})));
@@ -257,9 +224,6 @@ fn push_user(out: &mut Vec<Value>, text: String, images: Vec<String>) {
     }
 }
 
-/// Память о том, что не поместилось: просьбы пользователя, а для двух последних
-/// ещё и что было сделано и отвечено. Иначе на вопрос «покажи, что собрал» модель
-/// начинает искать собственную работу на диске.
 fn forgotten(messages: &[ChatMessage]) -> String {
     let starts: Vec<_> = (0..messages.len())
         .filter(|i| messages[*i].role == Role::User && !messages[*i].content.trim().is_empty())
@@ -288,7 +252,6 @@ fn forgotten(messages: &[ChatMessage]) -> String {
     text
 }
 
-/// Последние действия и коротко, чем закончились.
 fn steps(messages: &[ChatMessage], keep: usize, longest: usize) -> Vec<String> {
     let mut lines: Vec<_> = messages
         .iter()
@@ -299,7 +262,6 @@ fn steps(messages: &[ChatMessage], keep: usize, longest: usize) -> Vec<String> {
                 Outcome::Failed => "ошибка",
                 Outcome::Denied => "отклонено",
             };
-            // Первая строка результата служебная, а снимки окон устаревают.
             let found = m.content.split_once('\n').map_or("", |(_, rest)| rest);
             let found = if t.observation { String::new() } else { line(found, longest) };
             let end = if found.is_empty() { String::new() } else { format!(": {found}") };
@@ -363,7 +325,6 @@ mod tests {
         w.render(chat, usize::MAX, &mut |n| Some(n.to_owned()))
     }
 
-    /// Каждый вызов имеет ровно один результат, и лишних результатов нет.
     fn assert_paired(messages: &[Value]) {
         let mut open = Vec::new();
         for m in messages {
@@ -429,12 +390,10 @@ mod tests {
         assert!(w.size(&chat) <= 6_000 && text.contains("Главная задача"));
         assert!(text.contains("Вопрос 3") && text.matches("Твой ответ").count() == 2);
         assert_paired(&show(&chat, w));
-        // Следующий шаг помещается без нового сжатия.
         let same = w;
         step(&mut chat, 99, false, "коротко");
         w.fit(&chat, 6_000);
         assert_eq!(w, same);
-        // Совсем мало места: шаги превращаются в список, последние два целы.
         w.fit(&chat, 1_500);
         let small = show(&chat, w);
         let text = serde_json::to_string(&small).unwrap();
@@ -454,14 +413,12 @@ mod tests {
         let mut before = show(&chat, chat.window);
         chat.push(user("в синем цвете"));
         chat.messages.last_mut().unwrap().added = true;
-        // Прочитанное не меняется, поэтому перечитывать его не нужно.
         let now = show(&chat, chat.window);
         assert_eq!(now[..before.len()], before[..]);
         before = now;
         step(&mut chat, 6, false, "коротко");
         assert_eq!(show(&chat, chat.window)[..before.len()], before[..]);
         step(&mut chat, 7, false, "коротко");
-        // Когда места нет, остаются и задача, и правка, и список сделанного.
         let mut w = chat.window;
         w.fit(&chat, 1_700);
         let small = show(&chat, w);

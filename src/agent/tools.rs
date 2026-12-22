@@ -1,4 +1,3 @@
-//! Инструменты модели: описание, разбор вызова, уровень риска, запуск.
 use super::{
     Output, files,
     policy::{self, Places, Risk},
@@ -6,6 +5,7 @@ use super::{
 };
 use crate::{
     computer::{Button, DesktopAction, Direction},
+    plugins::Skill,
     storage::{AppSettings, Mode, ToolCall},
     web,
 };
@@ -17,13 +17,11 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-/// Что помощнику разрешено настройками. От этого зависит список инструментов.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Access {
     pub mode: Mode,
     pub web: bool,
     pub windows: bool,
-    /// Сколько помощников можно позвать сразу.
     pub helpers: usize,
 }
 
@@ -44,23 +42,20 @@ pub enum Tool {
     Read { path: PathBuf, from: usize, lines: usize },
     Write { path: PathBuf, content: String },
     Edit { path: PathBuf, old: String, new: String, all: bool },
-    /// `find` — часть имени, `text` — текст внутри файлов.
     List { path: PathBuf, find: String, text: String },
     Move { from: PathBuf, to: PathBuf },
     Delete { path: PathBuf },
     Remember { note: String },
-    /// Программа из меню «Пуск», которой нет среди известных драйверу.
     Open { name: String },
     Search { query: String },
-    /// Страница и её часть, считая с единицы.
     Page { url: String, part: usize },
-    /// Отдельные задания маленьким помощникам.
     Helpers { tasks: Vec<String> },
+    Skill { name: String },
     Desktop(DesktopAction),
 }
 
 pub const HELPERS: &str = "ask_helpers";
-/// Ввод в окна: сделан ли он на самом деле, видно только после проверки.
+pub const SKILL: &str = "use_skill";
 pub const INPUTS: [&str; 5] = ["click", "type_text", "press_key", "scroll", "drag"];
 
 fn function(name: &str, about: &str, fields: Value, required: &[&str]) -> Value {
@@ -68,7 +63,7 @@ fn function(name: &str, about: &str, fields: Value, required: &[&str]) -> Value 
         "parameters":{"type":"object","properties":fields,"required":required}}})
 }
 
-pub fn schemas(access: &Access) -> Vec<Value> {
+pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
     let Access { mode, web, windows, helpers } = *access;
     let s = |about: &str| json!({"type":"string","description":about});
     let n = |about: &str| json!({"type":"integer","description":about});
@@ -79,6 +74,15 @@ pub fn schemas(access: &Access) -> Vec<Value> {
         json!({"note":s("Один короткий факт")}),
         &["note"],
     )];
+    if !skills.is_empty() {
+        let names: Vec<_> = skills.iter().map(|skill| &skill.name).collect();
+        all.push(function(
+            SKILL,
+            "Получить инструкцию навыка. Вызови до начала работы, если задача подходит под его описание",
+            json!({"name":{"type":"string","enum":names,"description":"Имя навыка"}}),
+            &["name"],
+        ));
+    }
     if web {
         all.extend([
             function(
@@ -96,7 +100,6 @@ pub fn schemas(access: &Access) -> Vec<Value> {
             ),
         ]);
     }
-    // В режиме разговора без интернета помощникам нечего делать.
     if helpers > 0 && (web || mode != Mode::Chat) {
         all.push(function(
             HELPERS,
@@ -224,7 +227,6 @@ pub fn schemas(access: &Access) -> Vec<Value> {
     all
 }
 
-/// Небольшие модели часто присылают числа строками.
 #[derive(Clone, Copy, Default)]
 struct Num(Option<i64>);
 
@@ -253,7 +255,6 @@ impl Num {
     }
 }
 
-/// Список заданий. Небольшие модели иногда присылают его одной строкой.
 #[derive(Default)]
 struct Tasks(Vec<String>);
 
@@ -341,7 +342,6 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
     let raw = if call.arguments.trim().is_empty() { "{}" } else { &call.arguments };
     let a: Args = serde_json::from_str(raw).map_err(|e| anyhow!("Ошибка в аргументах: {e}"))?;
     let path = |s: &str| files::resolve(s, workspace);
-    // Ноль — текущее окно, его подставит агент.
     let window = || Ok::<_, anyhow::Error>(a.window_id.get::<u64>("window_id")?.unwrap_or(0));
     let snapshot_id = String::new();
     Ok(match call.name.as_str() {
@@ -385,6 +385,11 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
             anyhow::ensure!(!a.tasks.0.is_empty(), "Не хватает поля tasks");
             Tool::Helpers { tasks: a.tasks.0 }
         }
+        SKILL => {
+            let name = a.name.trim().trim_start_matches('/');
+            anyhow::ensure!(!name.is_empty(), "Не хватает поля name");
+            Tool::Skill { name: name.to_owned() }
+        }
         "open_app" => match known_app(&a.name) {
             Some(app) => Tool::Desktop(DesktopAction::Launch { app: app.into() }),
             None => {
@@ -409,7 +414,6 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
             window_id: window()?,
             snapshot_id,
             element_index: a.element_index.get("element_index")?,
-            // Модель часто присылает и номер, и точку. Номер точнее.
             x: a.x.get("x")?.filter(|_| a.element_index.0.is_none()),
             y: a.y.get("y")?.filter(|_| a.element_index.0.is_none()),
             count: a.count.get("count")?,
@@ -462,10 +466,9 @@ fn short(path: &Path) -> String {
 }
 
 impl Tool {
-    /// Лезет в переписку и настройки самого приложения.
     pub fn pries(&self) -> bool {
         match self {
-            Self::Command { command, dir, .. } => policy::pries(command) || policy::inner(dir),
+            Self::Command { command, dir, .. } => policy::pries(command, dir) || policy::inner(dir),
             Self::Read { path, .. }
             | Self::Write { path, .. }
             | Self::Edit { path, .. }
@@ -478,6 +481,9 @@ impl Tool {
 
     pub fn risk(&self, places: &Places) -> Risk {
         match self {
+            Self::Command { command, dir, .. } if policy::foreign(command, dir) => {
+                Risk::Danger("Запускает код из плагина")
+            }
             Self::Command { command, .. } => policy::command(command),
             Self::Read { path, .. } | Self::List { path, .. } => places.read(path),
             Self::Write { path, .. } | Self::Edit { path, .. } | Self::Delete { path } => {
@@ -487,9 +493,10 @@ impl Tool {
                 (Risk::Danger(why), _) | (_, Risk::Danger(why)) => Risk::Danger(why),
                 _ => Risk::Ask,
             },
-            // Каждый шаг помощника проверяется отдельно.
-            Self::Remember { .. } | Self::Search { .. } | Self::Helpers { .. } => Risk::Free,
-            // Адреса из поиска и от пользователя агент открывает сам.
+            Self::Remember { .. }
+            | Self::Search { .. }
+            | Self::Helpers { .. }
+            | Self::Skill { .. } => Risk::Free,
             Self::Open { .. } | Self::Page { .. } => Risk::Ask,
             Self::Desktop(action) if action.needs_confirmation() || action.advanced() => Risk::Ask,
             Self::Desktop(_) => Risk::Free,
@@ -500,7 +507,6 @@ impl Tool {
         format!("Помощники · {count}")
     }
 
-    /// Одна строка для карточки в переписке.
     pub fn title(&self) -> String {
         match self {
             Self::Command { command, .. } => {
@@ -523,11 +529,11 @@ impl Tool {
             Self::Page { url, part: 0 | 1 } => format!("Читаю сайт {}", web::site(url)),
             Self::Page { url, part } => format!("Читаю сайт {}, часть {part}", web::site(url)),
             Self::Helpers { tasks } => Self::helpers_title(tasks.len()),
+            Self::Skill { name } => format!("Подключаю навык {}", crate::text::clip(name, 80)),
             Self::Desktop(action) => window_title(action),
         }
     }
 
-    /// Всё, что пользователь должен увидеть до разрешения.
     pub fn detail(&self) -> String {
         match self {
             Self::Command { command, dir, .. } => format!("{command}\n\nПапка: {}", dir.display()),
@@ -543,7 +549,7 @@ impl Tool {
             }
             Self::Move { from, to } => format!("{}\n→ {}", from.display(), to.display()),
             Self::Remember { note } => note.clone(),
-            Self::Open { name } => name.clone(),
+            Self::Open { name } | Self::Skill { name } => name.clone(),
             Self::Search { query } => query.clone(),
             Self::Page { url, .. } => url.clone(),
             Self::Helpers { tasks } => tasks.join("\n\n"),
@@ -575,25 +581,24 @@ impl Tool {
             Self::Open { name } => open(name, cancel),
             Self::Search { query } => web::search(query).map(Output::text),
             Self::Page { url, part } => web::page(url, *part).map(Output::text),
-            Self::Desktop(_) | Self::Helpers { .. } => {
+            Self::Desktop(_) | Self::Helpers { .. } | Self::Skill { .. } => {
                 anyhow::bail!("Это действие выполняет другой модуль")
             }
         }
     }
 }
 
-/// Ищет ярлык в меню «Пуск». Кавычки удваиваются, включая типографские:
-/// PowerShell считает их обычными, и название иначе стало бы частью команды.
 fn open(name: &str, cancel: &AtomicBool) -> Result<Output> {
     if !cfg!(windows) {
         anyhow::bail!("Открывать программы можно только в Windows")
     }
+    // PowerShell считает типографские кавычки обычными.
     let quoted = name.replace(['\'', '‘', '’', '‚', '‛'], "''");
     let script = format!(
         "$n='{quoted}'\n$a=@(Get-StartApps | Where-Object {{ $_.Name.IndexOf($n,[StringComparison]::OrdinalIgnoreCase) -ge 0 }} | Sort-Object {{ $_.Name.Length }})\n\
          if(!$a){{ Write-Output \"Программа не найдена в меню Пуск\"; cmd /c exit 1 }} else {{ Start-Process ('shell:AppsFolder\\'+$a[0].AppID); Write-Output ('Открыта: '+$a[0].Name+'. Окно покажет look') }}"
     );
-    shell::run(&script, &policy::home(), 30, cancel)
+    shell::run(&script, &crate::paths::home(), 30, cancel)
 }
 
 fn window_title(action: &DesktopAction) -> String {
@@ -639,7 +644,13 @@ mod tests {
 
     #[test]
     fn every_described_tool_can_be_called() {
-        for schema in schemas(&access(Mode::Auto, true)) {
+        let skills = [Skill {
+            name: "pdf".into(),
+            about: String::new(),
+            path: PathBuf::new(),
+            on: true,
+        }];
+        for schema in schemas(&access(Mode::Auto, true), &skills) {
             let f = &schema["function"];
             let mut args = json!({});
             for key in f["parameters"]["required"].as_array().unwrap() {
@@ -655,7 +666,8 @@ mod tests {
             let name = f["name"].as_str().unwrap();
             get(name, args).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
-        let count = |access: Access| schemas(&access).len();
+        let count = |access: Access| schemas(&access, &[]).len();
+        assert_eq!(schemas(&access(Mode::Chat, false), &skills).len(), 2);
         assert_eq!((count(access(Mode::Chat, false)), count(access(Mode::Chat, true))), (1, 4));
         let whole = access(Mode::Ask, true);
         assert_eq!(count(Access { helpers: 0, ..whole }) + 1, count(whole));
@@ -695,6 +707,7 @@ mod tests {
         assert!(get("format_disk", json!({})).is_err());
         assert!(get("open_page", json!({"url":"file:///etc/passwd"})).is_err());
         assert!(get("web_search", json!({"query":" "})).is_err());
+        assert!(get("use_skill", json!({"name":"/"})).is_err());
         let broken = ToolCall { arguments: "{\"path\":".into(), ..call("read_file", json!({})) };
         assert!(parse(&broken, &std::env::temp_dir(), true).is_err());
     }
@@ -717,7 +730,6 @@ mod tests {
             look(picture, false),
             Tool::Desktop(DesktopAction::Inspect { window_id: Some(5) })
         );
-        // Картинка только по просьбе: она в разы дольше списка элементов.
         assert_eq!(
             look(json!({}), true),
             Tool::Desktop(DesktopAction::Inspect { window_id: Some(0) })
@@ -736,6 +748,7 @@ mod tests {
         assert_eq!(risk("write_file", json!({"path":"a.txt","content":""})), Risk::Ask);
         assert_eq!(risk("look", json!({"window_id":1})), Risk::Free);
         assert_eq!(risk("web_search", json!({"query":"погода"})), Risk::Free);
+        assert_eq!(risk("use_skill", json!({"name":"pdf"})), Risk::Free);
         assert_eq!(risk("open_page", json!({"url":"example.com"})), Risk::Ask);
         assert_eq!(risk("open_app", json!({"name":"Блокнот"})), Risk::Free);
         assert_eq!(risk("open_app", json!({"name":"steam"})), Risk::Ask);

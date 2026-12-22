@@ -1,4 +1,4 @@
-use crate::{agent::context::Window, platform::write_atomic};
+use crate::platform::write_atomic;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -8,20 +8,15 @@ use std::{
 };
 use uuid::Uuid;
 
-/// Насколько самостоятельно действует помощник.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
-    /// Только разговор, без доступа к компьютеру.
     Chat,
-    /// Смотрит сам, перед изменениями спрашивает.
     #[default]
     Ask,
-    /// Не спрашивает, кроме опасного.
     Auto,
 }
 
-/// Каким слогом отвечать.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Tone {
@@ -32,7 +27,6 @@ pub enum Tone {
     Friendly,
 }
 
-/// Одна настройка силы: сколько рассуждать, насколько смело отвечать.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
@@ -42,7 +36,6 @@ pub enum Level {
     High,
 }
 
-/// Цвета окна.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Look {
@@ -57,47 +50,29 @@ pub enum Look {
 #[serde(default)]
 pub struct AppSettings {
     pub model_path: String,
-    /// Пусто — движок из папки Runtime.
     pub llama_server_path: String,
-    /// Пусто — подобрать автоматически.
     pub mmproj: String,
-    /// 0 — подобрать автоматически.
     pub context: usize,
     pub auto_stop_minutes: u32,
     pub mode: Mode,
     pub think: bool,
-    /// Поиск в интернете и чтение страниц.
     pub web: bool,
-    /// Рассуждения в переписке раскрыты. Помнит последний выбор.
     pub show_thinking: bool,
-    /// Пусто — рабочий стол.
     pub workspace: String,
-    /// Папки для картинок: последняя — нынешняя, в остальных лежат старые.
-    /// Пустая строка — папка приложения.
     pub pictures: Vec<String>,
-    /// Пожелания пользователя ко всем ответам.
     pub wishes: String,
     pub tone: Tone,
-    /// Сколько рассуждать, когда включено «Думать».
     pub depth: Level,
-    /// Насколько смело модель подбирает слова.
     pub fantasy: Level,
-    /// Управление окнами программ.
     pub windows: bool,
-    /// Сколько помощников можно позвать на одну задачу. 0 — ни одного.
     pub helpers: usize,
-    /// Меньше потоков и низкий приоритет, чтобы компьютер не грелся.
     pub gentle: bool,
-    /// Включать модель вместе с приложением.
     pub preload: bool,
     pub look: Look,
-    /// Размер интерфейса в процентах.
+    pub sidebar: bool,
     pub zoom: u32,
-    /// Время и скорость под ответом.
     pub stats: bool,
-    /// Мигать на панели задач, когда ответ готов.
     pub flash: bool,
-    /// Ctrl+Alt+Пробел показывает окно из любой программы.
     pub summon: bool,
 }
 
@@ -124,6 +99,7 @@ impl Default for AppSettings {
             gentle: false,
             preload: true,
             look: Look::Graphite,
+            sidebar: true,
             zoom: 100,
             stats: true,
             flash: true,
@@ -133,7 +109,6 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
-    /// Выбранная папка для картинок. Пусто — папка приложения.
     pub fn picture_folder(&self) -> &str {
         self.pictures.last().map_or("", String::as_str)
     }
@@ -173,7 +148,6 @@ pub struct ToolResult {
     pub call_id: String,
     pub title: String,
     pub outcome: Outcome,
-    /// Снимок или дерево окна. Быстро устаревает, старые в модель не уходят.
     #[serde(default)]
     pub observation: bool,
 }
@@ -188,23 +162,18 @@ pub struct ChatMessage {
     pub content: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub thinking: String,
-    /// Сколько секунд модель рассуждала.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub thought: f32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calls: Vec<ToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<ToolResult>,
-    /// Имена файлов в папке картинок.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<String>,
-    /// Пользователь дописал это посреди работы: задача та же, что и раньше.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub added: bool,
-    /// Сообщение приложения под ответом. Модель его не видит.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
-    /// Сколько секунд заняла вся задача и сколько токенов в секунду писал ответ.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub took: f32,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -235,6 +204,14 @@ impl ChatMessage {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Window {
+    pub start: usize,
+    pub brief: usize,
+    pub steps: usize,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChatThread {
     pub id: String,
@@ -242,10 +219,8 @@ pub struct ChatThread {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub messages: Vec<ChatMessage>,
-    /// Стоит в списке первым.
     #[serde(default)]
     pub pinned: bool,
-    /// Какая часть переписки сейчас помещается в модель.
     #[serde(default)]
     pub window: Window,
 }
@@ -273,7 +248,6 @@ impl ChatThread {
         self.messages.push(message);
     }
 
-    /// Переписка для чтения в любом редакторе: вопросы, ответы и названия действий.
     pub fn markdown(&self) -> String {
         let mut text = format!("# {}\n", self.title);
         for m in &self.messages {
@@ -289,7 +263,6 @@ impl ChatThread {
         text
     }
 
-    /// Есть ли в названии или переписке этот текст, уже в нижнем регистре.
     pub fn contains(&self, query: &str) -> bool {
         self.title.to_lowercase().contains(query)
             || self
@@ -302,7 +275,6 @@ impl ChatThread {
 
 pub struct AppStore {
     root: PathBuf,
-    /// Папки для картинок, выбранные пользователем. Последняя — нынешняя.
     pictures: Vec<PathBuf>,
 }
 
@@ -313,7 +285,6 @@ impl AppStore {
                 format!("Нет доступа к {}. Переместите приложение в обычную папку.", root.display())
             })?;
         }
-        // Поиск по диску не должен находить старую переписку.
         crate::platform::hide(&root.join("chats"));
         Ok(Self { root, pictures: Vec::new() })
     }
@@ -329,7 +300,6 @@ impl AppStore {
         write_atomic(&self.root.join("settings.json"), &serde_json::to_vec_pretty(settings)?)
     }
 
-    /// Повреждённые файлы не теряются молча: остаются рядом с пометкой .broken.
     pub fn load_chats(&self) -> (Vec<ChatThread>, usize) {
         let mut chats = Vec::new();
         let mut broken = 0;
@@ -388,21 +358,18 @@ impl AppStore {
     pub fn save_image(&self, bytes: &[u8]) -> Result<String> {
         let ext = if bytes.starts_with(b"\x89PNG") { "png" } else { "jpg" };
         let id = Uuid::new_v4().simple().to_string();
-        // Дата в начале: в папке картинки стоят по порядку.
         let day = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
         let name = format!("{day}_{}.{ext}", &id[..8]);
         let folder = self.picture_folder();
         let saved = fs::create_dir_all(&folder)
             .map_err(Into::into)
             .and_then(|()| write_atomic(&folder.join(&name), bytes));
-        // Выбранный диск могли отключить.
         if saved.is_err() {
             write_atomic(&self.root.join("images").join(&name), bytes)?;
         }
         Ok(name)
     }
 
-    /// Имя приходит из JSON чата, поэтому допускается только простое имя картинки.
     pub fn image_path(&self, name: &str) -> Option<PathBuf> {
         let (stem, ext) = name.split_once('.')?;
         let own = (16..64).contains(&stem.len())
@@ -427,7 +394,6 @@ impl AppStore {
     }
 }
 
-/// Дописывает один факт в память.
 pub fn remember(path: &Path, note: &str) -> Result<()> {
     let mut memory = fs::read_to_string(path).unwrap_or_default();
     let note = note.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -508,7 +474,6 @@ mod tests {
         for bad in ["../settings.json", "a.png", r"..\x.png", "C:\\x.png", "../../../../../../secret.png"] {
             assert!(s.image_path(bad).is_none(), "{bad}");
         }
-        // Имена из прошлых версий.
         assert!(s.image_path(&format!("{}.jpg", Uuid::new_v4())).is_some());
     }
 
@@ -523,14 +488,12 @@ mod tests {
         let new = s.save_image(b"\x89PNG....").unwrap();
         assert!(chosen.join(&new).is_file() && s.image_path(&new).unwrap().starts_with(&chosen));
         assert!(s.image_path(&old).unwrap().is_file());
-        // Обратно в папку приложения, прежние картинки всё равно открываются.
         settings.keep_pictures_in(String::new());
         settings.keep_pictures_in(String::new());
         assert_eq!((settings.pictures.len(), settings.picture_folder()), (2, ""));
         s.keep_pictures_in(&settings.pictures);
         assert_eq!(s.picture_folder(), s.root.join("images"));
         assert!(s.image_path(&new).unwrap().is_file());
-        // Вместо папки оказался файл, как будто диск недоступен.
         let gone = s.root.join("нет");
         fs::write(&gone, b"").unwrap();
         s.keep_pictures_in(&[gone.to_string_lossy().into_owned()]);

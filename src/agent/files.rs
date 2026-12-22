@@ -1,4 +1,3 @@
-//! Работа с файлами от имени модели.
 use super::Output;
 use crate::platform::write_atomic;
 use anyhow::{Context, Result, bail, ensure};
@@ -13,12 +12,11 @@ use std::{
 const MAX_FILE: u64 = 20 * 1024 * 1024;
 const MAX_CHARS: usize = 12_000;
 
-/// Полный путь без `..`, переменных и сетевых адресов.
 pub fn resolve(raw: &str, workspace: &Path) -> Result<PathBuf> {
     let mut text = raw.trim().trim_matches(['"', '\'']).to_owned();
     ensure!(!text.is_empty() && !text.contains('\0'), "Не указан путь");
     if text == "~" || text.starts_with("~/") || text.starts_with("~\\") {
-        text.replace_range(..1, &super::policy::home().to_string_lossy());
+        text.replace_range(..1, &crate::paths::home().to_string_lossy());
     }
     while let Some(start) = text.find('%') {
         let end = text[start + 1..].find('%').map(|i| start + 1 + i);
@@ -84,7 +82,6 @@ fn encode(text: &str, encoding: &'static Encoding, bom: bool) -> Result<Vec<u8>>
     }
     if encoding == WINDOWS_1251 {
         let (bytes, _, lost) = encoding.encode(text);
-        // Символов вроде эмодзи в этой кодировке нет: переводим файл в UTF-8.
         return Ok(if lost { text.as_bytes().to_vec() } else { bytes.into_owned() });
     }
     let mut out = if bom { b"\xEF\xBB\xBF".to_vec() } else { Vec::new() };
@@ -147,7 +144,6 @@ pub fn write(path: &Path, content: &str) -> Result<Output> {
 pub fn edit(path: &Path, old: &str, new: &str, all: bool) -> Result<Output> {
     let (text, encoding, bom) = decode(&load(path)?)?;
     ensure!(!old.is_empty(), "Пустой old_text. Для нового файла есть write_file");
-    // Модель всегда пишет \n, а файлы Windows часто хранят \r\n.
     let windows = text.contains("\r\n");
     let fix = |s: &str| {
         let s = s.replace("\r\n", "\n");
@@ -176,19 +172,15 @@ fn size(bytes: u64) -> String {
     }
 }
 
-/// Чужие библиотеки и служебные папки. Поиск в них даёт тысячи ненужных
-/// совпадений. Если нужное лежит там, такую папку можно назвать прямо.
 fn junk(path: &Path, name: &str) -> bool {
     const NAMES: [&str; 18] = [
         "$recycle.bin", ".cache", ".cargo", ".git", ".gradle", ".nuget", ".rustup", ".venv",
         ".vscode", "__pycache__", "appdata", "library", "node_modules", "program files",
         "program files (x86)", "programdata", "site-packages", "windows",
     ];
-    // Папка Library есть и у Unity, и у macOS: кэш в обоих случаях.
     NAMES.contains(&name.to_lowercase().as_str()) || path == crate::paths::data()
 }
 
-/// Строки файла с этим текстом, уже в нижнем регистре.
 fn lines_with(path: &Path, bytes: u64, text: &str) -> Option<String> {
     if bytes > 4 * 1024 * 1024 || is_image(path) {
         return None;
@@ -238,7 +230,6 @@ pub fn list(path: &Path, find: &str, text: &str, cancel: &AtomicBool) -> Result<
                 let shown = shown.strip_prefix(path).unwrap_or(&shown).display().to_string();
                 rows.push((!meta.is_dir(), shown, meta.len(), inside));
             }
-            // Ссылки не обходим: они могут замкнуться в кольцо.
             if deep && meta.is_dir() && !crate::platform::is_link(&meta) && depth < 8 {
                 pending.push((entry.path(), depth + 1));
             }
@@ -272,7 +263,6 @@ pub fn relocate(from: &Path, to: &Path) -> Result<Output> {
         fs::create_dir_all(parent)?;
     }
     if fs::rename(from, &to).is_err() {
-        // На другой диск можно только скопировать.
         ensure!(from.is_file(), "Не удалось переместить папку. Возможно, она занята");
         fs::copy(from, &to).context("Не удалось скопировать файл")?;
         fs::remove_file(from).context("Файл скопирован, но исходный удалить не удалось")?;
@@ -302,7 +292,7 @@ mod tests {
         let work = std::env::temp_dir();
         assert_eq!(resolve("a/../b.txt", &work).unwrap(), work.join("b.txt"));
         assert_eq!(resolve("\"b.txt\"", &work).unwrap(), work.join("b.txt"));
-        assert!(resolve("~/x", &work).unwrap().starts_with(super::super::policy::home()));
+        assert!(resolve("~/x", &work).unwrap().starts_with(crate::paths::home()));
         for bad in ["", "\\\\server\\share", "//server/share", "\\\\.\\PhysicalDrive0"] {
             assert!(resolve(bad, &work).is_err(), "{bad}");
         }
@@ -347,7 +337,6 @@ mod tests {
         let stop = AtomicBool::new(false);
         assert!(list(&dir, "", "", &stop).unwrap().text.contains("sub"));
         assert!(list(&dir, "*notes*", "", &stop).unwrap().text.contains("Notes.txt"));
-        // Поиск внутри файлов видит обе кодировки и обходит чужие библиотеки.
         for (name, bytes) in [
             ("a.txt", "первая\nКорзина покупок".as_bytes().to_vec()),
             ("b.txt", WINDOWS_1251.encode("моя корзина").0.into_owned()),

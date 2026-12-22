@@ -1,10 +1,6 @@
-//! Небольшая модель иногда теряет букву в незнакомом имени: просили папку
-//! «СИСЮЛИ», а создаётся «ИСЮЛИ». Такие имена приложение возвращает к тому,
-//! что написал пользователь.
 use crate::storage::{ChatMessage, Role};
 use std::collections::HashSet;
 
-/// Слова и их места. В JSON обратная черта прячет следующий знак.
 fn words(text: &str, json: bool) -> Vec<(usize, &str)> {
     let mut found = Vec::new();
     let mut start = None;
@@ -31,21 +27,17 @@ fn capital(word: &str) -> bool {
     word.chars().any(char::is_alphabetic) && !word.chars().any(char::is_lowercase)
 }
 
-/// Похоже на имя, а не на обычное слово, у которого бывают разные формы.
 fn name(word: &str) -> bool {
     word.chars().filter(|c| c.is_alphabetic()).count() >= 4
         && word.chars().count() >= 5
         && (capital(word) || word.chars().any(char::is_numeric))
 }
 
-/// Всё сообщение набрано заглавными, имена в нём не выделяются.
 fn shouting(text: &str) -> bool {
     let all: Vec<_> = words(text, false).into_iter().filter(|(_, w)| w.chars().count() > 2).collect();
     all.len() > 3 && all.iter().filter(|(_, w)| capital(w)).count() * 2 > all.len()
 }
 
-/// Одна буква пропала, лишняя или другая. Конец слова не в счёт: там это
-/// обычно склонение. Другая цифра — уже другое имя.
 fn slip(name: &str, word: &str) -> bool {
     let (a, b): (Vec<char>, Vec<char>) = (name.chars().collect(), word.chars().collect());
     let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
@@ -57,7 +49,6 @@ fn slip(name: &str, word: &str) -> bool {
         && !left.iter().chain(right).any(|c| c.is_numeric())
 }
 
-/// Параметры вызова с исправленными именами, если было что исправить.
 pub fn restore(messages: &[ChatMessage], arguments: &str) -> Option<String> {
     let names: HashSet<&str> = messages
         .iter()
@@ -69,7 +60,6 @@ pub fn restore(messages: &[ChatMessage], arguments: &str) -> Option<String> {
     if names.is_empty() {
         return None;
     }
-    // Слово, которое модель где-то прочитала, — не ошибка.
     let seen: HashSet<&str> = messages
         .iter()
         .filter(|m| m.role != Role::Assistant)
@@ -114,14 +104,12 @@ mod tests {
     fn other_words_stay() {
         let same = |said, arguments| assert_eq!(fix(said, arguments), "как было", "{arguments}");
         same("Создай папку СИСЮЛИ", r#"{"path":"СИСЮЛИ"}"#);
-        // Склонение, другая цифра, обычное слово, чужое имя.
         same("Собери ОТЧЁТЫ", "ОТЧЁТОВ");
         same("Открой файл2024а", "файл2025а");
         same("Открой папку Москва", "Масква");
         same("Создай папку СИСЮЛИ", "КАРТИНКИ");
         same("Переименуй СИСЮЛИ в ИСЮЛИ", "ИСЮЛИ");
         same("СОЗДАЙ ПАПКУ ДЛЯ ТЕКСТОВ", "ТЕСТОВ");
-        // Такая папка уже есть.
         let mut listed = ChatMessage::new(Role::Tool, "ИСЮЛИ\nкот.png");
         listed.tool = None;
         let chat = [ChatMessage::new(Role::User, "Найди СИСЮЛИ"), listed];

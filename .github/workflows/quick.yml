@@ -1,6 +1,5 @@
 name: Quick
 
-# Только типы и заимствования, без сборки: ответ за полминуты.
 on:
   push:
     branches-ignore: [main]

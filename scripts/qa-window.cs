@@ -1,4 +1,3 @@
-// Compile as a Windows application. No disk or network access.
 using System;
 using System.Windows.Forms;
 using System.Drawing;

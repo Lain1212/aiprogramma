@@ -1,5 +1,3 @@
-//! Qwen's native Windows MCP tools only. No shell, Javascript or model-supplied
-//! tool names. Each Desktop owns at most one actionable observation.
 use super::{Approval, Consent, NotSent, driver::Driver};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -172,7 +170,6 @@ impl DesktopAction {
         }
     }
 
-    /// Окно, если клавиши или прокрутка идут в него целиком, без номера элемента.
     pub fn keyboard(&self) -> Option<u64> {
         use DesktopAction::*;
         match self {
@@ -184,14 +181,11 @@ impl DesktopAction {
         }
     }
 
-    /// Цель задана точкой снимка.
     fn by_point(&self) -> bool {
         matches!(self, Self::Click { x: Some(_), .. } | Self::Scroll { x: Some(_), .. })
             || matches!(self, Self::Drag { .. })
     }
 
-    /// Сочетание, после которого обычно открывается другое окно. Что делать
-    /// дальше, можно решить, только увидев его.
     pub fn leads_elsewhere(&self) -> bool {
         let Self::PressKey { key, .. } = self else { return false };
         let key = key.to_lowercase().replace(' ', "");
@@ -208,7 +202,6 @@ impl DesktopAction {
         !(modifiers == "shift" || (modifiers.starts_with("ctrl") && (editing || moving)))
     }
 
-    /// Действие без номера окна относится к текущему.
     pub fn aim(&mut self, current: Option<u64>) -> Result<()> {
         use DesktopAction::*;
         match self {
@@ -232,8 +225,7 @@ impl DesktopAction {
         Ok(())
     }
 
-    // VCL can drop characters when receiving background WM_CHAR messages.
-    // Select delivery before the user sees the action and before authorization.
+    // LibreOffice теряет символы, введённые в фоне.
     pub fn prefer_foreground_for_calc(&mut self) {
         match self {
             Self::TypeText {
@@ -257,8 +249,6 @@ impl DesktopAction {
         }
     }
 
-    /// Missing model tokens can only be bound by the host to the observation
-    /// shown in the immediately preceding turn. Never replace an explicit ID.
     pub fn bind_observation(&mut self, last: Option<&str>) {
         use DesktopAction::*;
         if let Some(last) = last {
@@ -291,8 +281,6 @@ impl DesktopAction {
         )
     }
 
-    // The effect of Enter, a click or even scrolling a numeric control cannot
-    // be inferred safely from a model-supplied reason or a localized label.
     pub fn needs_confirmation(&self) -> bool {
         !self.read_only() && !matches!(self, Self::Launch { .. } | Self::Focus { .. })
     }
@@ -425,20 +413,15 @@ impl DesktopAction {
 
 pub struct Observation {
     pub target: String,
-    /// Ephemeral confirmation labels, never an action token or log field.
     #[cfg(test)]
     pub element_labels: Vec<(u32, String)>,
     pub text: String,
     pub image: Option<Vec<u8>>,
     pub verified: bool,
     pub snapshot_id: Option<String>,
-    /// Окно, к которому относится наблюдение.
     pub window: Option<u64>,
-    /// Окно показано целиком, а не только изменения в нём.
     pub full: bool,
-    /// После действия впереди оказалось другое окно.
     pub moved: bool,
-    /// Это окно сохранения или открытия файла.
     pub files: bool,
 }
 
@@ -476,12 +459,9 @@ impl Rpc for Driver {
 #[derive(Default)]
 pub struct Desktop {
     last: Option<Snapshot>,
-    // The worker replaces the whole Desktop when task or connection changes.
     grant: Option<Window>,
     uncertain_input: Option<String>,
-    /// Окно и его элементы, которые модель уже видела.
     known: Option<(u64, BTreeMap<u64, String>)>,
-    /// Окно, которое приложение уже вывело вперёд.
     front: Option<u64>,
 }
 
@@ -559,8 +539,6 @@ impl Desktop {
         self.run(driver, action)
     }
 
-    /// Клавишам не нужны номера элементов, поэтому незнакомое окно приложение
-    /// осматривает само и не тратит на это ответ модели.
     pub(super) fn glance(&mut self, driver: &mut Driver, action: &mut DesktopAction) -> Result<()> {
         self.prelook(driver, action)
     }
@@ -570,7 +548,6 @@ impl Desktop {
             (&self.last, &mut *action)
             && last.window.id == *window_id
         {
-            // Модель указала на подпись рядом, а поле ввода в окне одно.
             let aside = last.element(*i).is_some_and(|e| !state::is_field(e));
             if let (true, [field]) = (aside, last.fields().as_slice()) {
                 *i = *field;
@@ -593,7 +570,6 @@ impl Desktop {
 
     fn run(&mut self, driver: &mut dyn Rpc, action: &DesktopAction) -> Result<Observation> {
         use DesktopAction::*;
-        // Эти наблюдения ничего не меняют в окне, прошлый снимок остаётся верным.
         match action {
             Displays => return state::display(driver, false),
             Screenshot { window_id: None } => return state::display(driver, true),
@@ -601,7 +577,6 @@ impl Desktop {
             FindApplication { query } => return state::find_application(driver, query),
             _ => (),
         }
-        // Even a failed command invalidates the previously issued capability.
         let previous = self.last.take();
         match action {
             Inspect { window_id } | Screenshot { window_id } => {
@@ -723,7 +698,6 @@ impl Desktop {
         }
     }
 
-    /// Окно после действия. Если модель его уже видела, хватит изменений.
     fn progress(&mut self, snapshot: Snapshot) -> Result<Observation> {
         let id = snapshot.window.id;
         let brief = match &self.known {
@@ -760,15 +734,12 @@ impl Desktop {
         let before = windows(driver)?;
         let result = driver.call("launch_app", args)?;
         let pid = result["structuredContent"]["pid"].as_u64().unwrap_or(0);
-        // Cold starts on slow machines can take over ten seconds. Poll
-        // the actual window list without repeating the launch request.
         for attempt in 0..70 {
             if attempt != 0 {
                 driver.wait(200);
             }
             let current = windows(driver)?;
-            // Some packaged apps relaunch into a different process. Do not
-            // mistake an unrelated pre-existing window for a successful launch.
+            // Приложения из магазина перезапускаются в другом процессе.
             if let Some(window) = current
                 .iter()
                 .filter(|w| {
@@ -781,7 +752,7 @@ impl Desktop {
                 })
                 .max_by_key(|w| (!before.iter().any(|old| old.id == w.id), w.z))
             {
-                // Драйвер возвращает вперёд прежнее окно, а открытое просили увидеть.
+                // После запуска драйвер возвращает вперёд прежнее окно.
                 if window.focus(driver).is_ok() {
                     self.front = Some(window.id);
                 }
@@ -794,8 +765,6 @@ impl Desktop {
     }
 }
 
-// Only known install locations or a fixed package identity. Never pass a
-// model string, app shortcut command line, URL or unqualified name to Windows.
 fn launch_target(driver: &mut dyn Rpc, app: &str) -> Result<(Value, &'static [&'static str])> {
     let app = app.trim().to_ascii_lowercase();
     let system = std::env::var_os("SystemRoot")

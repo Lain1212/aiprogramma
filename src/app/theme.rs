@@ -1,4 +1,3 @@
-//! Цвета, шрифты и мелкие элементы интерфейса.
 use egui::{
     Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, Response,
     RichText, Stroke, TextStyle, Ui, vec2,
@@ -12,94 +11,109 @@ use std::{
     time::Duration,
 };
 
-/// Цвета одного оформления.
 pub struct Palette {
     pub back: Color32,
     pub side: Color32,
     pub raised: Color32,
+    pub field: Color32,
     pub hover: Color32,
     pub line: Color32,
     pub text: Color32,
     pub weak: Color32,
+    pub accent: Color32,
+    pub on_accent: Color32,
     pub good: Color32,
     pub warn: Color32,
     pub bad: Color32,
     pub link: Color32,
-    /// Фон выделенного текста.
-    mark: Color32,
+    pub serif: bool,
+    selection: Color32,
 }
 
 const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-/// В том же порядке, что и `Look`.
-static PALETTES: [Palette; 4] = [
-    // Графит
-    Palette {
-        back: rgb(0x1f1f1e),
-        side: rgb(0x181817),
-        raised: rgb(0x2b2b29),
-        hover: rgb(0x363633),
-        line: rgb(0x3a3a37),
-        text: rgb(0xe2e0d9),
-        weak: rgb(0xa3a199),
-        good: rgb(0x7fb88a),
-        warn: rgb(0xe0a35c),
-        bad: rgb(0xe07a6a),
-        link: rgb(0x8fb4e0),
-        mark: rgb(0x4a5b70),
-    },
-    // Чёрная
-    Palette {
-        back: rgb(0x0c0c0c),
-        side: rgb(0x000000),
-        raised: rgb(0x1b1b1b),
-        hover: rgb(0x282828),
-        line: rgb(0x2e2e2e),
-        text: rgb(0xe6e6e6),
-        weak: rgb(0x9d9d9d),
-        good: rgb(0x7fb88a),
-        warn: rgb(0xe0a35c),
-        bad: rgb(0xe07a6a),
-        link: rgb(0x8fb4e0),
-        mark: rgb(0x3f5268),
-    },
-    // Полночь
-    Palette {
-        back: rgb(0x171b26),
-        side: rgb(0x10131c),
-        raised: rgb(0x222838),
-        hover: rgb(0x2e364a),
-        line: rgb(0x353f55),
-        text: rgb(0xdee4f0),
-        weak: rgb(0x98a3b8),
-        good: rgb(0x7fc2a0),
-        warn: rgb(0xe3b06a),
-        bad: rgb(0xea8080),
-        link: rgb(0x8db8f5),
-        mark: rgb(0x3d5580),
-    },
-    // Светлая
-    Palette {
-        back: rgb(0xfcfbf8),
-        side: rgb(0xf2f0ea),
-        raised: rgb(0xebe8e0),
-        hover: rgb(0xdfdbd0),
-        line: rgb(0xd5d1c5),
-        text: rgb(0x2a2926),
-        weak: rgb(0x6b6860),
-        good: rgb(0x2f7d46),
-        warn: rgb(0x9a5f0c),
-        bad: rgb(0xb8412c),
-        link: rgb(0x245fae),
-        mark: rgb(0xb7d1f3),
-    },
-];
+static PALETTES: [Palette; 4] = [CLAUDE, CODEX, MIDNIGHT, LIGHT];
+
+const CLAUDE: Palette = Palette {
+    back: rgb(0x262624),
+    side: rgb(0x1f1e1d),
+    raised: rgb(0x30302e),
+    field: rgb(0x30302e),
+    hover: rgb(0x3b3a37),
+    line: rgb(0x43423e),
+    text: rgb(0xf0eee6),
+    weak: rgb(0xaaa79c),
+    accent: rgb(0xc96442),
+    on_accent: rgb(0xffffff),
+    good: rgb(0x86bd8f),
+    warn: rgb(0xe0a35c),
+    bad: rgb(0xe88571),
+    link: rgb(0x8fb4e0),
+    serif: true,
+    selection: rgb(0x4a5b70),
+};
+
+const CODEX: Palette = Palette {
+    back: rgb(0x181818),
+    side: rgb(0x202020),
+    raised: rgb(0x2b2b2b),
+    field: rgb(0x282828),
+    hover: rgb(0x353535),
+    line: rgb(0x383838),
+    text: rgb(0xededed),
+    weak: rgb(0xa0a0a0),
+    accent: rgb(0xf2f2f2),
+    on_accent: rgb(0x181818),
+    good: rgb(0x5fc27e),
+    warn: rgb(0xe3a857),
+    bad: rgb(0xf0806f),
+    link: rgb(0x7ab7ff),
+    serif: false,
+    selection: rgb(0x3f5268),
+};
+
+const MIDNIGHT: Palette = Palette {
+    back: rgb(0x171b26),
+    side: rgb(0x10131c),
+    raised: rgb(0x222838),
+    field: rgb(0x1e2433),
+    hover: rgb(0x2e364a),
+    line: rgb(0x353f55),
+    text: rgb(0xdee4f0),
+    weak: rgb(0x9ba6bb),
+    accent: rgb(0x8aabf7),
+    on_accent: rgb(0x10131c),
+    good: rgb(0x7fc2a0),
+    warn: rgb(0xe3b06a),
+    bad: rgb(0xea8080),
+    link: rgb(0x8db8f5),
+    serif: false,
+    selection: rgb(0x3d5580),
+};
+
+const LIGHT: Palette = Palette {
+    back: rgb(0xfaf9f5),
+    side: rgb(0xf2f0e8),
+    raised: rgb(0xeeebe1),
+    field: rgb(0xffffff),
+    hover: rgb(0xe3dfd2),
+    line: rgb(0xd9d5c8),
+    text: rgb(0x262521),
+    weak: rgb(0x6b6860),
+    accent: rgb(0xc15f3c),
+    on_accent: rgb(0xffffff),
+    good: rgb(0x2f7d46),
+    warn: rgb(0x9a5f0c),
+    bad: rgb(0xb8412c),
+    link: rgb(0x245fae),
+    serif: true,
+    selection: rgb(0xb7d1f3),
+};
 
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
 
-/// Цвета выбранного оформления.
 pub fn c() -> &'static Palette {
     &PALETTES[CURRENT.load(Ordering::Relaxed)]
 }
@@ -135,7 +149,8 @@ pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
     let mac = "/System/Library/Fonts/Supplemental/";
-    let (arial, arial_bold) = (format!("{mac}Arial.ttf"), format!("{mac}Arial Bold.ttf"));
+    let [arial, arial_bold, georgia] =
+        ["Arial", "Arial Bold", "Georgia"].map(|name| format!("{mac}{name}.ttf"));
     if load(&mut fonts, "text", &["segoeui.ttf", &arial]) {
         fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "text".into());
     }
@@ -146,11 +161,15 @@ pub fn install(ctx: &egui::Context) {
     if load(&mut fonts, "bold", &["seguisb.ttf", &arial_bold]) {
         heavy.insert(0, "bold".into());
     }
+    let mut serif = fonts.families[&FontFamily::Proportional].clone();
+    if load(&mut fonts, "serif", &["georgia.ttf", &georgia]) {
+        serif.insert(0, "serif".into());
+    }
     fonts.families.insert(bold(), heavy);
+    fonts.families.insert(FontFamily::Name("serif".into()), serif);
     ctx.set_fonts(fonts);
 }
 
-/// Включает цвета и отступы. Рамку окна Windows красит в тот же тон.
 pub fn apply(ctx: &egui::Context, look: Look) {
     CURRENT.store(look as usize, Ordering::Relaxed);
     let light = look == Look::Light;
@@ -185,11 +204,11 @@ pub fn apply(ctx: &egui::Context, look: Look) {
         v.window_stroke = Stroke::new(1_f32, c().line);
         v.window_corner_radius = CornerRadius::same(12);
         v.menu_corner_radius = CornerRadius::same(12);
-        v.extreme_bg_color = c().side;
+        v.extreme_bg_color = c().field;
         v.faint_bg_color = c().raised;
         v.code_bg_color = c().raised;
         v.hyperlink_color = c().link;
-        v.selection.bg_fill = c().mark;
+        v.selection.bg_fill = c().selection;
         v.selection.stroke = Stroke::new(1_f32, c().text);
         v.override_text_color = None;
         for (w, fill, text) in [
@@ -203,35 +222,41 @@ pub fn apply(ctx: &egui::Context, look: Look) {
             w.weak_bg_fill = fill;
             w.bg_stroke = Stroke::NONE;
             w.fg_stroke = Stroke::new(1_f32, text);
-            w.corner_radius = CornerRadius::same(9);
+            w.corner_radius = CornerRadius::same(8);
             w.expansion = 0.;
         }
         v.widgets.noninteractive.bg_stroke = Stroke::new(1_f32, c().line);
     });
 }
 
-/// Тихая кнопка: фон появляется только под указателем.
-pub fn quiet(ui: &mut Ui, text: impl Into<RichText>, hint: &str) -> Response {
+pub fn ghost(ui: &mut Ui, text: impl Into<egui::WidgetText>, hint: &str) -> Response {
     let response = ui
         .scope(|ui| {
             ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
             ui.spacing_mut().button_padding = vec2(8., 6.);
-            ui.button(text.into().color(c().weak))
+            ui.button(text)
         })
         .inner;
     if hint.is_empty() { response } else { response.on_hover_text(hint) }
 }
 
-/// Один вариант из нескольких.
+pub fn quiet(ui: &mut Ui, text: impl Into<RichText>, hint: &str) -> Response {
+    ghost(ui, text.into().color(c().weak), hint)
+}
+
 pub fn pill<T: PartialEq>(ui: &mut Ui, current: &mut T, value: T, name: &str) {
     let chosen = *current == value;
-    let (fill, text) = if chosen { (c().text, c().side) } else { (c().raised, c().text) };
-    if ui.add(egui::Button::new(RichText::new(name).color(text)).fill(fill)).clicked() {
+    let (fill, edge, text) = if chosen {
+        (c().hover, c().weak.gamma_multiply(0.6), c().text)
+    } else {
+        (Color32::TRANSPARENT, c().line, c().weak)
+    };
+    let button = egui::Button::new(RichText::new(name).color(text)).fill(fill);
+    if ui.add(button.stroke(Stroke::new(1_f32, edge))).clicked() {
         *current = value;
     }
 }
 
-/// Переключатель с пояснением слева.
 pub fn switch(ui: &mut Ui, on: &mut bool, name: &str, about: &str) -> bool {
     let mut response = ui
         .horizontal(|ui| {
@@ -243,12 +268,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool, name: &str, about: &str) -> bool {
                     ui.add(egui::Label::new(weak(about)).wrap().selectable(false));
                 }
             });
-            let (rect, _) = ui.allocate_exact_size(vec2(38., 22.), egui::Sense::hover());
-            let part = ui.ctx().animate_bool(ui.id().with(name), *on);
-            let mix = |from: Color32, to: Color32| from.lerp_to_gamma(to, part);
-            ui.painter().rect_filled(rect, CornerRadius::same(11), mix(c().hover, c().good));
-            let x = egui::lerp(rect.left() + 11. ..=rect.right() - 11., part);
-            ui.painter().circle_filled(egui::pos2(x, rect.center().y), 8., mix(c().weak, c().back));
+            knob(ui, *on, name, egui::Sense::hover());
         })
         .response
         .interact(egui::Sense::click())
@@ -264,9 +284,31 @@ pub fn switch(ui: &mut Ui, on: &mut bool, name: &str, about: &str) -> bool {
     response.changed()
 }
 
-/// Главное действие экрана.
+fn knob(ui: &mut Ui, on: bool, name: &str, sense: egui::Sense) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(38., 22.), sense);
+    let part = ui.ctx().animate_bool(ui.id().with(name), on);
+    let mix = |from: Color32, to: Color32| from.lerp_to_gamma(to, part);
+    ui.painter().rect_filled(rect, CornerRadius::same(11), mix(c().hover, c().accent));
+    let x = egui::lerp(rect.left() + 11. ..=rect.right() - 11., part);
+    ui.painter().circle_filled(egui::pos2(x, rect.center().y), 8., mix(c().weak, c().on_accent));
+    response
+}
+
+pub fn toggle(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
+    let response = knob(ui, *on, name, egui::Sense::click());
+    if response.clicked() {
+        *on = !*on;
+    }
+    let state = *on;
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, state, name)
+    });
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 pub fn primary(ui: &mut Ui, text: &str) -> Response {
-    ui.add(egui::Button::new(RichText::new(text).color(c().side).family(bold())).fill(c().text))
+    let text = RichText::new(text).color(c().on_accent).family(bold());
+    ui.add(egui::Button::new(text).fill(c().accent))
 }
 
 pub fn second(ui: &mut Ui, text: &str) -> Response {
@@ -285,11 +327,18 @@ pub fn title(text: &str, size: f32) -> RichText {
     RichText::new(text).family(bold()).size(size).color(c().text)
 }
 
+pub fn headline(text: &str, size: f32) -> RichText {
+    if c().serif {
+        RichText::new(text).family(FontFamily::Name("serif".into())).size(size).color(c().text)
+    } else {
+        title(text, size)
+    }
+}
+
 pub fn weak(text: impl Into<String>) -> RichText {
     RichText::new(text.into()).color(c().weak).size(13.5)
 }
 
-/// Колонка для чтения посередине окна.
 pub fn column<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
     let width = COLUMN.min(ui.available_width() - 40.);
     let side = ((ui.available_width() - width) / 2.).max(0.);
@@ -306,8 +355,7 @@ pub fn column<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-/// Прокрутка внутри колонки. Колонка не знает своей высоты, поэтому без нижней
-/// границы egui сжал бы содержимое до трёх строк.
+// Колонка не знает своей высоты: без нижней границы egui сожмёт содержимое до трёх строк.
 pub fn scroll(name: &str, height: f32) -> egui::ScrollArea {
     egui::ScrollArea::vertical().id_salt(name).max_height(height).min_scrolled_height(height)
 }
@@ -317,7 +365,6 @@ pub fn dot(ui: &mut Ui, color: Color32) {
     ui.painter().circle_filled(rect.center(), 4., color);
 }
 
-/// Стрелка раскрытия: поворачивается вместе с содержимым, от 0 до 1.
 fn caret(ui: &mut Ui, openness: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(10., 10.), egui::Sense::hover());
     let turn = egui::emath::Rot2::from_angle(openness * std::f32::consts::FRAC_PI_2);
@@ -325,8 +372,6 @@ fn caret(ui: &mut Ui, openness: f32) {
     ui.painter().add(egui::Shape::line(points.to_vec(), Stroke::new(1.5_f32, c().weak)));
 }
 
-/// Строка, под которой по нажатию плавно раскрывается содержимое.
-/// Возвращает новое состояние, если его только что поменяли.
 pub fn unfold(
     ui: &mut Ui,
     name: &str,
@@ -359,8 +404,6 @@ pub fn unfold(
     clicked.then(|| state.is_open())
 }
 
-/// Три точки, по которым бежит волна. Кадров меньше, чем у обычного кружка:
-/// видеокарта в это время занята моделью.
 pub fn busy(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(20., 14.), egui::Sense::hover());
     let time = ui.input(|i| i.time);
@@ -372,7 +415,6 @@ pub fn busy(ui: &mut Ui) {
     ui.ctx().request_repaint_after(Duration::from_millis(66));
 }
 
-/// Подпись, которая не мешает нажимать на строку целиком.
 pub fn caption(ui: &mut Ui, text: RichText) {
     ui.add(egui::Label::new(text).truncate().selectable(false));
 }

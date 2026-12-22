@@ -1,8 +1,3 @@
-//! Интернет для модели: поиск и чтение страниц.
-//!
-//! Страницы открывают поисковые сервисы, а не этот компьютер. Поэтому адрес,
-//! который придумала модель, не попадёт в домашнюю сеть и не увидит входов
-//! пользователя на сайты. Сервисы работают без ключа и регистрации.
 use crate::text;
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::blocking::Client;
@@ -10,13 +5,11 @@ use serde_json::{Value, json};
 use std::{io::Read, time::Duration};
 
 const EXA: &str = "https://mcp.exa.ai/mcp";
-/// Запасной, если первый не ответил.
 const PARALLEL: &str = "https://search.parallel.ai/mcp";
 const LIMIT: &str = "Бесплатный лимит поиска исчерпан. Попробуйте позже";
 const RESULTS: usize = 5;
 const SNIPPET: usize = 500;
-/// Сколько символов страницы отдаётся за один раз.
-const PAGE: usize = 8000;
+const PAGE_CHARS: usize = 8000;
 
 #[derive(Debug, PartialEq)]
 struct Found {
@@ -26,7 +19,6 @@ struct Found {
     text: String,
 }
 
-/// Вызов инструмента MCP одним запросом, без сеанса.
 fn call(service: &str, tool: &str, arguments: Value) -> Result<String> {
     let client = Client::builder()
         .user_agent(concat!("LocalPC-Agent/", env!("CARGO_PKG_VERSION")))
@@ -51,7 +43,6 @@ fn call(service: &str, tool: &str, arguments: Value) -> Result<String> {
     unpack(&body)
 }
 
-/// Текст ответа MCP: обычный JSON либо поток событий.
 fn unpack(body: &str) -> Result<String> {
     let data = if body.trim_start().starts_with('{') {
         body.trim()
@@ -126,7 +117,6 @@ fn date(text: &str) -> Option<String> {
     Some(day.format("%d.%m.%Y").to_string())
 }
 
-/// Одна строка без разметки: чужие заголовки и таблицы не ломают список.
 fn plain(text: &str, limit: usize) -> String {
     let words: Vec<_> = text.split_whitespace().collect();
     let line: String =
@@ -160,7 +150,6 @@ pub fn search(query: &str) -> Result<String> {
             let request = json!({"objective":query,"search_queries":[query]});
             match call(PARALLEL, "web_search", request) {
                 Ok(answer) => read_parallel(&answer),
-                // Причина основного сервиса важнее.
                 Err(second) => return Err(first.err().unwrap_or(second)),
             }
         }
@@ -172,7 +161,6 @@ pub fn search(query: &str) -> Result<String> {
     })
 }
 
-/// Адрес обычного сайта. Локальные адреса сервисам всё равно недоступны.
 pub fn address(url: &str) -> Result<String> {
     let url = url.trim().trim_matches(['<', '>', '"']);
     let url = if url.contains("://") { url.to_owned() } else { format!("https://{url}") };
@@ -189,19 +177,20 @@ pub fn address(url: &str) -> Result<String> {
     Ok(parsed.to_string())
 }
 
-/// Встречался ли адрес в тексте. Адрес, которого никто не давал, модель могла
-/// собрать сама, в том числе спрятав в него чужие данные.
 pub fn mentioned(url: &str, text: &str) -> bool {
     let text = text.to_lowercase();
     [url.to_owned(), address(url).unwrap_or_default()].iter().any(|url| {
         let url = url.trim().to_lowercase();
         let url = url.trim_start_matches("https://").trim_start_matches("http://");
         let url = url.trim_start_matches("www.").trim_end_matches('/');
-        !url.is_empty() && text.contains(url)
+        let whole = |at: usize| {
+            let before = text[..at].trim_end_matches("www.");
+            !before.ends_with(|c: char| c.is_alphanumeric() || c == '-' || c == '.')
+        };
+        !url.is_empty() && text.match_indices(url).any(|(at, _)| whole(at))
     })
 }
 
-/// Короткое имя сайта для карточки в переписке.
 pub fn site(url: &str) -> String {
     reqwest::Url::parse(url)
         .ok()
@@ -212,8 +201,8 @@ pub fn site(url: &str) -> String {
 pub fn page(url: &str, part: usize) -> Result<String> {
     let url = address(url)?;
     let part = part.clamp(1, 100);
-    let offset = (part - 1) * PAGE;
-    let request = json!({"urls":[url],"maxCharacters":PAGE,"offset":offset});
+    let offset = (part - 1) * PAGE_CHARS;
+    let request = json!({"urls":[url],"maxCharacters":PAGE_CHARS,"offset":offset});
     let first = call(EXA, "web_fetch_exa", request);
     if let Ok(answer) = &first
         && !answer.trim().is_empty()
@@ -225,12 +214,11 @@ pub fn page(url: &str, part: usize) -> Result<String> {
     match (answer, first) {
         (Ok(found), _) if !found.is_empty() => {
             let whole = &found[0].text;
-            let piece: String = whole.chars().skip(offset).take(PAGE).collect();
+            let piece: String = whole.chars().skip(offset).take(PAGE_CHARS).collect();
             ensure!(!piece.is_empty(), "Страница закончилась раньше");
-            let more = whole.chars().nth(offset + PAGE).is_some();
+            let more = whole.chars().nth(offset + PAGE_CHARS).is_some();
             Ok(format!("# {}\nURL: {url}\n\n{piece}{}", found[0].title, next(more, part)))
         }
-        // Первая ошибка понятнее: сервис уже попробовал открыть страницу.
         (_, Err(e)) | (Err(e), _) => Err(e),
         _ => bail!("Страница не открылась"),
     }
@@ -244,7 +232,6 @@ fn next(more: bool, part: usize) -> String {
     }
 }
 
-/// Подсказку сервиса про его собственный инструмент заменяем своей.
 fn trim_page(answer: &str, part: usize) -> String {
     if answer.contains("\n[Offset ") && answer.contains(" is past the end of this page") {
         return "Страница закончилась раньше, этой части нет.".into();
@@ -308,6 +295,8 @@ mod tests {
         assert!(mentioned("https://example.com/", text));
         assert!(!mentioned("https://habr.com/ru/1?data=secret", text));
         assert!(!mentioned("https://evil.com/", text) && !mentioned("", text));
+        assert!(!mentioned("https://evil.com", "Смотри notevil.com и my.evil.com"));
+        assert!(mentioned("https://evil.com", "Смотри www.evil.com"));
         assert!(mentioned("https://a.ru/x_%28y%29", "1. [A](https://a.ru/x_%28y%29)"));
     }
 
@@ -319,11 +308,9 @@ mod tests {
         assert!(trim_page("# T\n\n[Offset 8000 is past the end of this page, which has 172 characters.]", 2).contains("закончилась"));
     }
 
-    /// Настоящие сервисы: в сборке не проверяется, чтобы она не зависела от сети.
     #[test]
     #[ignore = "Needs the internet"]
     fn live_search_and_page() {
-        // Каждый сервис отдельно: запасной не должен скрывать поломку основного.
         let query = "официальный сайт игрового движка Unity документация";
         let request = json!({"query":query,"objective":query,"numResults":RESULTS});
         let exa = call(EXA, "web_search_exa", request).map(|a| read_exa(&a).len());

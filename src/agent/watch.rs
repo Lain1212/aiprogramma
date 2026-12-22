@@ -1,34 +1,25 @@
-//! Следит, чтобы модель не ходила по кругу. Маленькая модель легко копирует
-//! свой прошлый вызов с крошечной правкой и десятки раз получает одно и то же.
 use crate::storage::ToolCall;
 use std::{
     collections::HashSet,
     hash::{DefaultHasher, Hash, Hasher},
 };
 
-/// Шагов подряд без новых сведений: сначала замечание, потом остановка.
 const WARN: usize = 3;
 const STOP: usize = 6;
-/// Шагов подряд, когда модель только смотрит и ничего не меняет.
 const CHECK: usize = 12;
 const LIMIT: usize = 36;
-/// В коротком результате вроде «Готово» судить о новизне не по чему.
 const FEW: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Advice {
     Go,
-    /// Давно нет результата: напомнить задачу.
     Check,
-    /// Сведения повторяются: просить сменить способ.
     Warn,
-    /// Пора объясниться с пользователем.
     Stop,
 }
 
 #[derive(Default)]
 pub struct Watch {
-    /// Слова из всех прошлых результатов.
     seen: HashSet<u64>,
     last: String,
     stale: usize,
@@ -36,7 +27,6 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// `changed` — шаг что-то сделал, а не только посмотрел.
     pub fn step(&mut self, call: &ToolCall, result: &str, changed: bool) -> Advice {
         let text = format!("{} {}", call.name, call.arguments);
         let near = alike(&text, &self.last) > 0.85;
@@ -79,7 +69,6 @@ fn words(text: &str) -> impl Iterator<Item = u64> {
     })
 }
 
-/// Какая доля текста совпадает с начала и с конца.
 fn alike(a: &str, b: &str) -> f32 {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     let short = a.len().min(b.len());
@@ -125,19 +114,16 @@ mod tests {
     #[test]
     fn honest_work_is_not_disturbed() {
         let mut watch = Watch::default();
-        // Похожие вызовы, но каждый раз новое содержимое.
         for i in 0..11 {
             let text: String = (0..20).map(|w| format!("слово{i}x{w} ")).collect();
             let args = format!("{{\"path\":\"C:\\\\Проект\\\\src\\\\часть{i}.rs\"}}");
             assert_eq!(watch.step(&call("read_file", args), &text, false), Advice::Go, "{i}");
         }
-        // Команды без вывода тоже не повод для тревоги.
         let mut watch = Watch::default();
         for i in 0..11 {
             let args = format!("Copy-Item a{i} b{i}");
             assert_eq!(watch.step(&call("run_command", args), "Готово, код 0\n(вывода нет)", false), Advice::Go);
         }
-        // Правка и сборка с теми же ошибками — обычная отладка.
         let mut watch = Watch::default();
         let errors = "error in main.rs line ten: expected semicolon found brace";
         for i in 0..20 {

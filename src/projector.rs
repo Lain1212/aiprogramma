@@ -1,4 +1,3 @@
-//! Подбор модуля зрения (mmproj) к модели.
 use crate::{
     download::{self, Asset},
     model::{header, number, skip},
@@ -57,8 +56,6 @@ fn matches_name(stem: &str, family: &Family) -> bool {
     if matches!(quant, "bf16" | "fp16" | "f16" | "f32") {
         return true;
     }
-    // IQ2_XS, Q4_K_M, Q8_0 and related quantizations. Do not ignore
-    // unrecognized model variants or treat part of a size as a match.
     quant
         .strip_prefix("iq")
         .or_else(|| quant.strip_prefix('q'))
@@ -91,8 +88,6 @@ fn model_family(path: &Path) -> Option<(&'static Family, PathBuf)> {
         if count > 1024 || !(1..=count).contains(&index.parse().ok()?) {
             return None;
         }
-        // Only the first shard carries the full model metadata. model::inspect
-        // validates the complete set of shards before the server starts.
         first = path.with_file_name(format!("{prefix}-00001-of-{total}.{ext}"));
         base = prefix;
     }
@@ -121,8 +116,6 @@ fn string(r: &mut impl Read) -> Result<String> {
     Ok(String::from_utf8(bytes)?.to_ascii_lowercase())
 }
 
-// Inspect just the identifying keys, never tokenizer arrays or weights on the
-// UI thread. Both variants project to 2048, so that dimension alone is unsafe.
 fn compatible(path: &Path, family: &Family, projector: bool) -> Result<bool> {
     ensure!(plain_file(path));
     let (mut r, len) = header(path)?;
@@ -178,7 +171,6 @@ fn vision_dir() -> PathBuf {
     paths::root().join("Vision")
 }
 
-/// Модуль зрения для известной модели, который можно скачать.
 pub fn downloadable(model: &Path) -> Option<&'static Asset<'static>> {
     let (family, first) = model_family(model)?;
     compatible(&first, family, false).unwrap_or(false).then_some(&family.projector)
@@ -200,7 +192,6 @@ struct Card {
     embedding: Option<u64>,
 }
 
-/// Основные сведения из начала GGUF, без словаря и весов.
 fn card(path: &Path) -> Result<Card> {
     let (mut r, _) = header(path)?;
     number(&mut r, 8)?;
@@ -212,7 +203,6 @@ fn card(path: &Path) -> Result<Card> {
         match (key.as_str(), ty) {
             ("general.architecture", 8) => card.clip = string(&mut r)? == "clip",
             ("general.name", 8) => card.name = string(&mut r)?.replace([' ', '_'], "-"),
-            // Модули для картинок и звука называют размер по-разному.
             (k, 4) if k.ends_with("projection_dim") || k.ends_with(".embedding_length") => {
                 let n = number(&mut r, 4)?;
                 if k.ends_with("projection_dim") || !k.starts_with("clip.") {
@@ -233,8 +223,6 @@ fn card(path: &Path) -> Result<Card> {
     Ok(card)
 }
 
-/// Модуль рядом с моделью. Чужой не берётся: размер должен совпасть, а если
-/// подходящих несколько, то и название.
 fn sibling(model: &Path) -> Option<PathBuf> {
     let own = card(model).ok()?;
     let mut found: Vec<(PathBuf, Card)> = Vec::new();
@@ -254,12 +242,10 @@ fn sibling(model: &Path) -> Option<PathBuf> {
     if found.len() > 1 && !own.name.is_empty() {
         found.retain(|(_, c)| c.name == own.name);
     }
-    // Варианты одного модуля отличаются только точностью.
     let same = found.iter().all(|(_, c)| c.name == found[0].1.name);
     found.into_iter().next().filter(|_| same).map(|(path, _)| path)
 }
 
-/// Выбранный пользователем модуль, иначе подходящий рядом с моделью или в папке Vision.
 pub fn choose(model: &Path, configured: &str) -> Option<PathBuf> {
     let configured = Path::new(configured.trim());
     if configured.is_file() && allowed(model, configured) {
@@ -287,7 +273,6 @@ fn known(model: &Path) -> Option<PathBuf> {
     all.into_iter().next()
 }
 
-/// Отсекает только заведомо чужой модуль. Остальное проверит llama.cpp.
 fn allowed(model: &Path, projector: &Path) -> bool {
     let Some((family, _)) = model_family(model) else {
         return true;
@@ -300,7 +285,6 @@ fn allowed(model: &Path, projector: &Path) -> bool {
 mod tests {
     use super::*;
 
-    /// Маленький GGUF с нужными полями.
     fn gguf(path: &Path, fields: &[(&str, Result<u32, &str>)]) {
         let mut b = b"GGUF".to_vec();
         b.extend(3u32.to_le_bytes());
@@ -356,7 +340,6 @@ mod tests {
         let mine = dir.join("mmproj-F16.gguf");
         clip(&mine, "Whatever", 2560);
         assert_eq!(choose(&model, ""), Some(mine.clone()));
-        // Второй подходящий по размеру: решает название.
         let exact = dir.join("mmproj-my.gguf");
         clip(&exact, "My_Model", 2560);
         assert_eq!(choose(&model, ""), Some(exact));

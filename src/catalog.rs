@@ -1,4 +1,3 @@
-//! Модели, которые можно поставить одной кнопкой. Любую другую GGUF можно выбрать файлом.
 use crate::{download, download::Asset, monitor::ResourceSnapshot, paths, runtime::Outbox};
 use anyhow::{Context, Result};
 use std::{
@@ -9,10 +8,8 @@ use std::{
 pub struct Item {
     pub title: &'static str,
     pub about: &'static str,
-    /// Сколько видеопамяти нужно, чтобы поместиться целиком, ГиБ.
     pub card: f64,
     folder: &'static str,
-    /// Первым идёт файл самой модели.
     files: &'static [Asset<'static>],
 }
 
@@ -121,8 +118,6 @@ impl Item {
     }
 }
 
-/// Самая сильная модель, которая поместится в видеокарту целиком. Та, что
-/// помещается частично, умнее, но процессор загружен полностью, а ждать дольше.
 pub fn recommended(pc: &ResourceSnapshot) -> usize {
     let vram = pc.vram_total_gib.unwrap_or(0.);
     ITEMS.iter().rposition(|item| item.card <= vram).unwrap_or(0)
@@ -135,7 +130,6 @@ mod tests {
     #[test]
     fn catalogue_is_pinned() {
         for f in ITEMS.iter().flat_map(|i| i.files) {
-            // Закреплённая ревизия, а не ветка main: содержимое не подменится.
             let revision = f.url.split("/resolve/").nth(1).unwrap().split('/').next().unwrap();
             assert!(f.url.starts_with("https://huggingface.co/") && f.url.ends_with(f.name));
             assert_eq!((revision.len(), f.sha256.len()), (40, 64), "{}", f.name);

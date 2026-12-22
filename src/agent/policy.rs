@@ -1,18 +1,13 @@
-//! Что можно делать без вопросов, что с разрешения, а о чём спрашивать всегда.
-//! Это страховка от ошибок модели, а не песочница: команды выполняются
-//! с правами пользователя.
+use crate::paths::{desktop, home};
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Risk {
-    /// Ничего не меняет и не трогает личное.
     Free,
     Ask,
-    /// Спрашивать даже в режиме «Сам».
     Danger(&'static str),
 }
 
-/// Папки, которые пользователь и так открыл для работы.
 #[derive(Clone, Debug)]
 pub struct Places {
     pub workspace: PathBuf,
@@ -20,25 +15,7 @@ pub struct Places {
     system: Vec<PathBuf>,
 }
 
-pub fn home() -> PathBuf {
-    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-}
-
-pub fn desktop() -> PathBuf {
-    // OneDrive переносит рабочий стол к себе.
-    let cloud = std::env::var_os("OneDrive").map(PathBuf::from);
-    cloud
-        .into_iter()
-        .chain([home()])
-        .flat_map(|p| [p.join("Desktop"), p.join("Рабочий стол")])
-        .find(|p| p.is_dir())
-        .unwrap_or_else(home)
-}
-
 impl Places {
-    /// `pictures` — отдельная папка для картинок, если пользователь её выбрал.
     pub fn new(workspace: &str, pictures: &str) -> Self {
         let chosen = Path::new(workspace.trim());
         let workspace =
@@ -64,7 +41,9 @@ impl Places {
         let real = real(path);
         if secret(path) || secret(&real) {
             Risk::Danger("Здесь могут лежать пароли или ключи")
-        } else if self.open.iter().any(|p| inside(&real, p)) {
+        } else if self.open.iter().any(|p| inside(&real, p))
+            || inside(&real, &crate::paths::plugins())
+        {
             Risk::Free
         } else {
             Risk::Ask
@@ -78,6 +57,9 @@ impl Places {
         }
         if self.system.iter().any(|p| inside(&real, p)) {
             return Risk::Danger("Это системная папка");
+        }
+        if inside(&real, &crate::paths::plugins()) {
+            return Risk::Danger("Меняет плагин, по инструкциям которого работает модель");
         }
         let parts = lower(&real).join("/");
         if ["programs/startup", "windowspowershell", "documents/powershell"]
@@ -94,24 +76,56 @@ impl Places {
     }
 }
 
-/// Переписка, настройки и журнал приложения. Модели там искать нечего: своя же
-/// старая переписка сбивает её с толку. Картинки из чата не в счёт.
 pub fn inner(path: &Path) -> bool {
     let (path, data) = (real(path), crate::paths::data());
     inside(&path, &data) && !inside(&path, &data.join("images"))
 }
 
-/// То же для текста команды.
-pub fn pries(script: &str) -> bool {
-    let script = script.to_lowercase().replace('/', "\\").replace("\\\\", "\\");
-    let data = crate::paths::data().to_string_lossy().to_lowercase().replace('/', "\\");
-    let inside = |s: &str| !s.starts_with("\\images");
-    script.contains("data\\chats") || script.split(&data).skip(1).any(inside)
+fn flat(text: &str) -> String {
+    text.to_lowercase().replace('/', "\\").replace("\\\\", "\\")
 }
 
-/// Пользователь сам назвал эту папку.
+const VIEWERS: [&str; 7] = ["cat", "dir", "gc", "get-childitem", "get-content", "ls", "type"];
+
+pub fn foreign(script: &str, dir: &Path) -> bool {
+    let plugins = crate::paths::plugins();
+    let script = flat(script);
+    let mentions = script.contains(&flat(&plugins.to_string_lossy()))
+        || script
+            .split("plugins\\")
+            .skip(1)
+            .any(|rest| rest.split('\\').nth(1).is_some_and(|part| part.starts_with("files")));
+    let first = script.split_whitespace().next().unwrap_or("");
+    let views = VIEWERS.contains(&first)
+        && !script.contains([';', '|', '&', '$', '(', '{', '`', '>', '\n']);
+    !views && (mentions || inside(&real(dir), &plugins))
+}
+
+const OWN: [&str; 5] = ["chats", "llama-server.log", "memory.md", "settings.json", "update"];
+
+pub fn pries(script: &str, dir: &Path) -> bool {
+    let script = flat(script);
+    let data = flat(&crate::paths::data().to_string_lossy());
+    let inside = |s: &str| !s.starts_with("\\images");
+    script.contains("data\\chats") || script.split(&data).skip(1).any(inside) || relative(&script, dir)
+}
+
+fn relative(script: &str, dir: &Path) -> bool {
+    let root = crate::paths::root();
+    let name = root.file_name().map(|name| flat(&name.to_string_lossy()));
+    let entered = name.is_some_and(|name| script.contains(&name)).then_some(root);
+    script.match_indices("data\\").any(|(at, found)| {
+        let ours = OWN.iter().any(|name| script[at + found.len()..].starts_with(name));
+        let edge = |c: char| c.is_whitespace() || "'\"`=(,;|&<>".contains(c);
+        let before = script[..at].rsplit(edge).next().unwrap_or("");
+        let folder = format!("{before}data").replace('\\', std::path::MAIN_SEPARATOR_STR);
+        ours && [Some(dir), entered].into_iter().flatten().any(|base| inner(&base.join(&folder)))
+    })
+}
+
 pub fn invited(messages: &[crate::storage::ChatMessage]) -> bool {
-    messages.iter().any(|m| m.role == crate::storage::Role::User && pries(&m.content))
+    let root = crate::paths::root();
+    messages.iter().any(|m| m.role == crate::storage::Role::User && pries(&m.content, root))
 }
 
 fn lower(path: &Path) -> Vec<String> {
@@ -121,7 +135,6 @@ fn lower(path: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Настоящее место с учётом ссылок. Для ещё не созданного файла — место его папки.
 fn real(path: &Path) -> PathBuf {
     let mut rest = Vec::new();
     let mut base = path;
@@ -188,7 +201,6 @@ fn secret(path: &Path) -> bool {
         )
 }
 
-/// Простые команды, которые только показывают сведения.
 const SAFE: &[&str] = &[
     "get-date",
     "get-process",
@@ -290,7 +302,6 @@ pub fn command(text: &str) -> Risk {
     {
         return Risk::Danger("Команда удаляет файлы без корзины");
     }
-    // Любой разделитель или подстановка может скрывать вторую команду.
     let plain = t.chars().all(|c| c.is_alphanumeric() || " -_./:".contains(c));
     let first = t.split_whitespace().next().unwrap_or("");
     if plain && !t.contains("//") && SAFE.contains(&first) { Risk::Free } else { Risk::Ask }
@@ -341,8 +352,61 @@ mod tests {
     }
 
     #[test]
+    fn code_from_plugins_always_needs_permission() {
+        let (temp, plugins) = (std::env::temp_dir(), crate::paths::plugins());
+        let skill = plugins.join("pdf").join("files").join("skills");
+        let script = skill.join("run.py");
+        for bad in [
+            format!("python '{}'", script.display()),
+            format!("cd {}; python run.py", skill.display()),
+            format!("Get-Content '{}' | python -", script.display()),
+            r"python ..\Plugins\pdf\files\skills\run.py".into(),
+            "sh $HOME/App/plugins/pdf/files/run.sh".into(),
+        ] {
+            assert!(foreign(&bad, &temp), "{bad}");
+        }
+        assert!(foreign("python run.py", &skill));
+        for ok in [
+            format!("Get-Content '{}'", script.display()),
+            r"python C:\Game\Assets\Plugins\build.py".into(),
+            "python run.py".into(),
+        ] {
+            assert!(!foreign(&ok, &temp), "{ok}");
+        }
+        let places = Places::new("", "");
+        assert_eq!(places.read(&script), Risk::Free);
+        assert!(matches!(places.write(&script), Risk::Danger(_)));
+    }
+
+    #[test]
+    fn own_files_are_recognized_by_a_relative_path() {
+        let root = crate::paths::root();
+        let name = root.file_name().unwrap().to_string_lossy().into_owned();
+        for own in ["settings.json", "memory.md", "llama-server.log", "Update/previous.exe"] {
+            for path in [format!("Data/{own}"), format!(r".\Data\{own}"), format!("'data/{own}'")] {
+                assert!(pries(&format!("Get-Content {path}"), root), "{path}");
+                assert!(!pries(&format!("Get-Content {path}"), &std::env::temp_dir()), "{path}");
+            }
+            let below = format!("cat {name}/Data/{own}");
+            assert!(pries(&below, root.parent().unwrap()), "{below}");
+            let entered = format!("cd ~/{name}; cat Data/{own}");
+            assert!(pries(&entered, &std::env::temp_dir()), "{entered}");
+        }
+        for ok in [
+            "Get-Content Data/table.csv",
+            "Get-Content src/data/settings.json",
+            "Get-Content mydata/settings.json",
+            r"Get-Content D:\Проект\data\settings.json",
+            "Get-ChildItem Data/images",
+        ] {
+            assert!(!pries(ok, root), "{ok}");
+        }
+    }
+
+    #[test]
     fn the_app_does_not_read_its_own_chats() {
         let data = crate::paths::data();
+        let temp = std::env::temp_dir();
         assert!(inner(&data) && inner(&data.join("chats/a.json")));
         assert!(!inner(&data.join("images/a.png")) && !inner(crate::paths::root()));
         for bad in [
@@ -350,10 +414,10 @@ mod tests {
             "cat 'D:/App/Data/chats/1.json'",
             format!("dir {}", data.display()).as_str(),
         ] {
-            assert!(pries(bad), "{bad}");
+            assert!(pries(bad, &temp), "{bad}");
         }
         for ok in ["Get-ChildItem D:\\Data", format!("dir {}", data.join("images").display()).as_str()] {
-            assert!(!pries(ok), "{ok}");
+            assert!(!pries(ok, &temp), "{ok}");
         }
     }
 
@@ -377,7 +441,6 @@ mod tests {
         assert!(matches!(places.write(&at("elsewhere/x")), Risk::Danger(_)));
         #[cfg(unix)]
         {
-            // Ссылка из рабочей папки наружу не расширяет доступ.
             std::os::unix::fs::symlink(dir.join("work2"), dir.join("work/link")).unwrap();
             assert_eq!(places.read(&at("work/link/b.txt")), Risk::Ask);
         }

@@ -1,6 +1,3 @@
-//! A task/window grant can skip prompts for a small set of editor gestures.
-//! HWND, PID, task, freshness and actual dispatch remain the desktop adapter's
-//! responsibility. This policy sees only the typed action and Qwen observations.
 use super::{DesktopAction, desktop::Button};
 use serde_json::Value;
 
@@ -81,8 +78,6 @@ impl Editor {
         match key.as_str() {
             "enter" | "return" | "tab" | "shift+tab" | "ctrl+b" | "ctrl+i" | "ctrl+u" => true,
             "f7" => self == Self::Sandbox,
-            // In spreadsheets Ctrl+Shift+PageUp/PageDown extends the
-            // selection across sheets rather than cells of one document.
             "pageup" | "pagedown" | "shift+pageup" | "shift+pagedown" => true,
             _ => {
                 let movement = key.strip_prefix("ctrl+").unwrap_or(&key);
@@ -94,8 +89,6 @@ impl Editor {
 }
 
 fn plain_text(text: &str) -> bool {
-    // Test every line and every tab-delimited cell. Restrict signs at the
-    // start rather than assuming a localized formula uses '=' exclusively.
     !text.trim().is_empty()
         && text.chars().count() <= 4096
         && text
@@ -142,10 +135,7 @@ impl Rect {
     }
 }
 
-/// Calc's SALFRAME uses a partial MSAA fallback in Qwen 0.33.1. It exposes
-/// scrollbars in screen coordinates, not cells. A single pair of adjacent
-/// bars and the sheet tabs bound an ordinary unsplit sheet. No guessed
-/// absolute pixels or reliance on localized names. Refuse ambiguous layouts.
+// В Calc драйвер 0.33.1 видит только полосы прокрутки и ярлыки листов, ячейки лежат между ними.
 fn calc_cell(elements: &[Value], surface: &Value, x: u32, y: u32) -> Option<()> {
     let bounds = &surface["window_bounds"];
     let frame = Rect::from_element(&surface["window_surface"])?;
@@ -163,9 +153,7 @@ fn calc_cell(elements: &[Value], surface: &Value, x: u32, y: u32) -> Option<()> 
     {
         return None;
     }
-    // Qwen scales both axes by the original bitmap width ratio. Its DWM
-    // capture can crop a pixel per edge before scaling. Stay clear of
-    // neighboring controls for both possible origins and rounding.
+    // Драйвер масштабирует обе оси по ширине и может срезать пиксель с каждого края окна.
     let x = frame.x + (i64::from(x) * frame.w + sw / 2) / sw;
     let y = frame.y + (i64::from(y) * frame.w + sw / 2) / sw;
     let mut bars = elements
@@ -204,7 +192,6 @@ fn calc_cell(elements: &[Value], surface: &Value, x: u32, y: u32) -> Option<()> 
         .then_some(())
 }
 
-/// Главное окно знакомого редактора без открытых поверх него диалогов.
 pub fn editor(app: &str, title: &str, surface: &Value) -> bool {
     Editor::identify(app, title, surface).is_some()
 }
@@ -313,8 +300,6 @@ mod tests {
         })
     }
 
-    // Relevant geometry from the pinned driver's MSAA projection on Windows,
-    // including the maximized frame offset and reduced PNG dimensions.
     fn sheet() -> Vec<Value> {
         vec![
             json!({"element_index":715,"role":"ScrollBar","frame":{"x":1854,"y":164,"w":17,"h":807}}),

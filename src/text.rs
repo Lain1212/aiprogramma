@@ -1,6 +1,3 @@
-//! Мелкие операции со строками, общие для агента и интерфейса.
-
-/// Не длиннее `n` символов, с многоточием при обрезке.
 pub fn clip(text: &str, n: usize) -> String {
     let mut out: String = text.chars().take(n).collect();
     if out.len() < text.len() {
@@ -9,7 +6,6 @@ pub fn clip(text: &str, n: usize) -> String {
     out
 }
 
-/// Начало и конец текста: у вывода команд важное обычно по краям.
 pub fn clip_middle(text: &str, n: usize) -> String {
     let count = text.chars().count();
     if count <= n {

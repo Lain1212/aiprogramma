@@ -1,4 +1,3 @@
-//! Сколько памяти есть и сколько занято.
 use nvml_wrapper::Nvml;
 use sysinfo::System;
 
@@ -39,7 +38,6 @@ impl ResourceMonitor {
 }
 
 fn init_nvml() -> Option<Nvml> {
-    // Load the installed driver by absolute path, without spawning nvidia-smi.
     let system = std::path::PathBuf::from(std::env::var_os("SystemRoot")?);
     let dll = system.join(r"System32\nvml.dll");
     Nvml::builder()

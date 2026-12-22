@@ -1,5 +1,3 @@
-//! Жизнь llama-server: подготовка, запуск, запросы, восстановление.
-//! Всё идёт в одном фоновом потоке, интерфейс получает готовые события.
 use crate::{
     chat::{self, Delta, Failure, Reply},
     engine, model,
@@ -33,23 +31,18 @@ pub struct Ready {
     pub ctx: usize,
     pub vision: bool,
     pub gpu: bool,
-    /// Сколько процентов модели на видеокарте, если поместилась не вся.
-    /// Остальное считает процессор, и ответы медленнее.
     pub spills: Option<u8>,
 }
 
 #[derive(Debug)]
 pub enum Event {
-    /// Подготовка: что происходит и, если известно, какая часть готова.
     Progress(String, Option<f32>),
     Ready(Ready),
     Delta(Delta),
     Done(Result<Reply, Failure>),
-    /// Поток завершён с ошибкой, новые запросы не принимаются.
     Exited(String),
 }
 
-/// Канал событий, который заодно будит интерфейс.
 #[derive(Clone)]
 pub struct Outbox {
     tx: Sender<Event>,
@@ -76,14 +69,12 @@ pub struct Config {
     pub server: String,
     pub mmproj: String,
     pub context: usize,
-    /// Беречь процессор: меньше потоков, низкий приоритет.
     pub gentle: bool,
 }
 
 struct Request {
     body: Value,
     cancel: Arc<AtomicBool>,
-    /// Только прочитать инструкции и запомнить их на диске.
     warm: bool,
 }
 
@@ -148,8 +139,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         self.cancel();
-        // Большая модель выгружается не мгновенно. Интерфейс этого не ждёт,
-        // а при выходе из программы процесс закроет объект задания Windows.
+        // Без ожидания: большая модель выгружается долго, а процесс закроет объект задания Windows.
         if let Some(worker) = self.worker.take()
             && cfg!(test)
         {
@@ -159,10 +149,8 @@ impl Drop for Session {
 }
 
 const TICK: Duration = Duration::from_millis(100);
-/// Если инструкции читаются быстрее, файл на диске не нужен.
-const WORTH_KEEPING: f32 = 1.5;
+const WORTH_KEEPING_SECS: f32 = 1.5;
 
-/// Ждёт работу, но не дольше, чем до просьбы остановиться.
 async fn unless<T>(stop: &AtomicBool, work: impl Future<Output = T>) -> Option<T> {
     let mut work = Box::pin(work);
     loop {
@@ -175,7 +163,6 @@ async fn unless<T>(stop: &AtomicBool, work: impl Future<Output = T>) -> Option<T
     }
 }
 
-/// Узнаёт поддерживаемые флаги. Заодно проверяет, что все DLL на месте.
 async fn capabilities(exe: &Path, notes: Option<&Notes>, stop: &AtomicBool) -> Result<String> {
     if let Some(text) = notes.and_then(Notes::flags) {
         return Ok(text);
@@ -251,8 +238,6 @@ fn arguments(
         set("--spec-type", "draft-mtp".into());
         set("--spec-draft-n-max", "3".into());
     } else if has("--spec-ngram-mod-n-min") {
-        // Повторы уже написанного: правка файла идёт заметно быстрее,
-        // а обычный текст не замедляется.
         set("--spec-type", "ngram-mod".into());
         set("--spec-ngram-mod-n-min", "12".into());
         set("--spec-ngram-mod-n-max", "32".into());
@@ -266,7 +251,6 @@ fn arguments(
         }
         None => set("--no-mmproj", String::new()),
     }
-    // Кэш прочитанных запросов ускоряет возврат в прошлый чат.
     if has("--cache-ram") {
         set("--cache-ram", if tight { "256" } else { "1024" }.into());
     }
@@ -280,7 +264,7 @@ fn arguments(
     if has("--no-warmup") {
         set("--no-warmup", String::new());
     }
-    // С этого уровня движок пишет, сколько памяти модель заняла на видеокарте.
+    // Ниже этого уровня llama.cpp не пишет, сколько памяти модель заняла на видеокарте.
     if has("--log-verbosity") {
         set("--log-verbosity", "4".into());
     }
@@ -311,10 +295,7 @@ fn tail(path: &Path, start: u64) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Сколько процентов модели на видеокарте, если там не вся. Движок сам решает,
-/// что куда положить, и пишет итог в журнал.
 fn on_card(log: &str) -> Option<u8> {
-    // Слои на видеокарте, слоёв всего, МиБ на видеокарте, МиБ всего.
     let mut loads: Vec<(u32, u32, f64, f64)> = Vec::new();
     for line in log.lines() {
         if let Some((_, rest)) = line.split_once("offloaded ")
@@ -333,13 +314,11 @@ fn on_card(log: &str) -> Option<u8> {
             }
         }
     }
-    // Движок примеряет раскладку несколько раз, верна последняя. Рядом может
-    // грузиться и маленькая черновая модель, она не в счёт.
+    // llama.cpp примеряет раскладку несколько раз, верна последняя. Черновая модель не в счёт.
     let largest = loads.iter().map(|l| l.3).fold(0., f64::max);
     let (done, all, card, total) =
         loads.into_iter().rev().find(|l| l.3 > 0. && l.3 >= largest * 0.9)?;
     let part = card / total;
-    // Словарь остаётся в обычной памяти всегда и на скорость почти не влияет.
     (done < all || part < 0.75).then_some((part * 100.).round() as u8)
 }
 
@@ -353,8 +332,6 @@ fn whole(path: &Path, start: u64) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Причина падения по журналу. Вызывается только после завершения процесса:
-/// у живого сервера те же слова встречаются в обычных предупреждениях.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cause {
     Memory,
@@ -363,6 +340,7 @@ enum Cause {
     Unknown,
 }
 
+// Только после завершения: у живого llama.cpp те же слова есть в обычных предупреждениях.
 fn cause(log: &str) -> Cause {
     let t = log.to_lowercase();
     let any = |words: &[&str]| words.iter().any(|w| t.contains(w));
@@ -392,7 +370,6 @@ fn explain(cause: Cause, model: &Model) -> String {
 fn open_log() -> Result<(PathBuf, File)> {
     let path = paths::log();
     fs::create_dir_all(path.parent().context("Нет папки журнала")?)?;
-    // Журнал не растёт бесконечно.
     if fs::metadata(&path).is_ok_and(|m| m.len() > 4 * 1024 * 1024) {
         let _ = fs::rename(&path, path.with_extension("old.log"));
     }
@@ -424,7 +401,6 @@ struct Server {
 }
 
 impl Server {
-    /// Сохраняет прочитанное моделью в файл или возвращает обратно.
     async fn slot(&self, action: &str, file: &str) -> Result<()> {
         let response = self
             .client
@@ -452,7 +428,6 @@ struct Launcher<'a> {
     stop: &'a AtomicBool,
     tight: bool,
     notes: Option<&'a Notes>,
-    /// Сколько потоков занимать, если компьютер просили беречь.
     gentle: Option<usize>,
 }
 
@@ -529,7 +504,6 @@ async fn supervise(
     let exe = engine::prepare(&config.server, vram >= 1.8, out, stop)?;
     let notes = Notes::open(&exe);
     let help = capabilities(&exe, notes.as_ref(), stop).await?;
-    // Metal на Mac тоже считается видеокартой, это нужно только для разработки.
     let gpu = if engine::has_cuda(&exe) { vram } else if cfg!(target_os = "macos") { ram } else { 0. };
     let mut plans = model.plans(ram, gpu, config.context);
     let on_gpu = plans[0].gpu;
@@ -551,7 +525,6 @@ async fn supervise(
         notes: notes.as_ref(),
         gentle: config.gentle.then(|| (cores() / 2).max(1)),
     };
-    // Ускоритель не поместился: в следующий раз не тратим на него время.
     let give_up = |plan: &Plan| {
         if let Some(notes) = notes.as_ref().filter(|_| plan.draft) {
             notes.give_up_draft(&identity);
@@ -565,7 +538,6 @@ async fn supervise(
             Launch::Ready(server) => server,
             Launch::Stopped => return Ok(()),
             Launch::Failed(Cause::Vision) if vision.is_some() => {
-                // Без зрения модель всё равно полезна.
                 vision = None;
                 continue;
             }
@@ -583,12 +555,10 @@ async fn supervise(
             gpu: plan.gpu,
             spills: if plan.gpu { on_card(&whole(&server.log, server.offset)) } else { None },
         }));
-        // Прочитанное одной моделью не подходит другой и при другом запуске.
         let place = format!("{:?} {} {plan:?} {vision:?}", model.path, model.gib);
         let desk = notes.as_ref().map(|notes| Desk {
             notes,
             place,
-            // Без ускорителя в файле модели сравнивать нечего.
             timing: (model.draft && plan.gpu == on_gpu).then(|| (identity.as_str(), plan.draft)),
         });
         if serve(&mut server, desk.as_ref(), &rx, &mut pending, out, stop).await? {
@@ -599,7 +569,6 @@ async fn supervise(
         index += 1;
     }
     if let Some(notes) = &notes {
-        // Вдруг движок переустановили поверх: в следующий раз проверим его заново.
         notes.forget_flags();
     }
     if pending.is_some() {
@@ -608,14 +577,12 @@ async fn supervise(
     bail!(explain(last, &model))
 }
 
-/// Что записывать в заметки, пока работает этот запуск.
 struct Desk<'a> {
     notes: &'a Notes,
     place: String,
     timing: Option<(&'a str, bool)>,
 }
 
-/// Обслуживает запросы. true — работа закончена, false — сервер упал.
 async fn serve(
     server: &mut Server,
     desk: Option<&Desk<'_>>,
@@ -658,7 +625,6 @@ async fn serve(
                     out.send(Event::Done(Ok(Reply::default())));
                     continue;
                 }
-                // Файл от другой версии или повреждён. Прочитаем заново.
                 Some(Err(_)) => notes.remove(file),
             }
         }
@@ -679,14 +645,13 @@ async fn serve(
             if let Ok(result) = timeout(TICK, &mut stream).await {
                 break result;
             }
-            // Большой запрос на процессоре читается долго, это нормально.
             if moved.get().elapsed().as_secs() > if visible.get() { 300 } else { 1800 } {
                 break Err(Failure::Other("Модель перестала отвечать. Попробуйте ещё раз.".into()));
             }
         };
         drop(stream);
         if matches!(result, Err(Failure::Other(_))) {
-            // Отличаем падение сервера от ошибки одного запроса.
+            // Процесс завершается чуть позже, чем обрывается запрос.
             sleep(TICK * 3).await;
             if server.process.child.try_wait()?.is_some() {
                 if visible.get() {
@@ -699,7 +664,7 @@ async fn serve(
             }
         }
         if let (Some((notes, file)), Ok(reply)) = (&file, &result)
-            && reply.reading > WORTH_KEEPING
+            && reply.reading > WORTH_KEEPING_SECS
             && notes.room()
         {
             let Some(saved) = unless(stop, server.slot("save", notes::PART)).await else {
@@ -759,13 +724,10 @@ mod tests {
             }
             text
         };
-        // Целиком: в обычной памяти только словарь.
         assert_eq!(on_card(&log(33, &[("CPU_Mapped", 700.), ("CUDA0", 5000.)])), None);
-        // Все слои на видеокарте, но эксперты большой модели остались в памяти.
         let split = log(33, &[("CPU_Mapped", 8000.), ("CUDA_Host", 7000.), ("CUDA0", 10000.)]);
         assert_eq!(on_card(&split), Some(40));
         assert_eq!(on_card(&log(20, &[("CPU_Mapped", 2000.), ("CUDA0", 3000.)])), Some(60));
-        // Пробная раскладка не в счёт.
         assert_eq!(on_card(&(split + &log(33, &[("CUDA0", 25000.)]))), None);
         let draft = log(2, &[("CUDA0", 300.)]);
         assert_eq!(on_card(&(log(20, &[("CPU_Mapped", 2000.), ("CUDA0", 3000.)]) + &draft)), Some(60));
@@ -820,7 +782,6 @@ mod tests {
         }
     }
 
-    /// Настоящий сервер: зрение, остановка ответа, повторный запрос из кэша.
     #[test]
     #[ignore = "Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
     fn real_server_streams_stops_and_reuses_the_prompt() {
@@ -840,15 +801,12 @@ mod tests {
         let (text, reply) = done(&rx);
         let reply = reply.unwrap();
         println!("{text} {reply:?}");
-        // Самая маленькая модель ошибается даже в сложении, важны только ответ и кэш.
         assert!(!text.is_empty() && reply.cached_tokens > 200);
     }
 
-    /// Инструкции, прочитанные один раз, после перезапуска берутся с диска.
     #[test]
     #[ignore = "Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
     fn real_server_remembers_instructions_after_a_restart() {
-        // Каждый раз новые, чтобы файл не остался от прошлой проверки.
         let system = format!("Проверка {}. {}", uuid::Uuid::new_v4(), "Отвечай кратко. ".repeat(400));
         let mut times = Vec::new();
         for _ in 0..2 {

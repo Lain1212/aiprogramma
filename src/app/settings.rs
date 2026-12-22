@@ -1,4 +1,3 @@
-//! Настройки. Всё уже настроено, сюда заходят, только если хочется иначе.
 use super::{App, Kind, Tab, theme};
 use crate::{
     paths, platform, presence,
@@ -26,7 +25,6 @@ fn pills<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, options: &[(T, &str)
     });
 }
 
-/// Многострочное поле. true — нажали «Сохранить».
 fn note(ui: &mut Ui, name: &str, text: &mut String, stored: &str, hint: &str) -> bool {
     Frame::new().fill(theme::c().side).corner_radius(10).inner_margin(12).show(ui, |ui| {
         theme::scroll(name, 170.).show(ui, |ui| {
@@ -51,7 +49,6 @@ fn note(ui: &mut Ui, name: &str, text: &mut String, stored: &str, hint: &str) ->
     save
 }
 
-/// Образец оформления: окно в миниатюре.
 fn sample(ui: &mut Ui, current: &mut Look, look: Look, name: &str) {
     let colors = theme::palette(look);
     ui.vertical(|ui| {
@@ -71,8 +68,9 @@ fn sample(ui: &mut Ui, current: &mut Look, look: Look, name: &str) {
         bar(66., 11., 38., colors.raised);
         bar(40., 27., 56., colors.text);
         bar(40., 39., 42., colors.weak);
-        bar(40., 54., 64., colors.raised);
-        let edge = if chosen { theme::c().text } else { theme::c().line };
+        bar(40., 54., 64., colors.field);
+        paint.circle_filled(rect.min + vec2(98., 57.5), 4., colors.accent);
+        let edge = if chosen { theme::c().accent } else { theme::c().line };
         let width = if chosen { 2_f32 } else { 1. };
         let stroke = Stroke::new(width, edge);
         paint.rect_stroke(rect, CornerRadius::same(10), stroke, egui::StrokeKind::Outside);
@@ -98,7 +96,7 @@ impl App {
     }
 
     fn settings_body(&mut self, ui: &mut Ui) {
-        ui.label(theme::title("Настройки", 26.));
+        ui.label(theme::headline("Настройки", 28.));
         ui.add_space(6.);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
@@ -130,7 +128,6 @@ impl App {
             Tab::Skills => self.skills_tab(ui),
             Tab::Program => self.program_tab(ui),
         }
-        // С новыми настройками движок запустится при следующем сообщении.
         if engine != (self.settings.context, self.settings.gentle) && self.agent.host.running() {
             self.halt("Настройки модели изменились");
             self.agent.host.stop();
@@ -166,8 +163,8 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(14., 10.);
                 for (look, name) in [
-                    (Look::Graphite, "Графит"),
-                    (Look::Black, "Чёрная"),
+                    (Look::Graphite, "Как Claude"),
+                    (Look::Black, "Как Codex"),
                     (Look::Midnight, "Полночь"),
                     (Look::Light, "Светлая"),
                 ] {
@@ -305,7 +302,10 @@ impl App {
         section(ui, "Клавиши", "", |ui| {
             for (keys, what) in [
                 ("Ctrl+N", "новый чат"),
+                ("Ctrl+K", "поиск по чатам"),
+                ("Ctrl+B", "показать или скрыть список чатов"),
                 ("Ctrl+,", "настройки"),
+                ("/", "вызвать навык из плагина"),
                 ("Esc", "остановить ответ или вернуться в чат"),
                 ("Shift+Enter", "новая строка"),
                 ("Ctrl+Alt+F8", "остановить управление окнами из любой программы"),

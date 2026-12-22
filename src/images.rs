@@ -1,11 +1,8 @@
-//! Картинки для модели: уменьшаем один раз при добавлении.
 use anyhow::{Context, Result, ensure};
 use std::io::Cursor;
 
-/// Больше модель всё равно не различает, а читает дольше.
-const SIDE: u32 = 1568;
+const MAX_SIDE: u32 = 1568;
 
-/// PNG или JPEG разумного размера.
 pub fn shrink(bytes: &[u8]) -> Result<Vec<u8>> {
     ensure!(bytes.len() <= 50 * 1024 * 1024, "Картинка больше 50 МБ");
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
@@ -16,10 +13,10 @@ pub fn shrink(bytes: &[u8]) -> Result<Vec<u8>> {
     reader.limits(limits);
     let jpeg = reader.format() == Some(image::ImageFormat::Jpeg);
     let picture = reader.decode().context("Поддерживаются картинки PNG и JPEG")?;
-    if picture.width() <= SIDE && picture.height() <= SIDE {
+    if picture.width() <= MAX_SIDE && picture.height() <= MAX_SIDE {
         return Ok(bytes.to_vec());
     }
-    let picture = picture.resize(SIDE, SIDE, image::imageops::FilterType::CatmullRom);
+    let picture = picture.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::CatmullRom);
     let mut out = Cursor::new(Vec::new());
     if jpeg {
         picture.to_rgb8().write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(
@@ -31,7 +28,6 @@ pub fn shrink(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(out.into_inner())
 }
 
-/// Снимок экрана из буфера обмена.
 pub fn from_rgba(width: usize, height: usize, rgba: Vec<u8>) -> Result<Vec<u8>> {
     let picture = image::RgbaImage::from_raw(width as u32, height as u32, rgba)
         .context("Повреждена картинка в буфере обмена")?;

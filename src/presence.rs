@@ -1,5 +1,3 @@
-//! Место приложения в Windows: одна копия за раз, вызов горячей клавишей из любой
-//! программы и запуск вместе с системой.
 use anyhow::Result;
 use std::{
     fs::{self, File, TryLockError},
@@ -8,13 +6,10 @@ use std::{
 };
 
 pub const TITLE: &str = "LocalPC Agent";
-/// С этим словом приложение запускается свёрнутым и без модели.
 pub const QUIET: &str = "--quiet";
 
 static LOCK: OnceLock<File> = OnceLock::new();
 
-/// Вторая копия держала бы в памяти вторую модель. false — приложение уже открыто.
-/// Windows снимает замок сама, даже если приложение упало.
 pub fn alone(data: &Path) -> bool {
     let open = |()| {
         File::options().create(true).write(true).truncate(false).open(data.join("app.lock"))
@@ -72,7 +67,6 @@ mod imp {
         }
     }
 
-    /// Показывает окно, а если оно уже впереди, убирает его.
     fn toggle() {
         let window = window();
         if window.is_null() {
@@ -88,11 +82,9 @@ mod imp {
         }
     }
 
-    /// Ctrl+Alt+Пробел, пока жив этот объект. Нажатия других клавиш не видны.
     pub struct Hotkey(u32);
 
     impl Hotkey {
-        /// None, если сочетание занято другой программой.
         pub fn register() -> Option<Self> {
             let (tx, rx) = mpsc::channel();
             // SAFETY: сочетание и очередь сообщений принадлежат этому потоку.
@@ -122,7 +114,6 @@ mod imp {
         }
     }
 
-    /// Запускается ли приложение вместе с Windows, и именно из этой папки.
     pub fn autostart() -> bool {
         line().is_ok_and(|line| read(TITLE).as_deref() == Some(&line))
     }

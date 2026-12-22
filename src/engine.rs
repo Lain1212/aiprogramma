@@ -1,4 +1,3 @@
-//! Поиск и установка llama.cpp. Всё ставится в папку Runtime рядом с приложением.
 use crate::{
     download::{self, Asset},
     paths,
@@ -12,7 +11,6 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-/// Проверенная сборка. Флаги запуска сверены с документацией этой версии.
 pub const VERSION: &str = "b13418";
 
 const CPU: &[Asset] = &[Asset {
@@ -49,7 +47,6 @@ fn is_program(path: &Path, min: u64) -> bool {
     !cfg!(windows) || (f.read_exact(&mut magic).is_ok() && magic == *b"MZ")
 }
 
-/// Маленький загрузчик llama-server.exe бесполезен без своей DLL.
 pub fn valid(path: &Path) -> bool {
     path.file_name().is_some_and(|x| x.eq_ignore_ascii_case(SERVER))
         && is_program(path, 4096)
@@ -78,12 +75,10 @@ fn find_in(root: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    // Проверенная версия раньше прочих.
     found.sort_by_key(|p| !p.to_string_lossy().contains(VERSION));
     found
 }
 
-/// Возвращает рабочий сервер. При первом запуске скачивает его сам.
 pub fn prepare(configured: &str, gpu: bool, out: &Outbox, stop: &AtomicBool) -> Result<PathBuf> {
     let chosen = Path::new(configured.trim().trim_matches('"'));
     if valid(chosen) {
@@ -105,7 +100,6 @@ pub fn prepare(configured: &str, gpu: bool, out: &Outbox, stop: &AtomicBool) -> 
     }
     let mut result = download(&runtime, gpu, out, stop);
     if result.is_err() && gpu && !stop.load(Ordering::Acquire) {
-        // Без CUDA медленнее, но работать можно. При следующем запуске попробуем снова.
         result = match installed.first() {
             Some(exe) => Ok(exe.clone()),
             None => download(&runtime, false, out, stop),
@@ -121,6 +115,11 @@ fn folder(gpu: bool) -> String {
 struct Staging(PathBuf);
 impl Staging {
     fn new(runtime: &Path) -> Result<Self> {
+        for entry in fs::read_dir(runtime).into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().starts_with(".partial-") {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
         let dir = runtime.join(format!(".partial-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).context("Не удалось создать папку движка")?;
         Ok(Self(dir))
@@ -143,7 +142,6 @@ impl Drop for Staging {
 
 fn adopt(exe: &Path, runtime: &Path, gpu: bool) -> Result<PathBuf> {
     let staging = Staging::new(runtime)?;
-    // Движок — плоская папка с EXE и DLL.
     for entry in fs::read_dir(exe.parent().context("Нет папки")?)?.flatten() {
         let name = entry.file_name();
         let lower = name.to_string_lossy().to_ascii_lowercase();
@@ -185,7 +183,6 @@ fn extract(zip: &Path, destination: &Path) -> Result<()> {
     let mut archive = zip::ZipArchive::new(File::open(zip)?)?;
     for index in 0..archive.len() {
         let mut item = archive.by_index(index)?;
-        // enclosed_name отбрасывает пути, выходящие за пределы папки.
         let Some(relative) = item.enclosed_name() else {
             continue;
         };

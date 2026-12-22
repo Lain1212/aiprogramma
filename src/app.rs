@@ -1,22 +1,27 @@
-//! Окно приложения: состояние, фоновые задачи и сохранение.
-//! Сам разговор с моделью и инструменты живут в `agent`.
 mod composer;
+mod diff;
+mod header;
+mod jobs;
 mod markdown;
 mod models;
 mod places;
+mod plugins;
 #[cfg(all(test, feature = "preview"))]
 mod preview;
 mod settings;
 mod sidebar;
+mod steps;
 mod theme;
 mod thread;
+mod welcome;
 
 use crate::{
     agent::{Agent, Env},
     images,
     monitor::{ResourceMonitor, ResourceSnapshot},
-    paths, platform, presence,
-    runtime::{Event, Outbox},
+    paths, platform,
+    plugins::{Plugin, Skill},
+    presence,
     storage::{AppSettings, AppStore, ChatMessage, ChatThread, Role},
     update,
 };
@@ -24,18 +29,22 @@ use anyhow::Result;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver},
-    },
+    rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
+use jobs::{Job, Kind};
+
+const ICON: &[u8] = include_bytes!("../assets/icon.png");
+const BRAND: u32 = 48;
+
 pub fn run() -> eframe::Result<()> {
+    let icon = eframe::icon_data::from_png_bytes(ICON).expect("значок проверяет тест");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(presence::TITLE)
+            .with_icon(icon)
             .with_inner_size([1120., 780.])
             .with_min_inner_size([640., 480.]),
         ..Default::default()
@@ -67,10 +76,10 @@ enum Page {
     #[default]
     Chat,
     Models,
+    Plugins,
     Settings,
 }
 
-/// Вкладка настроек.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Tab {
     #[default]
@@ -81,35 +90,8 @@ enum Tab {
     Program,
 }
 
-/// Долгая работа в фоне: загрузка модели, модуля зрения, выбор файла.
-struct Job {
-    kind: Kind,
-    label: String,
-    part: Option<f32>,
-    stop: Arc<AtomicBool>,
-    progress: Receiver<Event>,
-    result: Receiver<Result<Option<PathBuf>>>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    /// Номер модели в каталоге.
-    Model(usize),
-    Vision,
-    PickModel,
-    PickFiles,
-    PickFolder,
-    PickPictures,
-    /// Чат сохраняют в файл.
-    Export,
-    /// Новая версия приложения.
-    Update,
-}
-
-/// Пользователь меняет своё прошлое сообщение.
 struct Editing {
     index: usize,
-    /// Что было в поле ввода до этого.
     draft: String,
 }
 
@@ -118,16 +100,13 @@ pub struct App {
     settings: AppSettings,
     saved: AppSettings,
     chats: Vec<ChatThread>,
-    /// Открытый чат. Новый попадает в список с первым сообщением.
     current: ChatThread,
     agent: Agent,
     page: Page,
     tab: Tab,
     input: String,
     attached: Vec<String>,
-    /// Диски и свободное место, пока открыто меню выбора папки.
     drives: Vec<platform::Drive>,
-    /// Сообщение приложения над полем ввода.
     notice: Option<String>,
     job: Option<Job>,
     monitor: ResourceMonitor,
@@ -136,30 +115,36 @@ pub struct App {
     dirty: Option<Instant>,
     memory: String,
     wishes: String,
-    /// Файлы моделей в папке приложения.
     found: Vec<PathBuf>,
+    plugins: Vec<Plugin>,
+    skills: Vec<Skill>,
+    link: String,
+    brand: Option<egui::TextureHandle>,
     pictures: HashMap<String, egui::TextureHandle>,
+    diffs: HashMap<String, Rc<diff::Diff>>,
     heights: HashMap<usize, (f32, f32)>,
-    /// Модуль зрения, который можно докачать к выбранной модели.
     missing_vision: Option<&'static crate::download::Asset<'static>>,
     v_down: bool,
     focus: bool,
     editing: Option<Editing>,
-    /// Прокрутить переписку к последнему сообщению.
     to_bottom: bool,
     update: update::Check,
-    /// Скачанная и проверенная новая версия.
     fresh: Option<PathBuf>,
     confirm_delete: Option<String>,
-    /// Чат и его новое название.
     renaming: Option<(String, String)>,
+    searching: bool,
     search: String,
-    /// Для какого запроса и какие чаты найдены.
     matches: (String, HashSet<String>),
     hotkey: Option<presence::Hotkey>,
     autostart: bool,
-    /// Помощник закончил или ждёт ответа, и пользователю об этом уже сказано.
     told: bool,
+}
+
+fn brand(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let filter = image::imageops::FilterType::Lanczos3;
+    let small = image::load_from_memory(ICON).ok()?.resize_exact(BRAND, BRAND, filter).to_rgba8();
+    let pixels = egui::ColorImage::from_rgba_unmultiplied([BRAND as usize; 2], &small);
+    Some(ctx.load_texture("brand", pixels, egui::TextureOptions::LINEAR))
 }
 
 impl App {
@@ -200,7 +185,12 @@ impl App {
             sampled: None,
             dirty: None,
             found: Vec::new(),
+            plugins: Vec::new(),
+            skills: Vec::new(),
+            link: String::new(),
+            brand: brand(ctx),
             pictures: HashMap::new(),
+            diffs: HashMap::new(),
             heights: HashMap::new(),
             missing_vision: None,
             v_down: false,
@@ -211,6 +201,7 @@ impl App {
             fresh: None,
             confirm_delete: None,
             renaming: None,
+            searching: false,
             search: String::new(),
             matches: Default::default(),
             hotkey: None,
@@ -218,9 +209,9 @@ impl App {
             told: true,
         };
         app.refresh_models();
+        app.refresh_plugins();
         if !Path::new(&app.settings.model_path).is_file() {
             app.settings.model_path.clear();
-            // Модель, уже лежащая в папке, не требует выбора.
             if let [only] = &app.found[..] {
                 app.settings.model_path = only.to_string_lossy().into_owned();
             }
@@ -228,7 +219,6 @@ impl App {
         app.model_changed();
         if !cfg!(test) {
             app.listen();
-            // Модель загружается, пока человек придумывает вопрос.
             if app.settings.preload && !presence::quiet() {
                 app.start_model();
             }
@@ -236,7 +226,6 @@ impl App {
         Ok(app)
     }
 
-    /// Включает или выключает вызов окна клавишами.
     fn listen(&mut self) {
         self.hotkey = None;
         if self.settings.summon {
@@ -284,12 +273,11 @@ impl App {
         !self.agent.idle() && self.agent.chat_id == self.current.id
     }
 
-    /// Вызывает `f` для чата, над которым работает помощник.
     fn with_agent<T>(
         &mut self,
         f: impl FnOnce(&mut Agent, &mut ChatThread, &Env) -> T,
     ) -> Option<T> {
-        let env = Env { settings: &self.settings, store: &self.store };
+        let env = Env { settings: &self.settings, store: &self.store, skills: &self.skills };
         let chat = if self.agent.chat_id == self.current.id || self.agent.chat_id.is_empty() {
             &mut self.current
         } else {
@@ -342,7 +330,6 @@ impl App {
         self.begin();
     }
 
-    /// Возвращает ждущее сообщение в поле ввода.
     fn unqueue(&mut self) {
         let Some(mut waiting) = self.agent.addition.take() else { return };
         if !self.input.is_empty() && !waiting.content.is_empty() {
@@ -360,7 +347,6 @@ impl App {
         self.save_current();
     }
 
-    /// Заново отвечает на последнее сообщение пользователя.
     fn retry(&mut self) {
         let last = self.current.messages.iter().rposition(|m| m.role == Role::User);
         if let Some(last) = last.filter(|_| self.agent.idle()) {
@@ -369,7 +355,6 @@ impl App {
         }
     }
 
-    /// Убирает конец переписки вместе с его картинками.
     fn cut(&mut self, len: usize) {
         for message in self.current.messages.split_off(len.min(self.current.messages.len())) {
             for path in message.images.iter().filter_map(|name| self.store.image_path(name)) {
@@ -378,7 +363,6 @@ impl App {
         }
     }
 
-    /// Возвращает своё сообщение в поле ввода. Ответ начнётся с него заново.
     fn edit(&mut self, index: usize) {
         self.cancel_edit();
         let Some(message) = self.current.messages.get(index) else { return };
@@ -401,9 +385,9 @@ impl App {
         self.focus = true;
         self.heights.clear();
         self.pictures.clear();
+        self.diffs.clear();
     }
 
-    /// Возвращает открытый чат в список.
     fn park(&mut self) {
         let chat = std::mem::replace(&mut self.current, ChatThread::blank());
         if !chat.messages.is_empty() {
@@ -440,7 +424,6 @@ impl App {
         self.focus = true;
     }
 
-    /// Картинки прикрепляются, путь к остальным файлам добавляется в текст.
     fn attach_path(&mut self, path: &Path) {
         let picture = path.extension().is_some_and(|x| {
             ["png", "jpg", "jpeg"].iter().any(|e| x.eq_ignore_ascii_case(e))
@@ -455,123 +438,6 @@ impl App {
         }
     }
 
-    fn spawn(
-        &mut self,
-        ctx: &egui::Context,
-        kind: Kind,
-        work: impl FnOnce(&Outbox, &AtomicBool) -> Result<Option<PathBuf>> + Send + 'static,
-    ) {
-        if self.job.is_some() {
-            self.notice = Some("Сначала закончится то, что уже скачивается или открыто".into());
-            return;
-        }
-        let stop = Arc::<AtomicBool>::default();
-        let (flag, wake) = (stop.clone(), ctx.clone());
-        let (out, progress) = Outbox::new({
-            let ctx = ctx.clone();
-            move || ctx.request_repaint()
-        });
-        let (tx, result) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(work(&out, &flag));
-            wake.request_repaint();
-        });
-        self.job = Some(Job { kind, label: String::new(), part: None, stop, progress, result });
-    }
-
-    fn poll_job(&mut self, ctx: &egui::Context) {
-        let Some(job) = &mut self.job else { return };
-        while let Ok(Event::Progress(label, part)) = job.progress.try_recv() {
-            (job.label, job.part) = (label, part);
-        }
-        let result = match job.result.try_recv() {
-            Ok(result) => result,
-            Err(mpsc::TryRecvError::Empty) => return,
-            Err(_) => Err(anyhow::anyhow!("Внутренняя ошибка фоновой задачи")),
-        };
-        let (kind, stopped) = (job.kind, job.stop.load(Ordering::Acquire));
-        self.job = None;
-        match (kind, result) {
-            (_, Err(_)) if stopped => (),
-            (_, Err(e)) => self.notice = Some(format!("{e:#}")),
-            (Kind::Model(_) | Kind::PickModel, Ok(Some(path))) => {
-                self.refresh_models();
-                self.choose_model(&path);
-            }
-            (Kind::PickFiles, Ok(Some(path))) => self.attach_path(&path),
-            (Kind::PickFolder, Ok(Some(path))) => {
-                self.settings.workspace = path.to_string_lossy().into_owned()
-            }
-            (Kind::PickPictures, Ok(Some(path))) => {
-                self.settings.keep_pictures_in(path.to_string_lossy().into_owned())
-            }
-            (Kind::Vision, Ok(_)) => {
-                self.model_changed();
-                if self.agent.idle() && self.agent.host.running() {
-                    self.agent.host.stop();
-                    self.start_model();
-                }
-            }
-            (Kind::Export, Ok(Some(path))) => {
-                self.notice = Some(format!("Чат сохранён: {}", path.display()))
-            }
-            (Kind::Update, Ok(Some(path))) => {
-                self.fresh = Some(path);
-                // Недописанное сообщение и начатую работу перезапуск не прервёт.
-                let free = self.input.trim().is_empty() && self.attached.is_empty();
-                if self.agent.idle() && free {
-                    self.relaunch(ctx);
-                }
-            }
-            (_, Ok(None)) => (),
-        }
-    }
-
-    /// Скачивает новую версию, потом приложение перезапустится само.
-    fn renew(&mut self, ctx: &egui::Context) {
-        if self.fresh.is_some() {
-            return self.relaunch(ctx);
-        }
-        if let update::State::Found(release) = self.update.state() {
-            self.notice = None;
-            self.spawn(ctx, Kind::Update, move |out, stop| {
-                update::download(&release, out, stop).map(Some)
-            });
-        }
-    }
-
-    fn relaunch(&mut self, ctx: &egui::Context) {
-        let Some(new) = self.fresh.take() else { return };
-        self.halt("Приложение обновилось");
-        self.save_current();
-        self.report(|app| app.store.save_settings(&app.settings));
-        self.agent.host.stop();
-        match update::apply(&new) {
-            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            Err(e) => self.notice = Some(format!("{e:#}")),
-        }
-    }
-
-    /// Сохраняет переписку в файл Markdown.
-    fn export(&mut self, ctx: &egui::Context, id: &str) {
-        let chat = std::iter::once(&self.current).chain(&self.chats).find(|c| c.id == id);
-        let Some(chat) = chat else { return };
-        let text = chat.markdown();
-        let name: String =
-            chat.title.chars().map(|c| if "\\/:*?\"<>|".contains(c) { ' ' } else { c }).collect();
-        self.spawn(ctx, Kind::Export, move |_, _| {
-            let file = rfd::FileDialog::new()
-                .set_title("Сохранить чат")
-                .set_file_name(format!("{}.md", name.trim()))
-                .save_file();
-            if let Some(path) = &file {
-                std::fs::write(path, text)?;
-            }
-            Ok(file)
-        });
-    }
-
-    /// Говорит миганием на панели задач, что помощник закончил или ждёт разрешения.
     fn tell(&mut self, ctx: &egui::Context) {
         let waits = self.agent.idle() || matches!(self.agent.state, crate::agent::State::Asking(_));
         if waits && !self.told && self.settings.flash && !ctx.input(|i| i.focused) {
@@ -579,29 +445,6 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(kind));
         }
         self.told = waits;
-    }
-
-    fn pick(&mut self, ctx: &egui::Context, kind: Kind) {
-        self.spawn(ctx, kind, move |_, _| {
-            let dialog = rfd::FileDialog::new();
-            Ok(match kind {
-                Kind::PickModel => dialog
-                    .set_title("Выберите модель")
-                    .add_filter("Модель GGUF", &["gguf"])
-                    .pick_file(),
-                Kind::PickFolder => dialog.set_title("Куда сохранять файлы").pick_folder(),
-                Kind::PickPictures => dialog.set_title("Куда сохранять картинки").pick_folder(),
-                _ => dialog.set_title("Прикрепить файл").pick_file(),
-            })
-        });
-    }
-
-    fn install_vision(&mut self, ctx: &egui::Context) {
-        if let Some(asset) = self.missing_vision {
-            self.spawn(ctx, Kind::Vision, move |out, stop| {
-                crate::projector::install(asset, out, stop).map(Some)
-            });
-        }
     }
 
     /// Windows не сообщает о вставке, если в буфере только картинка: приходит
@@ -646,7 +489,6 @@ impl App {
         if self.with_agent(|a, chat, env| a.tick(chat, env)) == Some(true) {
             self.dirty.get_or_insert_with(Instant::now);
         }
-        // Дописанное не успело войти в работу: это следующая задача.
         if self.agent.idle() && self.agent.addition.is_some() {
             if self.agent.stopped {
                 self.unqueue();
@@ -657,7 +499,6 @@ impl App {
             }
         }
         self.tell(ctx);
-        // Масштаб меняется и сочетаниями Ctrl+«плюс» и Ctrl+«минус».
         let zoom = (ctx.zoom_factor() * 100.).round() as u32;
         if zoom != self.settings.zoom {
             self.settings.zoom = zoom;
@@ -686,9 +527,13 @@ impl App {
         self.sample(ctx);
         self.shortcuts(ctx);
         self.sidebar(ctx);
+        self.confirm(ctx);
+        self.rename(ctx);
+        self.header(ctx);
         match self.page {
             Page::Chat => self.chat_page(ctx),
             Page::Models => self.models_page(ctx),
+            Page::Plugins => self.plugins_page(ctx),
             Page::Settings => self.settings_page(ctx),
         }
     }
@@ -703,6 +548,13 @@ impl App {
         use egui::{Key, Modifiers};
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
             self.open_chat(ChatThread::blank());
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
+            self.settings.sidebar = true;
+            self.searching = true;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {
+            self.settings.sidebar = !self.settings.sidebar;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
             self.open_settings();
@@ -732,5 +584,14 @@ impl eframe::App for App {
         self.halt("Приложение закрыли");
         self.save_current();
         self.agent.host.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_icon_is_readable() {
+        let icon = eframe::icon_data::from_png_bytes(super::ICON).unwrap();
+        assert_eq!((icon.width, icon.height), (256, 256));
     }
 }

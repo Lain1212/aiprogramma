@@ -1,5 +1,3 @@
-//! Управление окнами Windows. Одна операция за раз, в отдельном потоке.
-//! Модель не передаёт сюда ни имён инструментов драйвера, ни путей, ни команд.
 mod auto;
 mod desktop;
 #[cfg(windows)]
@@ -25,7 +23,6 @@ use std::{
     time::Duration,
 };
 
-/// Драйвер отказался ещё до ввода. Повторить другим способом безопасно.
 #[derive(Debug)]
 struct NotSent(String);
 
@@ -37,16 +34,11 @@ impl std::fmt::Display for NotSent {
 
 impl std::error::Error for NotSent {}
 
-/// Решение принимает только приложение, из ответа модели его не получить.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Approval {
-    /// Действие, которое ничего не меняет.
     Ordinary,
-    /// Пользователь разрешил.
     Once,
-    /// Проверить, действует ли разрешение на окно.
     Check,
-    /// Пользователь разрешил простой ввод в этом окне.
     GrantWindow,
 }
 
@@ -65,7 +57,6 @@ pub struct Request {
 
 pub enum Event {
     Done(Observation),
-    /// Ничего не сделано, нужно согласие.
     NeedsConsent(Consent),
     Failed(String),
 }
@@ -161,13 +152,9 @@ fn serve(
         }
         wake();
     }
-    // Интерфейс узнаёт об остановке горячей клавишей.
     wake();
 }
 
-// Global shortcut while enabled, including when another application has focus.
-// A dedicated message queue can trip the driver's cancellation flag even when
-// the UI thread is busy. No keystroke logging or injection.
 #[cfg(windows)]
 fn hotkey(stop: Arc<AtomicBool>, registered: Arc<AtomicBool>) {
     use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
@@ -212,8 +199,6 @@ struct Link {
     registered: Arc<AtomicBool>,
 }
 
-/// Подключение живёт, пока идёт работа с окнами. Ctrl+Alt+F8 обрывает её
-/// из любой программы.
 #[derive(Default)]
 pub struct Computer {
     link: Option<Link>,
@@ -247,7 +232,6 @@ impl Computer {
         self.link.as_ref()?.rx.try_recv().ok()
     }
 
-    /// Вместо окон — каналы, по которым отвечает тест.
     #[cfg(test)]
     pub fn fake() -> (Self, Receiver<Request>, Sender<Event>) {
         let (tx, requests) = mpsc::channel();
@@ -256,7 +240,6 @@ impl Computer {
         (Self { link: Some(link) }, requests, events)
     }
 
-    /// Нажата горячая клавиша остановки.
     pub fn interrupted(&self) -> bool {
         self.link.as_ref().is_some_and(|l| l.stop.load(Ordering::Acquire))
     }
@@ -352,7 +335,6 @@ mod tests {
         Ok(())
     }
 
-    /// Весь путь без модели: открыть, напечатать, сохранить под новым именем.
     #[test]
     #[cfg(windows)]
     #[ignore = "interactive Windows only, types into a new Notepad window and saves a file"]
@@ -391,7 +373,6 @@ mod tests {
         ensure!(saved.moved && saved.window == Some(id), "окно сохранения не закрылось");
         let text = std::fs::read_to_string(&file)?;
         ensure!(text.trim_start_matches('\u{feff}') == "СИСЮЛИ", "в файле {text:?}");
-        // То же окно сохранения, но через меню.
         let mut choose = |seen: &Observation, item: &str| -> Result<Observation> {
             let named = |label: &str| label.to_lowercase().starts_with(item);
             let found = seen.element_labels.iter().find(|(_, label)| named(label));
@@ -402,8 +383,6 @@ mod tests {
         let menu = choose(&saved, "menuitem \"file")?;
         let again = choose(&menu, "menuitem \"save as")?;
         ensure!(again.files, "окно сохранения не открылось из меню");
-        // Окно выбора файла ещё догружается: модель в таком случае смотрит на него снова.
-        step(json!({"op":"inspect","window_id":again.window}))?;
         let back = step(json!({"op":"press_key","window_id":again.window,"key":"escape"}))?;
         ensure!(back.window == Some(id), "окно сохранения не закрылось");
         let closed = step(json!({"op":"press_key","window_id":id,"key":"alt+f4"}))?;

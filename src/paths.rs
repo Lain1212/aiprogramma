@@ -1,8 +1,3 @@
-//! Всё приложение живёт в одной папке рядом с EXE:
-//!   Data     чаты, картинки, память, настройки, журнал
-//!   Models   модели GGUF (можно выбрать файл и из любого другого места)
-//!   Runtime  llama.cpp и драйвер управления Windows
-//!   Vision   модули зрения
 use anyhow::Result;
 use std::{
     fs,
@@ -21,12 +16,27 @@ pub fn root() -> &'static Path {
         if writable(&beside) {
             return beside;
         }
-        // Program Files и другие защищённые папки. Тоже одна папка, но в профиле.
         local_app_data()
             .map(|p| p.join("LocalPC-Agent"))
             .filter(|p| writable(p))
             .unwrap_or(beside)
     })
+}
+
+pub fn home() -> PathBuf {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn desktop() -> PathBuf {
+    let cloud = std::env::var_os("OneDrive").map(PathBuf::from);
+    cloud
+        .into_iter()
+        .chain([home()])
+        .flat_map(|p| [p.join("Desktop"), p.join("Рабочий стол")])
+        .find(|p| p.is_dir())
+        .unwrap_or_else(home)
 }
 
 fn local_app_data() -> Option<PathBuf> {
@@ -49,11 +59,13 @@ pub fn models() -> PathBuf {
 pub fn runtime() -> PathBuf {
     root().join("Runtime")
 }
+pub fn plugins() -> PathBuf {
+    root().join("Plugins")
+}
 pub fn log() -> PathBuf {
     data().join("llama-server.log")
 }
 
-/// Папки прошлых версий. Только читаются, ничего там не удаляется.
 fn old_data() -> Vec<PathBuf> {
     let mut dirs = vec![PathBuf::from(r"D:\AI\Projects\LocalPC-Agent\UserData")];
     dirs.extend(local_app_data().map(|p| p.join("LocalPC-Agent").join("UserData")));
@@ -67,8 +79,6 @@ pub fn old_runtimes() -> Vec<PathBuf> {
     dirs
 }
 
-/// Переносит чаты, память и настройки прошлой версии в новую папку.
-/// Возвращает источник, если что-то перенесено.
 pub fn migrate(data: &Path) -> Result<Option<PathBuf>> {
     migrate_from(&old_data(), data)
 }
@@ -80,7 +90,6 @@ fn migrate_from(old: &[PathBuf], data: &Path) -> Result<Option<PathBuf>> {
     let Some(from) = old.iter().find(|p| p.join("chats").is_dir() && **p != *data) else {
         return Ok(None);
     };
-    // Готовим рядом и переименовываем, чтобы прерванный перенос повторился.
     let staging = data.with_extension("partial");
     if staging.exists() {
         fs::remove_dir_all(&staging)?;

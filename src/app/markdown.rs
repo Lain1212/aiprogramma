@@ -1,4 +1,3 @@
-//! Ответы модели: заголовки, списки, код, таблицы, ссылки.
 use super::theme;
 use egui::{
     Align, Color32, CornerRadius, FontId, Frame, Label, Layout, Margin, RichText, ScrollArea,
@@ -11,7 +10,6 @@ use std::ops::Range;
 #[derive(Debug, Default)]
 struct Line {
     job: LayoutJob,
-    /// Места ссылок в символах.
     links: Vec<(Range<usize>, String)>,
 }
 
@@ -32,7 +30,6 @@ struct Reader {
     italic: usize,
     strike: usize,
     heading: f32,
-    /// Второстепенный текст: мельче и бледнее.
     quiet: bool,
     link: Option<(usize, String)>,
 }
@@ -55,7 +52,6 @@ impl Reader {
         };
         TextFormat {
             font_id: font,
-            // Подложка кода по высоте букв, а не всей строки.
             line_height: (!code).then(|| (size * 1.45).round()),
             color: if self.link.is_some() { theme::c().link } else { color },
             background: if code { theme::c().raised } else { Color32::TRANSPARENT },
@@ -82,7 +78,6 @@ impl Reader {
         }
     }
 
-    /// Читает до закрывающего тега своего уровня.
     fn blocks<'a>(&mut self, events: &mut impl Iterator<Item = Event<'a>>) -> Vec<Block> {
         let mut out = Vec::new();
         while let Some(event) = events.next() {
@@ -114,7 +109,6 @@ impl Reader {
                         self.flush(&mut out);
                         self.heading = 0.;
                     }
-                    // Конец списка, пункта, цитаты или ячейки, которую читаем.
                     _ => break,
                 },
                 _ => (),
@@ -215,7 +209,6 @@ pub(super) fn show(ui: &mut Ui, text: &str) {
     render(ui, text, false);
 }
 
-/// То же для рассуждений и найденного в интернете.
 pub(super) fn show_quiet(ui: &mut Ui, text: &str) {
     render(ui, text, true);
 }
@@ -260,7 +253,6 @@ fn list(ui: &mut Ui, first: Option<u64>, items: Vec<Vec<Block>>, quiet: bool) {
                 let (rect, _) = ui.allocate_exact_size(vec2(width, 22.), Sense::hover());
                 match first {
                     Some(n) => {
-                        // Тот же формат, что у текста пункта: иначе строки не совпадут.
                         let format = TextFormat { color: theme::c().weak, ..Reader { quiet, ..Reader::default() }.format(false) };
                         let number = format!("{}.", n + index as u64);
                         let number = ui.fonts_mut(|f| f.layout_job(LayoutJob::single_section(number, format)));
@@ -385,7 +377,6 @@ mod tests {
             outline(&parse(text, false)),
             "Заголовок | текст важно | Some(1)[раз | None[внутри]; два] | q(цитата) | --- | <rs:let a;> | A,B/1,2 | конец"
         );
-        // Незакрытый код во время печати ответа.
         assert_eq!(outline(&parse("```py\nprint(1", true)), "<py:print(1>");
         assert_eq!(outline(&parse("", false)), "");
     }

@@ -21,12 +21,9 @@ fn state(id: &str, text: &str) -> Value {
 struct TestDriver {
     calls: Vec<(String, Value)>,
     window: Value,
-    /// Что ещё открыто. Меняется после первого ввода на `later`.
     others: Vec<Value>,
     later: Option<Vec<Value>>,
-    /// Последнее состояние повторяется.
     states: VecDeque<Value>,
-    /// От каких способов ввода драйвер отказывается.
     refuses: &'static str,
 }
 
@@ -85,7 +82,6 @@ impl Rpc for TestDriver {
                 if name == "get_window_state" && args["window_id"] != 87 {
                     state["window_id"] = args["window_id"].clone();
                 }
-                // Окно, которое открылось, пока читалось это.
                 if let dialog @ Value::Object(_) = state["opens"].take()
                     && !self.others.contains(&dialog)
                 {
@@ -161,7 +157,6 @@ fn text_without_a_number_goes_to_the_only_field_at_the_cursor() {
         let sent: Vec<_> = driver.calls.iter().filter(|(name, _)| name == "type_text").collect();
         assert_eq!(sent.len(), tries);
         assert_eq!((&sent[0].1["element_index"], &sent[0].1["delivery_mode"]), (&json!(12), &json!("foreground")));
-        // В фоне номер поля означал бы замену всего текста.
         assert!(tries == 1 || (sent[2].1["element_index"].is_null() && sent[2].1["delivery_mode"] == "background"));
     }
 }
@@ -179,6 +174,17 @@ fn a_dialog_that_opens_during_reading_is_found() {
         "snapshot_id":desktop.last.as_ref().unwrap().id}));
     let seen = desktop.run(&mut driver, &press).unwrap();
     assert!(seen.moved && seen.window == Some(90), "{}", seen.text);
+}
+
+#[test]
+fn a_popup_that_goes_away_does_not_stop_keys() {
+    let mut driver = TestDriver::new("готово");
+    driver.states[1]["owned_surfaces"] = json!([{"window_id":90}]);
+    let mut desktop = driver.inspect();
+    let press = action(json!({"op":"press_key","key":"escape","window_id":87,
+        "snapshot_id":desktop.last.as_ref().unwrap().id}));
+    desktop.run(&mut driver, &press).unwrap();
+    assert!(driver.calls.iter().any(|(name, _)| name == "press_key"));
 }
 
 #[test]
@@ -217,7 +223,6 @@ fn text_and_enter_go_together_even_to_an_unseen_window() {
     let mut cmd = action(json!({"op":"type_text","window_id":87,"text":"a.txt","enter":true}));
     assert!(cmd.summary().contains("Enter"));
     desktop.prelook(&mut driver, &mut cmd).unwrap();
-    // Окна модель не видела, поэтому получает его целиком.
     assert!(desktop.run(&mut driver, &cmd).unwrap().full);
     let sent: Vec<_> =
         driver.calls.iter().filter(|(name, _)| name == "type_text" || name == "press_key").collect();
@@ -248,7 +253,6 @@ fn answer_after_input_is_short_and_follows_the_new_window() {
     assert!(opened.moved && opened.full && opened.window == Some(90));
     assert!(opened.text.contains("Сохранить как") && opened.text.contains("13 Button"));
 
-    // Чужое окно, которое не вышло вперёд, к делу не относится.
     let mut driver = TestDriver::new("");
     let mut desktop = driver.inspect();
     dialog["pid"] = json!(5);
@@ -653,7 +657,11 @@ fn auto_requires_window_consent_then_rechecks_before_input() -> Result<()> {
         assert!(d.calls.iter().all(|(name, _)| name != "type_text"));
         assert_eq!(desktop.prepare(&cmd, Approval::GrantWindow)?, None);
         match fault {
-            "modal" => d.states[0]["owned_surfaces"] = json!([{"class":"#32770"}]),
+            "modal" => {
+                for state in &mut d.states {
+                    state["owned_surfaces"] = json!([{"class":"#32770"}]);
+                }
+            }
             "other_active" => d.window["is_app_target"] = json!(false),
             "changed_pid" => d.window["pid"] = json!(4),
             "rename" => d.window["title"] = json!("Save As"),

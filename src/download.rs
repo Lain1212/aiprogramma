@@ -1,5 +1,3 @@
-//! Скачивание закреплённых файлов: с докачкой после обрыва и проверкой SHA-256.
-//! Адреса, размеры и хэши зашиты в программу, модель на них не влияет.
 use crate::platform;
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
@@ -73,8 +71,6 @@ pub fn free_space(dir: &Path) -> Option<u64> {
         .map(|d| d.available_space())
 }
 
-/// Возвращает путь к проверенному файлу. Обрыв связи не начинает загрузку заново,
-/// даже если приложение закрыли и открыли снова.
 pub fn fetch(
     asset: &Asset,
     dir: &Path,
@@ -83,7 +79,6 @@ pub fn fetch(
 ) -> Result<PathBuf> {
     fs::create_dir_all(dir).with_context(|| format!("Нет доступа к {}", dir.display()))?;
     let target = dir.join(asset.name);
-    // Под этим именем файл появляется только после проверки хэша.
     if let Ok(meta) = fs::metadata(&target) {
         ensure!(
             meta.len() == asset.bytes,
@@ -165,7 +160,6 @@ async fn receive(
     if part.have > 0 {
         request = request.header(reqwest::header::RANGE, format!("bytes={}-", part.have));
     }
-    // Адреса после перенаправления содержат временные подписи, в ошибках их нет.
     let mut response = request
         .send()
         .await
@@ -208,7 +202,6 @@ mod tests {
     use super::*;
     use std::{io::BufRead, io::BufReader, net::TcpListener, thread};
 
-    /// Отвечает по одному разу: первый ответ обрывает на середине.
     fn server(body: &'static [u8], cut: usize) -> (&'static str, thread::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/file", listener.local_addr().unwrap());
@@ -260,7 +253,6 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), body);
         assert_eq!(worker.join().unwrap(), ["", "bytes=20000-"]);
         assert!(!dir.join("model.bin.part").exists());
-        // Повторный вызов в сеть не ходит.
         assert_eq!(fetch(&file, &dir, &AtomicBool::new(false), |_| ()).unwrap(), path);
         fs::remove_dir_all(dir).unwrap();
     }

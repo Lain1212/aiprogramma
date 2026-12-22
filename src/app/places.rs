@@ -1,18 +1,15 @@
-//! Куда сохранять файлы и картинки: любой диск и любая папка.
 use super::{App, Kind, composer::choice, theme};
-use crate::{agent::policy, platform};
+use crate::{paths, platform};
 use egui_phosphor::regular as icon;
 use std::path::{Path, PathBuf};
 
-/// Папка, которую приложение создаёт на выбранном диске.
 const FOLDER: &str = "LocalPC Files";
 
 impl App {
-    /// Кнопка с нынешней папкой. В меню диски, любая другая папка и «Открыть».
     pub(super) fn place(&mut self, ui: &mut egui::Ui, kind: Kind, short: bool) {
         let files = kind == Kind::PickFolder;
         let (chosen, usual, name) = if files {
-            (self.settings.workspace.clone(), policy::desktop(), "Рабочий стол")
+            (self.settings.workspace.clone(), paths::desktop(), "Рабочий стол")
         } else {
             let own = crate::paths::data().join("images");
             (self.settings.picture_folder().to_owned(), own, "Папка приложения")
@@ -21,7 +18,8 @@ impl App {
         let shown = if chosen.is_empty() { name.to_owned() } else { brief(&now, short) };
         let button = if short {
             let hint = format!("Сюда помощник сохраняет файлы: {}", now.display());
-            theme::quiet(ui, format!("{}  {shown}", icon::FOLDER_SIMPLE), &hint)
+            let text = format!("{}  {shown}  {}", icon::FOLDER_SIMPLE, icon::CARET_DOWN);
+            theme::quiet(ui, egui::RichText::new(text).size(13.), &hint)
         } else {
             theme::second(ui, &format!("{}  {shown}  {}", icon::FOLDER_SIMPLE, icon::CARET_DOWN))
         };
@@ -82,7 +80,6 @@ impl App {
     }
 }
 
-/// Под полем ввода места мало: только диск и последняя папка.
 fn brief(path: &Path, short: bool) -> String {
     let full = path.display().to_string();
     if !short {
