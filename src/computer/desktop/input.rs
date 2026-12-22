@@ -356,6 +356,10 @@ fn holds(snapshot: &Snapshot, text: &str) -> usize {
         .count()
 }
 
+fn closes(action: &DesktopAction) -> bool {
+    matches!(action, PressKey { key, .. } if key.replace(' ', "").eq_ignore_ascii_case("alt+f4"))
+}
+
 fn effect(before: &Snapshot, after: &Snapshot, action: &DesktopAction) -> (bool, &'static str) {
     if let TypeText {
         text,
@@ -394,6 +398,9 @@ fn effect(before: &Snapshot, after: &Snapshot, action: &DesktopAction) -> (bool,
             false,
             "Изображение изменилось, сверь его с целью.",
         );
+    }
+    if closes(action) {
+        return (false, "Окно не закрылось. Нажми в нём кнопку закрытия.");
     }
     (
         false,
@@ -463,7 +470,7 @@ fn settle(
         _ => (1, 2),
     };
     let dialog = calls_dialog(action, now);
-    let closing = matches!(action, PressKey { key, .. } if key.replace(' ', "").eq_ignore_ascii_case("alt+f4"));
+    let closing = closes(action);
     let started = Instant::now();
     let mut attempt = 0;
     let mut above = now.surface["owned_surfaces"].clone();

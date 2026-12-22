@@ -385,9 +385,16 @@ mod tests {
         ensure!(again.files, "окно сохранения не открылось из меню");
         let back = step(json!({"op":"press_key","window_id":again.window,"key":"escape"}))?;
         ensure!(back.window == Some(id), "окно сохранения не закрылось");
-        let closed = step(json!({"op":"press_key","window_id":id,"key":"alt+f4"}))?;
+        let mut closed = step(json!({"op":"press_key","window_id":id,"key":"alt+f4"}))?;
+        if !closed.moved {
+            let close = |label: &str| label.eq_ignore_ascii_case("button \"close\"");
+            let found = back.element_labels.iter().find(|(_, label)| close(label));
+            let (index, _) = found.context("не видно кнопки закрытия")?;
+            closed = step(json!({"op":"click","window_id":id,"snapshot_id":closed.snapshot_id,
+                "element_index":index}))?;
+        }
         ensure!(closed.moved, "Блокнот не закрылся");
-        println!("ИТОГ: восемь действий за {total:.1} с");
+        println!("ИТОГ: вся работа с Блокнотом за {total:.1} с");
         Ok(())
     }
 }

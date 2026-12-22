@@ -129,6 +129,13 @@ fn a_slow_window_has_time_to_close() {
         let seen = desktop.run(&mut driver, &press).unwrap();
         assert_eq!(seen.moved, closes, "{key}: {}", seen.text);
     }
+    let mut driver = TestDriver::new("");
+    driver.states.truncate(1);
+    let mut desktop = driver.inspect();
+    let press = action(json!({"op":"press_key","key":"Alt + F4","window_id":87,
+        "snapshot_id":desktop.last.as_ref().unwrap().id}));
+    let seen = desktop.run(&mut driver, &press).unwrap();
+    assert!(!seen.moved && seen.text.contains("кнопку закрытия"), "{}", seen.text);
 }
 
 #[test]
