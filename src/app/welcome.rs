@@ -16,7 +16,7 @@ fn greeting() -> &'static str {
 impl App {
     pub(super) fn welcome(&mut self, ui: &mut Ui) {
         ui.add_space(((ui.available_height() - 400.) * 0.45).max(12.));
-        if self.settings.model_path.is_empty() {
+        if self.desk.settings.model_path.is_empty() {
             ui.vertical_centered(|ui| {
                 ui.label(theme::headline("Осталось выбрать модель", 32.));
                 ui.label(theme::weak("Она скачается один раз и будет работать без интернета."));
@@ -28,7 +28,7 @@ impl App {
             ui.add_space(20.);
             return theme::column(ui, |ui| self.notices(ui));
         }
-        let project = self.project_of(&self.current).cloned();
+        let project = self.desk.project_of(&self.desk.current).cloned();
         ui.vertical_centered(|ui| match &project {
             Some(project) => self.project_card(ui, project),
             None => _ = ui.label(theme::headline(greeting(), 34.)),
@@ -58,13 +58,13 @@ impl App {
     }
 
     fn ideas(&mut self, ui: &mut Ui) {
-        let computer = self.settings.mode != Mode::Chat;
-        let web = self.settings.web;
+        let computer = self.desk.settings.mode != Mode::Chat;
+        let web = self.desk.settings.web;
         let ideas = [
             (computer, icon::FOLDER_OPEN, "Разобрать «Загрузки»", "Посмотри, что лежит в папке «Загрузки», и предложи, как всё разложить. Пока ничего не трогай."),
             (computer, icon::GAUGE, "Узнать, почему тормозит компьютер", "Проверь, что сейчас сильнее всего нагружает компьютер: процессор, память и диск. Объясни простыми словами и скажи, что можно закрыть."),
             (web, icon::GLOBE, "Найти свежие новости", "Найди главные новости про нейросети за последнюю неделю и коротко перескажи со ссылками."),
-            (web && self.settings.helpers > 1, icon::USERS_THREE, "Сравнить что-нибудь с помощниками", "Раздай помощникам и сравни три бесплатные программы для монтажа видео: возможности, требования к компьютеру, минусы."),
+            (web && self.desk.settings.helpers > 1, icon::USERS_THREE, "Сравнить что-нибудь с помощниками", "Раздай помощникам и сравни три бесплатные программы для монтажа видео: возможности, требования к компьютеру, минусы."),
             (true, icon::PENCIL_SIMPLE, "Написать письмо", "Помоги написать вежливое письмо: "),
             (true, icon::LIGHTBULB, "Объяснить простыми словами", "Объясни простыми словами, как работает "),
         ];

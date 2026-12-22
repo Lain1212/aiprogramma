@@ -140,7 +140,7 @@ impl Agent {
         Some(((pace * seconds) as usize).max(least))
     }
 
-    fn body(
+    pub(super) fn body(
         &mut self,
         chat: &mut ChatThread,
         env: &Env,
@@ -173,12 +173,12 @@ impl Agent {
         })
     }
 
-    fn shrink(&mut self, prompt: usize) {
+    pub(super) fn shrink(&mut self, prompt: usize) {
         let real = self.sent as f32 / prompt.max(1) as f32;
         self.ratio = (real * 0.9).min(self.ratio * 0.8).max(0.3);
     }
 
-    fn learn(&mut self, reply: &Reply) {
+    pub(super) fn learn(&mut self, reply: &Reply) {
         if reply.prompt_tokens > 300 {
             self.ratio = (self.sent as f32 / reply.prompt_tokens as f32 * 0.95).clamp(0.3, 6.);
         }

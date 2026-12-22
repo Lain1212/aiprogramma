@@ -27,10 +27,10 @@ enum Act {
 
 impl App {
     pub(super) fn view_picture(&mut self, ctx: &egui::Context, name: &str) {
-        let sent = self.current.messages.iter().flat_map(|message| &message.images);
+        let sent = self.desk.current.messages.iter().flat_map(|message| &message.images);
         let names: Vec<&String> = sent.chain(&self.attached).collect();
         let Some(at) = names.iter().position(|known| *known == name) else { return };
-        let path = |name: &&String| self.store.image_path(name).unwrap_or_default();
+        let path = |name: &&String| self.desk.store.image_path(name).unwrap_or_default();
         let pictures = names.iter().map(path).collect();
         let since = ctx.input(|i| i.time);
         ctx.memory_mut(|memory| memory.stop_text_input());

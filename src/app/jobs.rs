@@ -87,22 +87,22 @@ impl App {
             }
             (Kind::PickFiles, Ok(Some(path))) => self.attach_path(&path),
             (Kind::PickFolder, Ok(Some(path))) => {
-                self.settings.workspace = path.to_string_lossy().into_owned()
+                self.desk.settings.workspace = path.to_string_lossy().into_owned()
             }
             (Kind::PickPictures, Ok(Some(path))) => {
-                self.settings.keep_pictures_in(path.to_string_lossy().into_owned())
+                self.desk.settings.keep_pictures_in(path.to_string_lossy().into_owned())
             }
             (Kind::PickProject, Ok(Some(path))) => self.place_project(&path),
             (Kind::PickDraft, Ok(Some(path))) => {
-                if let Some(draft) = &mut self.drafting {
+                if let Some(draft) = &mut self.dialogs.project {
                     draft.workspace = path.to_string_lossy().into_owned();
                 }
             }
             (Kind::Vision, Ok(_)) => {
-                self.model_changed();
-                if self.agent.idle() && self.agent.host.running() {
-                    self.agent.host.stop();
-                    self.start_model();
+                self.desk.look_for_vision();
+                if self.desk.agent.idle() && self.desk.agent.host.running() {
+                    self.desk.agent.host.stop();
+                    self.desk.start_model();
                 }
             }
             (Kind::Export, Ok(Some(path))) => {
@@ -114,7 +114,7 @@ impl App {
             (Kind::Update, Ok(Some(path))) => {
                 self.fresh = Some(path);
                 let free = self.input.trim().is_empty() && self.attached.is_empty();
-                if self.agent.idle() && free {
+                if self.desk.agent.idle() && free {
                     self.relaunch(ctx);
                 }
             }
@@ -156,9 +156,10 @@ impl App {
     pub(super) fn relaunch(&mut self, ctx: &egui::Context) {
         let Some(new) = self.fresh.take() else { return };
         self.halt("Приложение обновилось");
-        self.save_current();
-        self.report(|app| app.store.save_settings(&app.settings));
-        self.agent.host.stop();
+        let saved = self.desk.save();
+        self.report(|_| saved);
+        self.report(|app| app.desk.store.save_settings(&app.desk.settings));
+        self.desk.agent.host.stop();
         match update::apply(&new) {
             Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(e) => self.notice = Some(format!("{e:#}")),
@@ -166,8 +167,7 @@ impl App {
     }
 
     pub(super) fn export(&mut self, ctx: &egui::Context, id: &str) {
-        let chat = std::iter::once(&self.current).chain(&self.chats).find(|c| c.id == id);
-        let Some(chat) = chat else { return };
+        let Some(chat) = self.desk.chat(id) else { return };
         let text = chat.markdown();
         let name: String =
             chat.title.chars().map(|c| if "\\/:*?\"<>|".contains(c) { ' ' } else { c }).collect();
@@ -202,7 +202,7 @@ impl App {
     }
 
     pub(super) fn install_vision(&mut self, ctx: &egui::Context) {
-        if let Some(asset) = self.missing_vision {
+        if let Some(asset) = self.desk.missing_vision {
             self.spawn(ctx, Kind::Vision, move |out, stop| {
                 crate::projector::install(asset, out, stop).map(Some)
             });

@@ -100,7 +100,7 @@ fn keys(key: VoiceKey) -> Option<(Keys, &'static str)> {
 
 impl App {
     fn timbre(&self) -> &'static str {
-        voice_id(self.settings.voice.timbre)
+        voice_id(self.desk.settings.voice.timbre)
     }
 
     pub(super) fn tune_voice(&mut self, ctx: &egui::Context) {
@@ -108,7 +108,7 @@ impl App {
         if !self.talk.installed {
             return;
         }
-        let voice = &self.settings.voice;
+        let voice = &self.desk.settings.voice;
         if let Some((keys, name)) = keys(voice.key) {
             let (pressed, ctx) = (self.talk.pressed.clone(), ctx.clone());
             self.talk.key = Hotkey::register(keys, move || {
@@ -140,14 +140,14 @@ impl App {
     }
 
     fn listen_to_voice(&mut self) {
-        self.start_model();
+        self.desk.start_model();
         self.talk.levels.clear();
         self.talk.voice.listen();
     }
 
     fn follow(&mut self) {
-        if self.settings.voice.aloud && self.talk.aloud.is_none() {
-            let (chat, at) = (self.current.id.clone(), self.current.messages.len());
+        if self.desk.settings.voice.aloud && self.talk.aloud.is_none() {
+            let (chat, at) = (self.desk.current.id.clone(), self.desk.current.messages.len());
             let reader = Reader::default();
             self.talk.aloud = Some(Aloud { chat, at, reader, asked: false });
         }
@@ -161,7 +161,7 @@ impl App {
             match news {
                 News::Heard(text) => self.heard(text),
                 News::Said if std::mem::take(&mut self.talk.listen_next) => self.listen_to_voice(),
-                News::Silence if self.working_here() => self.follow(),
+                News::Silence if self.desk.working_here() => self.follow(),
                 News::Said | News::Silence => (),
                 News::Failed(why) => {
                     self.talk.aloud = None;
@@ -173,7 +173,7 @@ impl App {
     }
 
     fn heard(&mut self, text: String) {
-        if let State::Asking(question) = &self.agent.state
+        if let State::Asking(question) = &self.desk.agent.state
             && let Some(reply) = voice::reply(&text)
         {
             let danger = question.danger.is_some();
@@ -188,31 +188,30 @@ impl App {
                 Reply::Always if !danger => Decision::More,
                 Reply::Always | Reply::Yes => Decision::Once,
             };
-            if self.working_here() {
+            if self.desk.working_here() {
                 self.follow();
             }
-            self.with_agent(|a, chat, env| a.decide(chat, env, decision));
-            self.dirty.get_or_insert_with(std::time::Instant::now);
+            self.desk.decide(decision);
             return;
         }
         if voice::stop(&text) {
             self.talk.quiet();
-            if !self.agent.idle() {
+            if !self.desk.agent.idle() {
                 self.halt("Остановлено голосом");
             }
             return;
         }
-        if !self.agent.idle() && !self.working_here() {
+        if !self.desk.agent.idle() && !self.desk.working_here() {
             return self.talk.voice.say("Я ещё занят в другом чате.", self.timbre());
         }
         self.cancel_edit();
         self.page = Page::Chat;
-        let aloud = self.settings.voice.aloud;
+        let aloud = self.desk.settings.voice.aloud;
         if !self.submit(text, aloud) {
             return self.talk.voice.say("Сначала выберите модель.", self.timbre());
         }
         self.follow();
-        if aloud && self.agent.host.ready().is_none() {
+        if aloud && self.desk.agent.host.ready().is_none() {
             self.talk.voice.say("Включаю модель, секунду.", self.timbre());
         } else if aloud {
             self.talk.voice.prepare(self.timbre());
@@ -220,19 +219,18 @@ impl App {
     }
 
     pub(super) fn read_message(&mut self, index: usize) {
-        if let Some(message) = self.current.messages.get(index) {
-            self.talk.read(&message.content, voice_id(self.settings.voice.timbre));
+        if let Some(message) = self.desk.current.messages.get(index) {
+            self.talk.read(&message.content, voice_id(self.desk.settings.voice.timbre));
         }
     }
 
     fn read_aloud(&mut self) {
         let voice = self.timbre();
         let Some(aloud) = &mut self.talk.aloud else { return };
-        let mut chats = std::iter::once(&self.current).chain(&self.chats);
-        let Some(chat) = chats.find(|c| c.id == aloud.chat) else {
+        let Some(chat) = self.desk.chat(&aloud.chat) else {
             return self.talk.quiet();
         };
-        let idle = self.agent.idle();
+        let idle = self.desk.agent.idle();
         let mut asks = false;
         while let Some(message) = chat.messages.get(aloud.at) {
             let whole = idle || aloud.at + 1 < chat.messages.len();
@@ -251,13 +249,13 @@ impl App {
             aloud.at += 1;
             aloud.reader = Reader::default();
         }
-        if let State::Asking(question) = &self.agent.state {
+        if let State::Asking(question) = &self.desk.agent.state {
             if !std::mem::replace(&mut aloud.asked, true) {
                 self.talk.voice.say(question.aloud(), voice);
                 self.talk.voice.over();
                 self.talk.listen_next = true;
             }
-        } else if idle && self.agent.addition.is_none() {
+        } else if idle && self.desk.agent.addition.is_none() {
             self.talk.aloud = None;
             self.talk.listen_next = asks;
             self.talk.voice.over();
@@ -299,7 +297,7 @@ impl App {
     }
 
     pub(super) fn microphone(&mut self, ui: &mut Ui) {
-        let hint = match keys(self.settings.voice.key) {
+        let hint = match keys(self.desk.settings.voice.key) {
             _ if !self.talk.installed => "Говорить голосом. Нужно один раз скачать модели".to_owned(),
             Some((_, name)) => format!("Сказать голосом ({name} из любой программы)"),
             None => "Сказать голосом".to_owned(),
@@ -315,7 +313,7 @@ impl App {
     }
 
     pub(super) fn attention(&mut self, ui: &mut Ui) {
-        let voice = &self.settings.voice;
+        let voice = &self.desk.settings.voice;
         if !self.talk.installed || !voice.by_name || voice.name.trim().is_empty() {
             return;
         }
@@ -332,7 +330,7 @@ impl App {
             return section(ui, "Говорить вместо того, чтобы печатать", "Нажали клавишу, сказали задачу, помощник сделал и ответил вслух. Распознаёт и говорит на этом компьютере, без интернета.", |ui| self.voice_card(ui));
         }
         section(ui, "Клавиша", "Работает из любой программы. Нажмите и говорите, конец фразы помощник поймёт сам.", |ui| {
-            theme::pills(ui, &mut self.settings.voice.key, &[
+            theme::pills(ui, &mut self.desk.settings.voice.key, &[
                 (VoiceKey::F9, "F9"),
                 (VoiceKey::Pause, "Pause"),
                 (VoiceKey::CtrlAltJ, "Ctrl+Alt+J"),
@@ -340,7 +338,7 @@ impl App {
             ]);
         });
         section(ui, "Отзываться на имя", "", |ui| {
-            let voice = &mut self.settings.voice;
+            let voice = &mut self.desk.settings.voice;
             theme::switch(ui, &mut voice.by_name, "Ждать, пока позовут", "«Джарвис, открой блокнот» сработает без клавиш. Микрофон при этом включён всё время. Звук не покидает компьютер и не сохраняется");
             if voice.by_name {
                 ui.horizontal(|ui| {
@@ -351,11 +349,11 @@ impl App {
             }
         });
         section(ui, "Ответ", "", |ui| {
-            theme::switch(ui, &mut self.settings.voice.aloud, "Отвечать вслух", "Когда задача сказана голосом. На вопросы помощника можно ответить «да», «нет» или «да, на всё»");
+            theme::switch(ui, &mut self.desk.settings.voice.aloud, "Отвечать вслух", "Когда задача сказана голосом. На вопросы помощника можно ответить «да», «нет» или «да, на всё»");
             ui.add_space(4.);
             ui.horizontal(|ui| {
                 let timbres = [(Timbre::Man, "Мужской голос"), (Timbre::Woman, "Женский голос")];
-                theme::pills(ui, &mut self.settings.voice.timbre, &timbres);
+                theme::pills(ui, &mut self.desk.settings.voice.timbre, &timbres);
                 let speaking = self.talk.speaking();
                 let (mark, name) = if speaking { (icon::STOP, "Хватит") } else { (icon::PLAY, "Послушать") };
                 if theme::quiet(ui, format!("{mark}  {name}"), "").clicked() {

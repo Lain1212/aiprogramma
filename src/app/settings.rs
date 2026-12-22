@@ -103,7 +103,7 @@ impl App {
             ui.add_space(8.);
             ui.label(RichText::new(text).color(theme::c().bad));
         }
-        let engine = (self.settings.context, self.settings.gentle);
+        let engine = (self.desk.settings.context, self.desk.settings.gentle);
         match self.tab {
             Tab::Talk => self.talk_tab(ui),
             Tab::Look => self.look_tab(ui),
@@ -112,15 +112,15 @@ impl App {
             Tab::Voice => self.voice_tab(ui),
             Tab::Program => self.program_tab(ui),
         }
-        if engine != (self.settings.context, self.settings.gentle) && self.agent.host.running() {
+        if engine != (self.desk.settings.context, self.desk.settings.gentle) && self.desk.agent.host.running() {
             self.halt("Настройки модели изменились");
-            self.agent.host.stop();
+            self.desk.agent.host.stop();
         }
     }
 
     fn talk_tab(&mut self, ui: &mut Ui) {
         section(ui, "Как отвечать", "", |ui| {
-            theme::pills(ui, &mut self.settings.tone, &[
+            theme::pills(ui, &mut self.desk.settings.tone, &[
                 (Tone::Usual, "Обычно"),
                 (Tone::Short, "Коротко"),
                 (Tone::Detailed, "Подробно"),
@@ -129,15 +129,15 @@ impl App {
         });
         section(ui, "Пожелания", "Помощник учтёт их в каждом ответе.", |ui| {
             let hint = "Например: называй меня по имени, пиши код с комментариями на русском";
-            if note(ui, "wishes", &mut self.wishes, &self.settings.wishes, hint) {
-                self.settings.wishes = self.wishes.clone();
+            if note(ui, "wishes", &mut self.wishes, &self.desk.settings.wishes, hint) {
+                self.desk.settings.wishes = self.wishes.clone();
             }
         });
         section(ui, "Память", "Что помощник помнит о вас во всех чатах. Он дополняет её сам, когда вы просите запомнить.", |ui| {
-            let stored = self.store.read_memory();
+            let stored = self.desk.store.read_memory();
             if note(ui, "memory", &mut self.memory, &stored, "Пока пусто") {
-                self.report(|app| app.store.save_memory(&app.memory));
-                self.agent.forget_instructions();
+                self.report(|app| app.desk.store.save_memory(&app.memory));
+                self.desk.agent.forget_instructions();
             }
         });
     }
@@ -152,24 +152,24 @@ impl App {
                     (Look::Midnight, "Полночь"),
                     (Look::Light, "Светлая"),
                 ] {
-                    sample(ui, &mut self.settings.look, look, name);
+                    sample(ui, &mut self.desk.settings.look, look, name);
                 }
             });
         });
         section(ui, "Размер", "Меняется и сочетаниями Ctrl+«плюс» и Ctrl+«минус».", |ui| {
-            let before = self.settings.zoom;
-            theme::pills(ui, &mut self.settings.zoom, &[
+            let before = self.desk.settings.zoom;
+            theme::pills(ui, &mut self.desk.settings.zoom, &[
                 (90, "Мельче"),
                 (100, "Обычный"),
                 (115, "Крупнее"),
                 (135, "Крупный"),
             ]);
-            if before != self.settings.zoom {
-                ui.ctx().set_zoom_factor(self.settings.zoom as f32 / 100.);
+            if before != self.desk.settings.zoom {
+                ui.ctx().set_zoom_factor(self.desk.settings.zoom as f32 / 100.);
             }
         });
         section(ui, "В переписке", "", |ui| {
-            let s = &mut self.settings;
+            let s = &mut self.desk.settings;
             theme::switch(ui, &mut s.show_thinking, "Раскрывать рассуждения", "Видно, о чём модель думает, когда включено «Думать». Свернуть можно в любой момент");
             theme::switch(ui, &mut s.stats, "Время и скорость под ответом", "");
         });
@@ -179,27 +179,27 @@ impl App {
         section(ui, "Беречь компьютер", "", |ui| {
             theme::switch(
                 ui,
-                &mut self.settings.gentle,
+                &mut self.desk.settings.gentle,
                 "Тихий режим",
                 "Модель занимает половину ядер процессора и уступает другим программам. Компьютер меньше греется, ответы медленнее. Работу видеокарты это не меняет",
             );
         });
         section(ui, "Сколько думать", "Когда под полем ввода включено «Думать». На медленном компьютере раздумья сами становятся короче, «Долго» снимает это ограничение.", |ui| {
-            theme::pills(ui, &mut self.settings.depth, &[
+            theme::pills(ui, &mut self.desk.settings.depth, &[
                 (Level::Low, "Быстро"),
                 (Level::Usual, "Обычно"),
                 (Level::High, "Долго"),
             ]);
         });
         section(ui, "Фантазия", "«Точно» отвечает предсказуемее, «Смело» чаще удивляет: подходит для историй и идей.", |ui| {
-            theme::pills(ui, &mut self.settings.fantasy, &[
+            theme::pills(ui, &mut self.desk.settings.fantasy, &[
                 (Level::Low, "Точно"),
                 (Level::Usual, "Обычно"),
                 (Level::High, "Смело"),
             ]);
         });
         section(ui, "Длина памяти разговора", "Чем больше, тем длиннее чат помнит модель, но тем больше нужно видеопамяти. Обычно лучше «Авто».", |ui| {
-            theme::pills(ui, &mut self.settings.context, &[
+            theme::pills(ui, &mut self.desk.settings.context, &[
                 (0, "Авто"),
                 (8192, "8 тысяч"),
                 (16384, "16 тысяч"),
@@ -208,20 +208,20 @@ impl App {
             ]);
         });
         section(ui, "Когда держать модель в памяти", "", |ui| {
-            theme::switch(ui, &mut self.settings.preload, "Включать вместе с приложением", "Первый ответ придёт быстрее. Иначе модель включится, когда вы начнёте писать");
+            theme::switch(ui, &mut self.desk.settings.preload, "Включать вместе с приложением", "Первый ответ придёт быстрее. Иначе модель включится, когда вы начнёте писать");
             ui.add_space(4.);
             ui.label("Выключать без дела");
-            theme::pills(ui, &mut self.settings.auto_stop_minutes, &[
+            theme::pills(ui, &mut self.desk.settings.auto_stop_minutes, &[
                 (5, "Через 5 минут"),
                 (15, "Через 15 минут"),
                 (60, "Через час"),
                 (0, "Никогда"),
             ]);
         });
-        if !self.settings.model_path.is_empty() {
+        if !self.desk.settings.model_path.is_empty() {
             section(ui, "Выбранная модель", "", |ui| {
                 let size = self.model_size().map_or(String::new(), |g| format!(" · {g:.1} ГБ"));
-                ui.label(theme::weak(format!("{}{size}", self.settings.model_path)));
+                ui.label(theme::weak(format!("{}{size}", self.desk.settings.model_path)));
                 ui.horizontal(|ui| {
                     if theme::second(ui, "Другая модель").clicked() {
                         self.page = super::Page::Models;
@@ -229,10 +229,10 @@ impl App {
                     if paths::log().is_file() && theme::second(ui, "Журнал модели").clicked() {
                         self.report(|_| platform::open_path(&paths::log()));
                     }
-                    if !self.settings.llama_server_path.is_empty()
+                    if !self.desk.settings.llama_server_path.is_empty()
                         && theme::second(ui, "Вернуть встроенный движок").clicked()
                     {
-                        self.settings.llama_server_path.clear();
+                        self.desk.settings.llama_server_path.clear();
                     }
                 });
             });
@@ -241,7 +241,7 @@ impl App {
 
     fn skills_tab(&mut self, ui: &mut Ui) {
         section(ui, "Помощники", "Большую задачу модель делит на части и поручает маленьким помощникам: они ищут и читают, а ей отдают выводы. Работают по очереди на той же модели, поэтому памяти больше не нужно.", |ui| {
-            theme::pills(ui, &mut self.settings.helpers, &[
+            theme::pills(ui, &mut self.desk.settings.helpers, &[
                 (0, "Без помощников"),
                 (2, "До двух"),
                 (3, "До трёх"),
@@ -249,7 +249,7 @@ impl App {
             ]);
         });
         section(ui, "Что ещё умеет", "", |ui| {
-            let s = &mut self.settings;
+            let s = &mut self.desk.settings;
             theme::switch(ui, &mut s.browser, "Работать на сайтах", "Открывать своё окно браузера, нажимать, заполнять формы. Войти на сайты нужно один раз в этом окне");
             theme::switch(ui, &mut s.windows, "Управлять окнами программ", "Нажимать кнопки и печатать в других программах. Без этого модель читает меньше инструкций и начинает отвечать быстрее");
             theme::switch(ui, &mut s.pointer, "Показывать указатель помощника", "Видно, куда он идёт и что нажимает. Ваша мышь остаётся свободной");
@@ -271,8 +271,8 @@ impl App {
     fn program_tab(&mut self, ui: &mut Ui) {
         section(ui, "Обновление", "", |ui| self.update_card(ui));
         section(ui, "Всегда под рукой", "", |ui| {
-            theme::switch(ui, &mut self.settings.summon, "Вызывать по Ctrl+Alt+Пробел", "Окно появится поверх любой программы, второе нажатие уберёт его");
-            theme::switch(ui, &mut self.settings.flash, "Мигать, когда ответ готов", "Значок на панели задач мигнёт, если вы ушли в другую программу");
+            theme::switch(ui, &mut self.desk.settings.summon, "Вызывать по Ctrl+Alt+Пробел", "Окно появится поверх любой программы, второе нажатие уберёт его");
+            theme::switch(ui, &mut self.desk.settings.flash, "Мигать, когда ответ готов", "Значок на панели задач мигнёт, если вы ушли в другую программу");
             let mut on = self.autostart;
             if theme::switch(ui, &mut on, "Запускать вместе с Windows", "Откроется свёрнутым, модель включится, когда понадобится") {
                 self.report(|_| presence::set_autostart(on));

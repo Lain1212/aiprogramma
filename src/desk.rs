@@ -1,0 +1,297 @@
+//! Стол: чаты, настройки, модель и помощник. Окно и телефон работают с ними только отсюда.
+pub mod models;
+pub mod story;
+
+use crate::{
+    agent::{Agent, Decision, Env, State},
+    download::Asset,
+    plugins::Skill,
+    projector,
+    storage::{AppSettings, AppStore, ChatMessage, ChatThread, Project, Role},
+};
+use anyhow::{Context, Result, ensure};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const SAVE_EVERY: Duration = Duration::from_secs(3);
+
+pub struct Desk {
+    pub store: AppStore,
+    pub settings: AppSettings,
+    pub chats: Vec<ChatThread>,
+    pub projects: Vec<Project>,
+    /// Чат, открытый в окне. Среди `chats` его нет.
+    pub current: ChatThread,
+    pub agent: Agent,
+    pub skills: Vec<Skill>,
+    pub models: Vec<PathBuf>,
+    pub missing_vision: Option<&'static Asset<'static>>,
+    /// Прежние сообщения изменились, а не только добавились новые.
+    pub reshaped: bool,
+    dirty: Option<Instant>,
+}
+
+impl Desk {
+    /// Второе число — сколько чатов не удалось прочитать.
+    pub fn open(root: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) -> Result<(Self, usize)> {
+        let mut store = AppStore::open(root)?;
+        let settings = store.load_settings();
+        store.keep_pictures_in(&settings.pictures);
+        let (chats, broken) = store.load_chats();
+        let projects = store.load_projects();
+        let desk = Self {
+            store,
+            settings,
+            chats,
+            projects,
+            current: ChatThread::blank(),
+            agent: Agent::new(wake),
+            skills: Vec::new(),
+            models: Vec::new(),
+            missing_vision: None,
+            reshaped: false,
+            dirty: None,
+        };
+        Ok((desk, broken))
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = &ChatThread> {
+        std::iter::once(&self.current).chain(&self.chats)
+    }
+
+    pub fn chat(&self, id: &str) -> Option<&ChatThread> {
+        self.all().find(|chat| chat.id == id)
+    }
+
+    fn chat_mut(&mut self, id: &str) -> Result<&mut ChatThread> {
+        std::iter::once(&mut self.current)
+            .chain(&mut self.chats)
+            .find(|chat| chat.id == id)
+            .context("Этого чата уже нет")
+    }
+
+    pub fn project_of(&self, chat: &ChatThread) -> Option<&Project> {
+        self.projects.iter().find(|project| project.id == chat.project)
+    }
+
+    pub fn working_on(&self, id: &str) -> bool {
+        !self.agent.idle() && self.agent.chat_id == id
+    }
+
+    pub fn working_here(&self) -> bool {
+        self.working_on(&self.current.id)
+    }
+
+    fn with_agent<T>(
+        &mut self,
+        f: impl FnOnce(&mut Agent, &mut ChatThread, &Env) -> T,
+    ) -> Option<T> {
+        let chat = if self.agent.chat_id == self.current.id || self.agent.chat_id.is_empty() {
+            &mut self.current
+        } else {
+            self.chats.iter_mut().find(|c| c.id == self.agent.chat_id)?
+        };
+        let env = Env {
+            settings: &self.settings,
+            store: &self.store,
+            skills: &self.skills,
+            project: self.projects.iter().find(|project| project.id == chat.project),
+        };
+        Some(f(&mut self.agent, chat, &env))
+    }
+
+    fn touch(&mut self) {
+        self.dirty.get_or_insert_with(Instant::now);
+    }
+
+    pub fn tick(&mut self) -> Result<()> {
+        if self.with_agent(|a, chat, env| a.tick(chat, env)) == Some(true) {
+            self.touch();
+        }
+        if self.agent.idle()
+            && !self.agent.stopped
+            && let Some(message) = self.agent.addition.take()
+        {
+            self.with_agent(|a, chat, env| {
+                chat.push(message);
+                a.begin(chat, env);
+            });
+            self.reshaped = true;
+            self.touch();
+        }
+        let late = self.dirty.is_some_and(|since| since.elapsed() > SAVE_EVERY);
+        if late || self.dirty.is_some() && self.agent.idle() { self.save() } else { Ok(()) }
+    }
+
+    pub fn save(&mut self) -> Result<()> {
+        self.dirty = None;
+        std::iter::once(&self.current)
+            .chain(self.chats.iter().filter(|c| c.id == self.agent.chat_id))
+            .filter(|chat| !chat.messages.is_empty())
+            .try_for_each(|chat| self.store.save_chat(chat))
+    }
+
+    /// Начинает чат, который не открыт в окне, и возвращает его номер.
+    pub fn start(&mut self, project: &str, message: ChatMessage) -> Result<String> {
+        self.free()?;
+        let mut chat = ChatThread::blank();
+        if self.projects.iter().any(|known| known.id == project) {
+            chat.project = project.to_owned();
+        }
+        let id = chat.id.clone();
+        self.chats.insert(0, chat);
+        self.send(&id, message)?;
+        Ok(id)
+    }
+
+    /// Отправляет сообщение. Если помощник занят этим же чатом, дополняет задачу.
+    pub fn send(&mut self, id: &str, message: ChatMessage) -> Result<()> {
+        ensure!(!message.content.is_empty() || !message.images.is_empty(), "Пустое сообщение");
+        if self.working_on(id) {
+            let ChatMessage { content, images, .. } = message;
+            self.with_agent(|a, chat, env| a.add(chat, env, &content, images));
+            self.reshaped = true;
+            self.touch();
+            return Ok(());
+        }
+        self.free()?;
+        self.chat_mut(id)?.push(message);
+        self.begin(id)
+    }
+
+    fn free(&self) -> Result<()> {
+        ensure!(self.agent.idle(), "Помощник занят в другом чате");
+        ensure!(!self.settings.model_path.is_empty(), "Сначала выберите модель");
+        Ok(())
+    }
+
+    /// Заменяет отправленное сообщение. Всё, что шло после него, исчезает.
+    pub fn rewrite(&mut self, id: &str, index: usize, mut message: ChatMessage) -> Result<()> {
+        self.free()?;
+        let chat = self.chat_mut(id)?;
+        let old = chat.messages.get_mut(index).filter(|old| old.role == Role::User);
+        let old = old.context("Этого сообщения уже нет")?;
+        let mut images = std::mem::take(&mut old.images);
+        images.append(&mut message.images);
+        (message.images, message.added) = (images, old.added);
+        if index == 0 {
+            chat.title.clear();
+        }
+        self.cut(id, index)?;
+        self.chat_mut(id)?.push(message);
+        self.begin(id)
+    }
+
+    pub fn retry(&mut self, id: &str) -> Result<()> {
+        self.free()?;
+        let chat = self.chat_mut(id)?;
+        let last = chat.messages.iter().rposition(|m| m.role == Role::User);
+        self.cut(id, last.context("Повторять нечего")? + 1)?;
+        self.begin(id)
+    }
+
+    fn cut(&mut self, id: &str, len: usize) -> Result<()> {
+        let chat = self.chat_mut(id)?;
+        let gone = chat.messages.split_off(len.min(chat.messages.len()));
+        for name in gone.iter().flat_map(|message| &message.images) {
+            self.forget_picture(name);
+        }
+        Ok(())
+    }
+
+    pub fn forget_picture(&self, name: &str) {
+        if let Some(path) = self.store.image_path(name) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    fn begin(&mut self, id: &str) -> Result<()> {
+        self.reshaped = true;
+        self.agent.chat_id = id.to_owned();
+        self.with_agent(|a, chat, env| a.begin(chat, env));
+        self.save()
+    }
+
+    pub fn decide(&mut self, decision: Decision) {
+        self.with_agent(|a, chat, env| a.decide(chat, env, decision));
+        self.touch();
+    }
+
+    pub fn stop(&mut self, why: &str) {
+        self.with_agent(|a, chat, _| a.stop(chat, why));
+        self.touch();
+    }
+
+    pub fn asking(&self) -> Option<&crate::agent::Question> {
+        match &self.agent.state {
+            State::Asking(question) => Some(question),
+            _ => None,
+        }
+    }
+
+    pub fn change(&mut self, id: &str, change: impl FnOnce(&mut ChatThread)) -> Result<()> {
+        change(self.chat_mut(id)?);
+        self.chat(id).map_or(Ok(()), |chat| self.store.save_chat(chat))
+    }
+
+    pub fn delete(&mut self, id: &str) -> Result<()> {
+        if self.working_on(id) {
+            self.stop("Чат удалён");
+        }
+        self.reshaped = true;
+        let chat = if self.current.id == id {
+            Some(std::mem::replace(&mut self.current, ChatThread::blank()))
+        } else {
+            self.chats.iter().position(|c| c.id == id).map(|i| self.chats.remove(i))
+        };
+        chat.map_or(Ok(()), |chat| self.store.delete_chat(&chat))
+    }
+
+    /// Кладёт чат в проект. Пустой проект — общий список.
+    pub fn file(&mut self, chat: &str, project: &str) -> Result<()> {
+        self.change(chat, |chat| chat.project = project.to_owned())?;
+        match self.projects.iter_mut().find(|p| p.id == project && !p.open) {
+            Some(project) => {
+                project.open = true;
+                self.store.save_projects(&self.projects)
+            }
+            None => Ok(()),
+        }
+    }
+
+    pub fn start_model(&mut self) {
+        if !self.agent.host.running() && !self.settings.model_path.is_empty() {
+            self.agent.host.start(crate::agent::config(&self.settings));
+        }
+    }
+
+    pub fn stop_model(&mut self, why: &str) {
+        self.stop(why);
+        self.agent.host.stop();
+    }
+
+    pub fn choose_model(&mut self, path: &Path) {
+        let path = path.to_string_lossy().into_owned();
+        if self.settings.model_path != path {
+            self.stop_model("Модель сменили");
+            self.settings.model_path = path;
+            self.settings.mmproj.clear();
+            self.look_for_vision();
+        }
+        self.start_model();
+    }
+
+    pub fn look_for_vision(&mut self) {
+        let model = Path::new(&self.settings.model_path);
+        self.missing_vision = (model.is_file()
+            && projector::choose(model, &self.settings.mmproj).is_none())
+        .then(|| projector::downloadable(model))
+        .flatten();
+    }
+}
+
+#[cfg(test)]
+mod tests;

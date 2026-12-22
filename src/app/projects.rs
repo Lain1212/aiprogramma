@@ -8,10 +8,6 @@ use egui_phosphor::regular as icon;
 use std::path::{Path, PathBuf};
 
 impl App {
-    pub(super) fn project_of(&self, chat: &ChatThread) -> Option<&Project> {
-        self.projects.iter().find(|project| project.id == chat.project)
-    }
-
     pub(super) fn new_chat(&mut self, project: &str) {
         let mut chat = ChatThread::blank();
         chat.project = project.to_owned();
@@ -19,32 +15,24 @@ impl App {
     }
 
     pub(super) fn save_projects(&mut self) {
-        self.report(|app| app.store.save_projects(&app.projects));
+        self.report(|app| app.desk.store.save_projects(&app.desk.projects));
     }
 
     pub(super) fn fold(&mut self, id: &str) {
-        if let Some(project) = self.projects.iter_mut().find(|project| project.id == id) {
+        if let Some(project) = self.desk.projects.iter_mut().find(|project| project.id == id) {
             project.open = !project.open;
             self.save_projects();
         }
     }
 
-    pub(super) fn file(&mut self, chat: &str, project: &str) {
-        self.change(chat, |chat| chat.project = project.to_owned());
-        if let Some(project) = self.projects.iter_mut().find(|p| p.id == project && !p.open) {
-            project.open = true;
-            self.save_projects();
-        }
-    }
-
     pub(super) fn draft_project(&mut self, id: Option<&str>) {
-        let known = self.projects.iter().find(|project| Some(&*project.id) == id);
-        self.drafting = Some(known.cloned().unwrap_or_else(Project::blank));
+        let known = self.desk.projects.iter().find(|project| Some(&*project.id) == id);
+        self.dialogs.project = Some(known.cloned().unwrap_or_else(Project::blank));
     }
 
     pub(super) fn open_project_folder(&mut self, id: &str) {
-        let own = self.projects.iter().find(|p| p.id == id).map_or("", |p| &p.workspace);
-        let folder = [own, &self.settings.workspace].into_iter().find(|folder| !folder.is_empty());
+        let own = self.desk.projects.iter().find(|p| p.id == id).map_or("", |p| &p.workspace);
+        let folder = [own, &self.desk.settings.workspace].into_iter().find(|folder| !folder.is_empty());
         let folder = folder.map_or_else(paths::desktop, PathBuf::from);
         self.report(|_| {
             std::fs::create_dir_all(&folder)?;
@@ -53,8 +41,8 @@ impl App {
     }
 
     pub(super) fn project_window(&mut self, ctx: &egui::Context) {
-        let Some(mut project) = self.drafting.take() else { return };
-        let new = self.projects.iter().all(|known| known.id != project.id);
+        let Some(mut project) = self.dialogs.project.take() else { return };
+        let new = self.desk.projects.iter().all(|known| known.id != project.id);
         let mut done = None;
         let modal = theme::window(ctx, "project", 460., |ui| {
             ui.label(theme::title(if new { "Новый проект" } else { "Проект" }, 18.));
@@ -95,12 +83,12 @@ impl App {
         });
         // Промах мимо окна не должен стирать написанное.
         let blank = Project { id: project.id.clone(), ..Project::blank() };
-        let same = project == blank || self.projects.contains(&project);
+        let same = project == blank || self.desk.projects.contains(&project);
         let missed = modal.backdrop_response.clicked() && !same;
         match done.or((modal.should_close() && !missed).then_some(false)) {
             Some(true) => self.keep_project(project, new),
             Some(false) => (),
-            None => self.drafting = Some(project),
+            None => self.dialogs.project = Some(project),
         }
     }
 
@@ -121,9 +109,9 @@ impl App {
     fn keep_project(&mut self, mut project: Project, new: bool) {
         project.name = project.name.trim().to_owned();
         let id = project.id.clone();
-        match self.projects.iter_mut().find(|known| known.id == id) {
+        match self.desk.projects.iter_mut().find(|known| known.id == id) {
             Some(known) => *known = project,
-            None => self.projects.insert(0, project),
+            None => self.desk.projects.insert(0, project),
         }
         self.save_projects();
         if new {
@@ -132,31 +120,31 @@ impl App {
     }
 
     pub(super) fn place_project(&mut self, folder: &Path) {
-        let id = &self.current.project;
-        if let Some(project) = self.projects.iter_mut().find(|project| project.id == *id) {
+        let id = &self.desk.current.project;
+        if let Some(project) = self.desk.projects.iter_mut().find(|project| project.id == *id) {
             project.workspace = folder.to_string_lossy().into_owned();
             self.save_projects();
         }
     }
 
     pub(super) fn disband(&mut self, ctx: &egui::Context) {
-        let Some(id) = self.confirm_disband.clone() else { return };
-        let name = self.projects.iter().find(|p| p.id == id).map_or("", |p| &p.name);
+        let Some(id) = self.dialogs.disband.clone() else { return };
+        let name = self.desk.projects.iter().find(|p| p.id == id).map_or("", |p| &p.name);
         let about = format!("Указания «{name}» пропадут. Чаты переедут в общий список, папка с файлами останется.");
         let Some(yes) = theme::sure(ctx, "Удалить проект?", &about, "Удалить") else { return };
-        self.confirm_disband = None;
+        self.dialogs.disband = None;
         if !yes {
             return;
         }
-        let chats = self.chats.iter().chain([&self.current]).filter(|chat| chat.project == id);
+        let chats = self.desk.chats.iter().chain([&self.desk.current]).filter(|chat| chat.project == id);
         for chat in chats.map(|chat| chat.id.clone()).collect::<Vec<_>>() {
-            if self.current.id == chat && self.current.messages.is_empty() {
-                self.current.project.clear();
+            if self.desk.current.id == chat && self.desk.current.messages.is_empty() {
+                self.desk.current.project.clear();
             } else {
-                self.change(&chat, |chat| chat.project.clear());
+                self.report(|app| app.desk.change(&chat, |chat| chat.project.clear()));
             }
         }
-        self.projects.retain(|project| project.id != id);
+        self.desk.projects.retain(|project| project.id != id);
         self.save_projects();
     }
 }

@@ -1,11 +1,13 @@
 use super::{
+    prompt::instructions,
     talk::{LEAST_STEP, STEP_THOUGHTS},
     *,
 };
 use crate::{
-    chat::{Delta, Failure, Finish, Reply},
+    chat::{Delta, Failure, Reply},
+    computer::{self, Observation},
     runtime::{Event, Outbox, Ready},
-    storage::{Level, Outcome, Tone, ToolResult},
+    storage::{Level, Outcome, Tone},
 };
 use serde_json::Value;
 use std::{path::PathBuf, thread, time::Duration};

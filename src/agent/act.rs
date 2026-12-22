@@ -13,10 +13,7 @@ use crate::{
     storage::{ChatMessage, ChatThread, Mode, Outcome, Role, ToolResult},
 };
 use anyhow::{Result, ensure};
-use std::{
-    sync::{Arc, atomic::AtomicBool},
-    thread,
-};
+use std::{sync::Arc, thread};
 
 const FAILED: &str = "Не выполнялось: предыдущий шаг не удался.";
 pub(super) const PRIVATE: &str = "Это служебная папка приложения: переписка, настройки, журнал. Ответа на задачу там нет, а всё важное из разговора у тебя уже есть";
@@ -85,7 +82,7 @@ impl Agent {
         self.generate(chat, env);
     }
 
-    fn ask(&mut self, tool: Tool, danger: Option<&'static str>, window: bool) {
+    pub(super) fn ask(&mut self, tool: Tool, danger: Option<&'static str>, window: bool) {
         pointer::think(false);
         self.state = State::Asking(Question {
             title: tool.title(),
@@ -151,7 +148,7 @@ impl Agent {
         self.launch(env, tool, vision);
     }
 
-    fn launch(&mut self, env: &Env, tool: Tool, vision: bool) {
+    pub(super) fn launch(&mut self, env: &Env, tool: Tool, vision: bool) {
         self.job += 1;
         self.cancel = Arc::default();
         let (tx, job, cancel, wake) =

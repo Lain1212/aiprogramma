@@ -5,6 +5,7 @@ mod browser;
 mod catalog;
 mod chat;
 mod computer;
+mod desk;
 mod diff;
 mod download;
 mod engine;

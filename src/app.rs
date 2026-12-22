@@ -19,13 +19,13 @@ mod voice;
 mod welcome;
 
 use crate::{
-    agent::{Agent, Env},
+    desk::Desk,
     images,
     monitor::{ResourceMonitor, ResourceSnapshot},
     paths, platform,
-    plugins::{Plugin, Skill},
+    plugins::Plugin,
     presence,
-    storage::{AppSettings, AppStore, ChatMessage, ChatThread, Project, Role},
+    storage::{AppSettings, ChatMessage, ChatThread, Project, Role},
     update,
 };
 use anyhow::Result;
@@ -105,14 +105,41 @@ struct Shown {
     since: f64,
 }
 
+/// То, что долго готовить заново на каждый кадр.
+#[derive(Default)]
+struct Cache {
+    pictures: HashMap<String, egui::TextureHandle>,
+    diffs: HashMap<String, Rc<crate::diff::Diff>>,
+    heights: HashMap<usize, (f32, f32)>,
+}
+
+#[derive(Default)]
+struct Search {
+    active: bool,
+    text: String,
+    found: (String, HashSet<String>),
+}
+
+#[derive(Default)]
+struct Dialogs {
+    delete: Option<String>,
+    disband: Option<String>,
+    rename: Option<(String, String)>,
+    project: Option<Project>,
+}
+
+impl Dialogs {
+    fn open(&self) -> bool {
+        self.delete.is_some()
+            || self.disband.is_some()
+            || self.rename.is_some()
+            || self.project.is_some()
+    }
+}
+
 pub struct App {
-    store: AppStore,
-    settings: AppSettings,
+    desk: Desk,
     saved: AppSettings,
-    chats: Vec<ChatThread>,
-    projects: Vec<Project>,
-    current: ChatThread,
-    agent: Agent,
     page: Page,
     tab: Tab,
     input: String,
@@ -123,34 +150,23 @@ pub struct App {
     monitor: ResourceMonitor,
     usage: ResourceSnapshot,
     sampled: Option<Instant>,
-    dirty: Option<Instant>,
     memory: String,
     wishes: String,
-    found: Vec<PathBuf>,
     plugins: Vec<Plugin>,
-    skills: Vec<Skill>,
     link: String,
     brand: Option<egui::TextureHandle>,
-    pictures: HashMap<String, egui::TextureHandle>,
-    diffs: HashMap<String, Rc<crate::diff::Diff>>,
-    heights: HashMap<usize, (f32, f32)>,
-    missing_vision: Option<&'static crate::download::Asset<'static>>,
+    cache: Cache,
     v_down: bool,
     focus: bool,
     editing: Option<Editing>,
     to_bottom: bool,
     update: update::Check,
     fresh: Option<PathBuf>,
-    confirm_delete: Option<String>,
-    confirm_disband: Option<String>,
-    renaming: Option<(String, String)>,
-    drafting: Option<Project>,
+    dialogs: Dialogs,
     viewer: Option<viewer::Viewer>,
     shown: Shown,
     fresh_from: thread::Arrival,
-    searching: bool,
-    search: String,
-    matches: (String, HashSet<String>),
+    search: Search,
     hotkey: Option<presence::Hotkey>,
     autostart: bool,
     told: bool,
@@ -167,31 +183,24 @@ fn brand(ctx: &egui::Context) -> Option<egui::TextureHandle> {
 impl App {
     pub fn new(ctx: &egui::Context, data: PathBuf) -> Result<Self> {
         theme::install(ctx);
-        let mut store = AppStore::open(data)?;
-        let settings = store.load_settings();
-        store.keep_pictures_in(&settings.pictures);
-        theme::apply(ctx, settings.look);
-        ctx.set_zoom_factor(settings.zoom as f32 / 100.);
-        let (chats, broken) = store.load_chats();
         let wake = {
             let ctx = ctx.clone();
             Arc::new(move || ctx.request_repaint())
         };
+        let (desk, broken) = Desk::open(data, wake)?;
+        let settings = &desk.settings;
+        theme::apply(ctx, settings.look);
+        ctx.set_zoom_factor(settings.zoom as f32 / 100.);
         let gentle = settings.gentle;
         let mut monitor = ResourceMonitor::new();
         let usage = monitor.sample();
         let mut app = Self {
-            agent: Agent::new(wake),
             page: Page::Chat,
             tab: Tab::default(),
             saved: settings.clone(),
-            memory: store.read_memory(),
+            memory: desk.store.read_memory(),
             wishes: settings.wishes.clone(),
-            projects: store.load_projects(),
-            store,
-            settings,
-            chats,
-            current: ChatThread::blank(),
+            desk,
             input: String::new(),
             attached: Vec::new(),
             drives: Vec::new(),
@@ -202,32 +211,21 @@ impl App {
             monitor,
             usage,
             sampled: None,
-            dirty: None,
-            found: Vec::new(),
             plugins: Vec::new(),
-            skills: Vec::new(),
             link: String::new(),
             brand: brand(ctx),
-            pictures: HashMap::new(),
-            diffs: HashMap::new(),
-            heights: HashMap::new(),
-            missing_vision: None,
+            cache: Cache::default(),
             v_down: false,
             focus: true,
             editing: None,
             to_bottom: false,
             update: update::Check::at_start(ctx),
             fresh: None,
-            confirm_delete: None,
-            confirm_disband: None,
-            renaming: None,
-            drafting: None,
+            dialogs: Dialogs::default(),
             viewer: None,
             shown: Shown::default(),
             fresh_from: Default::default(),
-            searching: false,
-            search: String::new(),
-            matches: Default::default(),
+            search: Search::default(),
             hotkey: None,
             autostart: presence::autostart(),
             told: true,
@@ -235,18 +233,18 @@ impl App {
         };
         app.refresh_models();
         app.refresh_plugins();
-        if !Path::new(&app.settings.model_path).is_file() {
-            app.settings.model_path.clear();
-            if let [only] = &app.found[..] {
-                app.settings.model_path = only.to_string_lossy().into_owned();
+        if !Path::new(&app.desk.settings.model_path).is_file() {
+            app.desk.settings.model_path.clear();
+            if let [only] = &app.desk.models[..] {
+                app.desk.settings.model_path = only.to_string_lossy().into_owned();
             }
         }
-        app.model_changed();
+        app.desk.look_for_vision();
         if !cfg!(test) {
             app.listen();
             app.tune_voice(ctx);
-            if app.settings.preload && !presence::quiet() {
-                app.start_model();
+            if app.desk.settings.preload && !presence::quiet() {
+                app.desk.start_model();
             }
         }
         Ok(app)
@@ -254,74 +252,37 @@ impl App {
 
     fn listen(&mut self) {
         self.hotkey = None;
-        if self.settings.summon {
+        if self.desk.settings.summon {
             self.hotkey = presence::Hotkey::register(presence::Keys::SUMMON, presence::toggle);
             if self.hotkey.is_none() {
-                self.settings.summon = false;
+                self.desk.settings.summon = false;
                 self.notice = Some("Ctrl+Alt+Пробел уже занято другой программой".into());
             }
         }
     }
 
     fn refresh_models(&mut self) {
-        self.found = models::scan(&paths::models());
-    }
-
-    fn model_changed(&mut self) {
-        let model = Path::new(&self.settings.model_path);
-        self.missing_vision = (model.is_file()
-            && crate::projector::choose(model, &self.settings.mmproj).is_none())
-        .then(|| crate::projector::downloadable(model))
-        .flatten();
+        self.desk.models = crate::desk::models::scan(&paths::models());
     }
 
     fn choose_model(&mut self, path: &Path) {
-        let path = path.to_string_lossy().into_owned();
-        if self.settings.model_path != path {
-            self.halt("Модель сменили");
-            self.agent.host.stop();
-            self.settings.model_path = path;
-            self.settings.mmproj.clear();
-            self.model_changed();
+        if self.desk.settings.model_path != path.to_string_lossy() {
+            self.settle();
         }
+        self.desk.choose_model(path);
         self.page = Page::Chat;
         self.focus = true;
-        self.start_model();
     }
 
-    fn start_model(&mut self) {
-        if !self.agent.host.running() && !self.settings.model_path.is_empty() {
-            self.agent.host.start(crate::agent::config(&self.settings));
-        }
-    }
-
-    fn working_here(&self) -> bool {
-        !self.agent.idle() && self.agent.chat_id == self.current.id
-    }
-
-    fn with_agent<T>(
-        &mut self,
-        f: impl FnOnce(&mut Agent, &mut ChatThread, &Env) -> T,
-    ) -> Option<T> {
-        let chat = if self.agent.chat_id == self.current.id || self.agent.chat_id.is_empty() {
-            &mut self.current
-        } else {
-            self.chats.iter_mut().find(|c| c.id == self.agent.chat_id)?
-        };
-        let env = Env {
-            settings: &self.settings,
-            store: &self.store,
-            skills: &self.skills,
-            project: self.projects.iter().find(|project| project.id == chat.project),
-        };
-        Some(f(&mut self.agent, chat, &env))
+    /// Замолчать и вернуть в поле ввода то, что ещё не отправлено помощнику.
+    fn settle(&mut self) {
+        self.talk.quiet();
+        self.unqueue();
     }
 
     fn halt(&mut self, why: &str) {
-        self.talk.quiet();
-        self.unqueue();
-        self.with_agent(|a, chat, _| a.stop(chat, why));
-        self.dirty.get_or_insert_with(Instant::now);
+        self.settle();
+        self.desk.stop(why);
     }
 
     fn send(&mut self) {
@@ -337,41 +298,29 @@ impl App {
         if text.is_empty() && self.attached.is_empty() {
             return false;
         }
-        if !self.agent.idle() {
-            if !self.working_here() || self.editing.is_some() {
-                return false;
-            }
-            let images = std::mem::take(&mut self.attached);
-            self.with_agent(|a, chat, env| a.add(chat, env, &text, images));
-            self.heights.clear();
-            self.to_bottom = true;
-            self.dirty.get_or_insert_with(Instant::now);
-            return true;
+        let busy = !self.desk.agent.idle();
+        if busy && (!self.desk.working_here() || self.editing.is_some()) {
+            return false;
         }
-        if self.settings.model_path.is_empty() {
+        if self.desk.settings.model_path.is_empty() {
             self.page = Page::Models;
             return false;
         }
         let mut message = ChatMessage::new(Role::User, text);
         message.spoken = spoken;
-        if let Some(editing) = self.editing.take()
-            && let Some(old) = self.current.messages.get_mut(editing.index)
-        {
-            message.images = std::mem::take(&mut old.images);
-            message.added = old.added;
-            self.cut(editing.index);
-            if editing.index == 0 {
-                self.current.title.clear();
-            }
-        }
-        message.images.append(&mut self.attached);
-        self.current.push(message);
-        self.begin();
+        message.images = std::mem::take(&mut self.attached);
+        let id = self.desk.current.id.clone();
+        let result = match self.editing.take() {
+            Some(editing) => self.desk.rewrite(&id, editing.index, message),
+            None => self.desk.send(&id, message),
+        };
+        self.to_bottom |= busy;
+        self.report(|_| result);
         true
     }
 
     fn unqueue(&mut self) {
-        let Some(mut waiting) = self.agent.addition.take() else { return };
+        let Some(mut waiting) = self.desk.agent.addition.take() else { return };
         if !self.input.is_empty() && !waiting.content.is_empty() {
             waiting.content.push('\n');
         }
@@ -380,32 +329,9 @@ impl App {
         self.attached = waiting.images;
     }
 
-    fn begin(&mut self) {
-        self.heights.clear();
-        self.agent.chat_id = self.current.id.clone();
-        self.with_agent(|a, chat, env| a.begin(chat, env));
-        self.save_current();
-    }
-
-    fn retry(&mut self) {
-        let last = self.current.messages.iter().rposition(|m| m.role == Role::User);
-        if let Some(last) = last.filter(|_| self.agent.idle()) {
-            self.cut(last + 1);
-            self.begin();
-        }
-    }
-
-    fn cut(&mut self, len: usize) {
-        for message in self.current.messages.split_off(len.min(self.current.messages.len())) {
-            for path in message.images.iter().filter_map(|name| self.store.image_path(name)) {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-    }
-
     fn edit(&mut self, index: usize) {
         self.cancel_edit();
-        let Some(message) = self.current.messages.get(index) else { return };
+        let Some(message) = self.desk.current.messages.get(index) else { return };
         let draft = std::mem::replace(&mut self.input, message.content.clone());
         self.editing = Some(Editing { index, draft });
         self.focus = true;
@@ -420,32 +346,21 @@ impl App {
     fn open_chat(&mut self, chat: ChatThread) {
         self.cancel_edit();
         self.park();
-        self.current = chat;
+        self.desk.current = chat;
         self.page = Page::Chat;
         self.focus = true;
-        self.heights.clear();
-        self.pictures.clear();
-        self.diffs.clear();
+        self.cache.heights.clear();
+        self.cache.pictures.clear();
+        self.cache.diffs.clear();
     }
 
     fn park(&mut self) {
-        let chat = std::mem::replace(&mut self.current, ChatThread::blank());
+        let chat = std::mem::replace(&mut self.desk.current, ChatThread::blank());
         if !chat.messages.is_empty() {
-            self.report(|app| app.store.save_chat(&chat));
-            self.chats.push(chat);
-            self.chats.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
+            self.report(|app| app.desk.store.save_chat(&chat));
+            self.desk.chats.push(chat);
+            self.desk.chats.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
         }
-    }
-
-    fn save_current(&mut self) {
-        self.dirty = None;
-        let id = self.agent.chat_id.clone();
-        let result = [&self.current]
-            .into_iter()
-            .chain(self.chats.iter().filter(|c| c.id == id))
-            .filter(|c| !c.messages.is_empty())
-            .try_for_each(|c| self.store.save_chat(c));
-        self.report(|_| result);
     }
 
     fn report(&mut self, f: impl FnOnce(&mut Self) -> Result<()>) {
@@ -457,7 +372,7 @@ impl App {
     fn attach(&mut self, bytes: Result<Vec<u8>>) {
         self.report(|app| {
             anyhow::ensure!(app.attached.len() < 6, "Не больше шести картинок в сообщении");
-            let name = app.store.save_image(&images::shrink(&bytes?)?)?;
+            let name = app.desk.store.save_image(&images::shrink(&bytes?)?)?;
             app.attached.push(name);
             Ok(())
         });
@@ -479,8 +394,8 @@ impl App {
     }
 
     fn tell(&mut self, ctx: &egui::Context) {
-        let waits = self.agent.idle() || matches!(self.agent.state, crate::agent::State::Asking(_));
-        if waits && !self.told && self.settings.flash && !ctx.input(|i| i.focused) {
+        let waits = self.desk.agent.idle() || matches!(self.desk.agent.state, crate::agent::State::Asking(_));
+        if waits && !self.told && self.desk.settings.flash && !ctx.input(|i| i.focused) {
             let kind = egui::UserAttentionType::Informational;
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(kind));
         }
@@ -515,7 +430,7 @@ impl App {
 
     fn sample(&mut self, ctx: &egui::Context) {
         let every = Duration::from_secs(2);
-        if self.agent.host.running() || self.page != Page::Chat {
+        if self.desk.agent.host.running() || self.page != Page::Chat {
             if self.sampled.is_none_or(|t| t.elapsed() >= every) {
                 self.usage = self.monitor.sample();
                 self.sampled = Some(Instant::now());
@@ -526,41 +441,33 @@ impl App {
 
     pub fn frame(&mut self, ctx: &egui::Context) {
         self.poll_job(ctx);
-        if self.with_agent(|a, chat, env| a.tick(chat, env)) == Some(true) {
-            self.dirty.get_or_insert_with(Instant::now);
+        let result = self.desk.tick();
+        self.report(|_| result);
+        if self.desk.agent.idle() && self.desk.agent.addition.is_some() {
+            self.unqueue();
         }
-        if self.agent.idle() && self.agent.addition.is_some() {
-            if self.agent.stopped {
-                self.unqueue();
-            } else if let Some(message) = self.agent.addition.take() {
-                self.with_agent(|_, chat, _| chat.push(message));
-                self.with_agent(|a, chat, env| a.begin(chat, env));
-                self.heights.clear();
-            }
+        if std::mem::take(&mut self.desk.reshaped) {
+            self.cache.heights.clear();
         }
         self.converse();
         self.tell(ctx);
         let zoom = (ctx.zoom_factor() * 100.).round() as u32;
-        if zoom != self.settings.zoom {
-            self.settings.zoom = zoom;
+        if zoom != self.desk.settings.zoom {
+            self.desk.settings.zoom = zoom;
         }
-        let late = self.dirty.is_some_and(|t| t.elapsed() > Duration::from_secs(3));
-        if late || self.dirty.is_some() && self.agent.idle() {
-            self.save_current();
-        }
-        if self.settings != self.saved && !ctx.input(|i| i.pointer.any_down()) {
-            if self.settings.look != self.saved.look {
-                theme::apply(ctx, self.settings.look);
+        if self.desk.settings != self.saved && !ctx.input(|i| i.pointer.any_down()) {
+            if self.desk.settings.look != self.saved.look {
+                theme::apply(ctx, self.desk.settings.look);
             }
-            if self.settings.summon != self.saved.summon {
+            if self.desk.settings.summon != self.saved.summon {
                 self.listen();
             }
-            if self.settings.voice != self.saved.voice {
+            if self.desk.settings.voice != self.saved.voice {
                 self.tune_voice(ctx);
             }
-            self.store.keep_pictures_in(&self.settings.pictures);
-            self.saved = self.settings.clone();
-            self.report(|app| app.store.save_settings(&app.settings));
+            self.desk.store.keep_pictures_in(&self.desk.settings.pictures);
+            self.saved = self.desk.settings.clone();
+            self.report(|app| app.desk.store.save_settings(&app.desk.settings));
         }
         self.paste_picture(ctx);
         for file in ctx.input(|i| i.raw.dropped_files.clone()) {
@@ -589,7 +496,7 @@ impl App {
     fn appear(&mut self, ui: &mut egui::Ui) {
         const TIME: f32 = 0.16;
         let now = ui.input(|i| i.time);
-        let place = (self.page, self.tab, self.current.id.clone());
+        let place = (self.page, self.tab, self.desk.current.id.clone());
         if self.shown.place != place {
             self.shown = Shown { place, since: now };
         }
@@ -601,8 +508,8 @@ impl App {
     }
 
     fn open_settings(&mut self) {
-        self.memory = self.store.read_memory();
-        self.wishes = self.settings.wishes.clone();
+        self.memory = self.desk.store.read_memory();
+        self.wishes = self.desk.settings.wishes.clone();
         self.page = Page::Settings;
     }
 
@@ -612,30 +519,26 @@ impl App {
             self.new_chat("");
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
-            self.settings.sidebar = true;
-            self.searching = true;
+            self.desk.settings.sidebar = true;
+            self.search.active = true;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {
-            self.settings.sidebar = !self.settings.sidebar;
+            self.desk.settings.sidebar = !self.desk.settings.sidebar;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
             self.open_settings();
         }
-        let modal = self.confirm_delete.is_some()
-            || self.confirm_disband.is_some()
-            || self.renaming.is_some()
-            || self.drafting.is_some()
-            || self.viewer.is_some();
+        let modal = self.dialogs.open() || self.viewer.is_some();
         let popup = modal || egui::Popup::is_any_open(ctx);
         if !popup && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if self.talk.busy() {
                 self.talk.quiet();
             } else if self.page != Page::Chat {
                 self.page = Page::Chat;
-            } else if self.working_here() {
+            } else if self.desk.working_here() {
                 self.halt("Остановлено");
-            } else if !self.search.is_empty() {
-                self.search.clear();
+            } else if !self.search.text.is_empty() {
+                self.search.text.clear();
             } else {
                 self.cancel_edit();
             }
@@ -650,8 +553,8 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.halt("Приложение закрыли");
-        self.save_current();
-        self.agent.host.stop();
+        let _ = self.desk.save();
+        self.desk.agent.host.stop();
     }
 }
 

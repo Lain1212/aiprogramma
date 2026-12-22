@@ -4,8 +4,8 @@ use egui_phosphor::regular as icon;
 
 impl App {
     pub(super) fn header(&mut self, ctx: &egui::Context) {
-        let hidden = !self.settings.sidebar;
-        let titled = self.page == Page::Chat && !self.current.messages.is_empty();
+        let hidden = !self.desk.settings.sidebar;
+        let titled = self.page == Page::Chat && !self.desk.current.messages.is_empty();
         if !hidden && !titled {
             return;
         }
@@ -19,13 +19,13 @@ impl App {
                     if hidden {
                         let hint = "Показать список чатов (Ctrl+B)";
                         if theme::quiet(ui, icon::SIDEBAR_SIMPLE, hint).clicked() {
-                            self.settings.sidebar = true;
+                            self.desk.settings.sidebar = true;
                         }
                         if theme::quiet(ui, icon::NOTE_PENCIL, "Новый чат (Ctrl+N)").clicked() {
                             self.new_chat("");
                         }
                     }
-                    let project = self.project_of(&self.current);
+                    let project = self.desk.project_of(&self.desk.current);
                     if let Some(project) = project.filter(|_| titled) {
                         let name = crate::text::clip(&project.name, 30);
                         let name = format!("{}  {name}", icon::FOLDER_SIMPLE);
@@ -35,9 +35,9 @@ impl App {
                         ui.label(theme::weak("/"));
                     }
                     if titled {
-                        let label = format!("{}  {}", self.current.title, icon::CARET_DOWN);
+                        let label = format!("{}  {}", self.desk.current.title, icon::CARET_DOWN);
                         let button = theme::ghost(ui, RichText::new(label), "");
-                        Popup::menu(&button).show(|ui| sidebar::menu(ui, &self.current, &self.projects, &mut act));
+                        Popup::menu(&button).show(|ui| sidebar::menu(ui, &self.desk.current, &self.desk.projects, &mut act));
                     }
                 });
             });

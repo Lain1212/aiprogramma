@@ -57,21 +57,21 @@ impl App {
     fn place_row(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.x = 2.;
         ui.add_space(6.);
-        let (mark, name, about) = mode(self.settings.mode);
+        let (mark, name, about) = mode(self.desk.settings.mode);
         let button = theme::quiet(ui, small(&format!("{mark}  {name}  {}", icon::CARET_DOWN)), about);
         Popup::menu(&button).show(|ui| {
             ui.set_width(300.);
             for option in [Mode::Chat, Mode::Ask, Mode::Auto] {
                 let (mark, name, about) = mode(option);
-                let chosen = option == self.settings.mode;
+                let chosen = option == self.desk.settings.mode;
                 if theme::item(ui, mark, name, about, chosen) {
-                    self.settings.mode = option;
+                    self.desk.settings.mode = option;
                     ui.close();
                 }
             }
         });
-        if self.settings.mode != Mode::Chat {
-            let own = self.project_of(&self.current).is_some();
+        if self.desk.settings.mode != Mode::Chat {
+            let own = self.desk.project_of(&self.desk.current).is_some();
             self.place(ui, if own { Kind::PickProject } else { Kind::PickFolder }, true);
         }
         self.attention(ui);
@@ -87,7 +87,7 @@ impl App {
             return Vec::new();
         }
         let start = start.to_lowercase();
-        let fits = self.skills.iter().filter(|skill| skill.name.contains(&start));
+        let fits = self.desk.skills.iter().filter(|skill| skill.name.contains(&start));
         fits.take(6).map(|skill| (skill.name.clone(), skill.about.clone())).collect()
     }
 
@@ -132,9 +132,9 @@ impl App {
                 }
             });
         }
-        if let Some(waiting) = self.agent.addition.as_ref().filter(|_| self.working_here()) {
-            let when = match &self.agent.state {
-                _ if !self.agent.helpers().is_empty() => "Учту, когда помощник договорит",
+        if let Some(waiting) = self.desk.agent.addition.as_ref().filter(|_| self.desk.working_here()) {
+            let when = match &self.desk.agent.state {
+                _ if !self.desk.agent.helpers().is_empty() => "Учту, когда помощник договорит",
                 State::Working(_) => "Учту сразу после этого действия",
                 _ => "Отвечу следующим",
             };
@@ -157,7 +157,7 @@ impl App {
                 }
             });
         }
-        let blind = !self.attached.is_empty() && self.missing_vision.is_some();
+        let blind = !self.attached.is_empty() && self.desk.missing_vision.is_some();
         let progress = self
             .job
             .as_ref()
@@ -171,7 +171,7 @@ impl App {
                     stop.store(true, std::sync::atomic::Ordering::Release);
                 }
             });
-        } else if blind && let Some(asset) = self.missing_vision {
+        } else if blind && let Some(asset) = self.desk.missing_vision {
             ui.horizontal(|ui| {
                 ui.label(theme::weak("Чтобы модель увидела картинку, нужен модуль зрения."));
                 if theme::second(ui, format!("Скачать {} МБ", asset.bytes / 1_000_000)).clicked() {
@@ -179,7 +179,7 @@ impl App {
                 }
             });
         } else if !self.attached.is_empty()
-            && self.agent.host.ready().is_some_and(|r| !r.vision)
+            && self.desk.agent.host.ready().is_some_and(|r| !r.vision)
         {
             ui.label(theme::weak("Эта модель не видит картинки. Для них подойдёт модель со зрением."));
         }
@@ -200,9 +200,7 @@ impl App {
         });
         if let Some(i) = remove {
             let name = self.attached.remove(i);
-            if let Some(path) = self.store.image_path(&name) {
-                let _ = std::fs::remove_file(path);
-            }
+            self.desk.forget_picture(&name);
         }
     }
 
@@ -210,12 +208,12 @@ impl App {
         let id = egui::Id::new(INPUT);
         let send = ui.memory(|m| m.has_focus(id))
             && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-        let least = if self.current.messages.is_empty() { 2 } else { 1 };
+        let least = if self.desk.current.messages.is_empty() { 2 } else { 1 };
         let lines = self.input.lines().count().clamp(least, 9);
-        let hint = match &self.agent.state {
-            State::Asking(_) if self.working_here() => "Разрешите действие или напишите, как сделать иначе",
-            _ if self.working_here() => "Можно поправить или дополнить прямо сейчас",
-            _ if self.skills.is_empty() => "Напишите, что сделать",
+        let hint = match &self.desk.agent.state {
+            State::Asking(_) if self.desk.working_here() => "Разрешите действие или напишите, как сделать иначе",
+            _ if self.desk.working_here() => "Можно поправить или дополнить прямо сейчас",
+            _ if self.desk.skills.is_empty() => "Напишите, что сделать",
             _ => "Напишите, что сделать, или / для навыков",
         };
         theme::scroll("input", 200.).show(ui, |ui| {
@@ -228,8 +226,8 @@ impl App {
                 .margin(Margin::ZERO)
                 .hint_text(RichText::new(hint).color(theme::c().weak));
             let response = ui.add(edit);
-            if response.changed() && self.agent.host.status == crate::host::Status::Off {
-                self.start_model();
+            if response.changed() && self.desk.agent.host.status == crate::host::Status::Off {
+                self.desk.start_model();
             }
             if std::mem::take(&mut self.focus) {
                 response.request_focus();
@@ -237,7 +235,7 @@ impl App {
         });
         if send {
             let typed = self.input.strip_prefix('/').unwrap_or_default();
-            let exact = self.skills.iter().any(|skill| skill.name == typed);
+            let exact = self.desk.skills.iter().any(|skill| skill.name == typed);
             match self.suggested().into_iter().next() {
                 Some((name, _)) if !exact => self.write(ui.ctx(), format!("/{name} ")),
                 _ => self.send(),
@@ -250,10 +248,10 @@ impl App {
         self.plus(ui);
         ui.spacing_mut().button_padding = vec2(8., 6.);
         let hint = "Рассуждать перед ответом. Дольше, но точнее";
-        theme::check(ui, &mut self.settings.think, format!("{}  Думать", icon::BRAIN), hint);
+        theme::check(ui, &mut self.desk.settings.think, format!("{}  Думать", icon::BRAIN), hint);
         theme::check(
             ui,
-            &mut self.settings.web,
+            &mut self.desk.settings.web,
             format!("{}  Поиск", icon::GLOBE),
             "Искать в интернете, когда это нужно. Запрос уходит поисковому сервису, остальной разговор остаётся здесь",
         );
@@ -266,11 +264,11 @@ impl App {
                 ui.add_space(4.);
                 return self.model_button(ui);
             }
-            if self.agent.idle() {
+            if self.desk.agent.idle() {
                 if round(ui, icon::ARROW_UP, ready, "Отправить").clicked() && ready {
                     self.send();
                 }
-            } else if self.working_here() {
+            } else if self.desk.working_here() {
                 if round(ui, icon::STOP, true, "Остановить (Esc)").clicked() {
                     self.halt("Остановлено");
                 }
@@ -296,7 +294,7 @@ impl App {
                 self.pick(ui.ctx(), Kind::PickFiles);
                 ui.close();
             }
-            for skill in self.skills.iter().take(6) {
+            for skill in self.desk.skills.iter().take(6) {
                 let about = crate::text::clip(&skill.about, 80);
                 if theme::item(ui, icon::PUZZLE_PIECE, &skill.name, &about, false) {
                     chosen = Some(skill.name.clone());

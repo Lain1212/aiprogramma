@@ -253,7 +253,7 @@ impl App {
             Act::Save(index) => {
                 let result = self.plugins[index].save(&root);
                 self.report(|_| result);
-                self.skills = plugins::enabled(&self.plugins);
+                self.desk.skills = plugins::enabled(&self.plugins);
             }
             Act::Try(name) => {
                 self.page = super::Page::Chat;
@@ -264,7 +264,7 @@ impl App {
 
     pub(super) fn refresh_plugins(&mut self) {
         self.plugins = plugins::installed(&paths::plugins());
-        self.skills = plugins::enabled(&self.plugins);
+        self.desk.skills = plugins::enabled(&self.plugins);
     }
 }
 

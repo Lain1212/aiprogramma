@@ -80,15 +80,15 @@ fn named(
 }
 
 fn fill(app: &mut App) {
-    app.settings.model_path = "Models/Qwen3.5-9B-Q4_K_M.gguf".into();
-    app.agent.host.status = Status::Ready(Ready { ctx: 16384, vision: true, gpu: true, spills: None, pace: None });
+    app.desk.settings.model_path = "Models/Qwen3.5-9B-Q4_K_M.gguf".into();
+    app.desk.agent.host.status = Status::Ready(Ready { ctx: 16384, vision: true, gpu: true, spills: None, pace: None });
     for (title, days) in [("Почему тормозит Unity", 0), ("Рецепт борща", 1), ("Сортировка фотографий по папкам и датам", 20)] {
         let mut chat = ChatThread::blank();
         chat.push(message(Role::User, title));
         chat.updated_at -= chrono::Duration::days(days);
-        app.chats.push(chat);
+        app.desk.chats.push(chat);
     }
-    let chat = &mut app.current;
+    let chat = &mut app.desk.current;
     chat.push(message(Role::User, "Посмотри, почему скрипт не запускается, и почини"));
     step(chat, "Читаю backup.ps1", Outcome::Ok, r#"{"path":"backup.ps1"}"#, "строки 1–20 из 20");
     chat.messages[1].calls[0].name = "read_file".into();
@@ -110,20 +110,20 @@ const THOUGHTS: &str = "Пользователь просит починить �
 
 fn thinking(app: &mut App) {
     fill(app);
-    app.current.push(message(Role::User, "А почему он вообще не писал об ошибке?"));
+    app.desk.current.push(message(Role::User, "А почему он вообще не писал об ошибке?"));
     let mut answer = message(Role::Assistant, "");
     answer.thinking = THOUGHTS.into();
     answer.thought = 5.;
-    app.current.push(answer);
-    app.settings.think = true;
-    app.agent.chat_id = app.current.id.clone();
-    app.agent.state = State::Thinking { reading: None, tool: None };
+    app.desk.current.push(answer);
+    app.desk.settings.think = true;
+    app.desk.agent.chat_id = app.desk.current.id.clone();
+    app.desk.agent.state = State::Thinking { reading: None, tool: None };
 }
 
 fn online(app: &mut App) {
     fill(app);
-    app.current = ChatThread::blank();
-    let chat = &mut app.current;
+    app.desk.current = ChatThread::blank();
+    let chat = &mut app.desk.current;
     chat.push(message(Role::User, "Какая сейчас последняя версия Unity?"));
     step(chat, "Ищу в интернете «последняя версия Unity LTS»", Outcome::Ok, r#"{"query":"последняя версия Unity LTS"}"#, "1. [Unity 6.7 LTS](https://unity.com/releases/editor/whats-new/6000.7.0) · 09.12.2026\n   Released on Dec 9, 2026. Поддерживается два года.\n\n2. [Поддержка версий Unity](https://unity.com/releases/unity-6/support)\n   Unity 6.0 LTS поддерживалась до октября 2026 года.\n\n3. [Что нового в 6.7](https://docs.unity3d.com/6000.7/Documentation/Manual/WhatsNew.html) · 09.12.2026\n   Список изменений по сравнению с прошлой версией.\n\n4. [Unity Hub](https://unity.com/download)\n   Установка и обновление редактора.");
     let last = chat.messages.len() - 2;
@@ -139,14 +139,14 @@ fn sorted(app: &mut App) {
         open,
         ..Project::blank()
     };
-    app.projects = vec![
+    app.desk.projects = vec![
         project("Игра про гонки", "Игра на Unity 6. Пиши на C#, объясняй коротко", true),
         project("Ремонт квартиры", "Бюджет 400 тысяч, считай в рублях", true),
         project("Учёба", "", false),
     ];
-    app.chats[0].project = app.projects[0].id.clone();
-    app.chats[2].pinned = true;
-    app.current.project = app.projects[0].id.clone();
+    app.desk.chats[0].project = app.desk.projects[0].id.clone();
+    app.desk.chats[2].pinned = true;
+    app.desk.current.project = app.desk.projects[0].id.clone();
 }
 
 fn plugin(id: &str, name: &str, about: &str, skills: &[(&str, &str, bool)]) -> Plugin {
@@ -178,17 +178,17 @@ fn extended(app: &mut App) {
         ]),
         plugin("obra-notes", "Заметки", "Свой плагин по ссылке", &[("notes", "Keeps meeting notes", true)]),
     ];
-    app.skills = crate::plugins::enabled(&app.plugins);
+    app.desk.skills = crate::plugins::enabled(&app.plugins);
 }
 
 #[test]
 fn preview() {
-    shot("1-start", [1120., 780.], |app| app.settings.model_path.clear());
+    shot("1-start", [1120., 780.], |app| app.desk.settings.model_path.clear());
     shot("2-chat", [1120., 860.], fill);
     shot("3-ask", [1120., 780.], |app| {
         fill(app);
-        app.current.push(message(Role::User, "Удали старые логи"));
-        app.agent.preview_question(&app.current.id, "Remove-Item D:\\Logs\\* -Recurse", true);
+        app.desk.current.push(message(Role::User, "Удали старые логи"));
+        app.desk.agent.preview_question(&app.desk.current.id, "Remove-Item D:\\Logs\\* -Recurse", true);
     });
     shot("4-models", [1120., 780.], |app| {
         app.page = Page::Models;
@@ -218,7 +218,7 @@ fn preview() {
             app.page = Page::Settings;
             app.tab = tab;
             app.memory = "- Зовут Лёша\n- Работает в Unity".into();
-            app.settings.gentle = true;
+            app.desk.settings.gentle = true;
             if tab == Tab::Program {
                 app.update = update::Check::found();
             }
@@ -230,31 +230,31 @@ fn preview() {
             app.page = Page::Settings;
             app.tab = Tab::Voice;
             app.talk.installed = installed;
-            app.settings.voice.by_name = true;
+            app.desk.settings.voice.by_name = true;
         });
     }
     shot("25-listening", [1120., 700.], |app| {
         fill(app);
-        app.settings.voice.by_name = true;
+        app.desk.settings.voice.by_name = true;
         app.preview_listening();
     });
     for (name, look) in [("16-light", Look::Light), ("16-midnight", Look::Midnight), ("16-codex", Look::Black)] {
         shot(name, [1120., 860.], |app| {
             fill(app);
-            app.settings.look = look;
+            app.desk.settings.look = look;
         });
     }
     for (name, look) in [("17-welcome", Look::Graphite), ("17-welcome-codex", Look::Black), ("17-welcome-light", Look::Light)] {
         shot(name, [1120., 780.], |app| {
             fill(app);
-            app.current = ChatThread::blank();
+            app.desk.current = ChatThread::blank();
             app.focus = true;
-            app.settings.look = look;
+            app.desk.settings.look = look;
         });
     }
     shot("17-welcome-small", [660., 560.], |app| {
         fill(app);
-        app.current = ChatThread::blank();
+        app.desk.current = ChatThread::blank();
     });
     shot("20-plugins", [1120., 1000.], extended);
     click("20-plugins-skills", [1120., 860.], &["Навыки: включено"], 20, extended);
@@ -269,20 +269,20 @@ fn preview() {
     });
     shot("23-no-sidebar", [1120., 700.], |app| {
         fill(app);
-        app.settings.sidebar = false;
+        app.desk.settings.sidebar = false;
     });
     shot("26-projects", [1120., 700.], sorted);
     shot("26-project-welcome", [1120., 700.], |app| {
         sorted(app);
-        let id = app.projects[1].id.clone();
+        let id = app.desk.projects[1].id.clone();
         app.new_chat(&id);
         app.focus = true;
     });
     shot("26-project-new", [1120., 700.], |app| {
         sorted(app);
-        let mut project = app.projects[0].clone();
+        let mut project = app.desk.projects[0].clone();
         project.workspace = "D:\\Games\\Racing".into();
-        app.drafting = Some(project);
+        app.dialogs.project = Some(project);
     });
     take("26-project-menu", [1120., 700.], sorted, |harness| {
         harness.get_by_label("Почему тормозит Unity").click_secondary();
@@ -306,30 +306,30 @@ fn preview() {
     });
     shot("18-helpers", [1120., 780.], |app| {
         fill(app);
-        app.current = ChatThread::blank();
-        app.current.push(message(Role::User, "Сравни три программы для монтажа видео"));
-        app.agent.chat_id = app.current.id.clone();
-        app.agent.preview_helpers(&[
+        app.desk.current = ChatThread::blank();
+        app.desk.current.push(message(Role::User, "Сравни три программы для монтажа видео"));
+        app.desk.agent.chat_id = app.desk.current.id.clone();
+        app.desk.agent.preview_helpers(&[
             "Найди возможности и требования DaVinci Resolve, бесплатная версия",
             "Найди возможности и требования CapCut для компьютера",
             "Найди возможности и требования Shotcut",
         ]);
-        app.agent.addition = Some(message(Role::User, "И скажи, какая проще для новичка"));
+        app.desk.agent.addition = Some(message(Role::User, "И скажи, какая проще для новичка"));
         app.input = "А ещё".into();
     });
     click("19-helpers-done", [1120., 780.], &["Работал", "Помощники"], 20, |app| {
         fill(app);
-        app.current = ChatThread::blank();
-        app.current.push(message(Role::User, "Где чай дешевле?"));
-        step(&mut app.current, "Помощники · 2", Outcome::Ok, "{}", "**1. Цена чая в a.txt**\n\nЧай стоит 100 рублей (a.txt).\n\n**2. Цена чая в b.txt**\n\nЧай стоит 90 рублей (b.txt).");
-        app.current.messages[1].calls[0].name = crate::agent::kinds::HELPERS.into();
+        app.desk.current = ChatThread::blank();
+        app.desk.current.push(message(Role::User, "Где чай дешевле?"));
+        step(&mut app.desk.current, "Помощники · 2", Outcome::Ok, "{}", "**1. Цена чая в a.txt**\n\nЧай стоит 100 рублей (a.txt).\n\n**2. Цена чая в b.txt**\n\nЧай стоит 90 рублей (b.txt).");
+        app.desk.current.messages[1].calls[0].name = crate::agent::kinds::HELPERS.into();
         let mut answer = message(Role::Assistant, "Дешевле в **b.txt**: 90 рублей против 100.");
         (answer.took, answer.speed) = (14.2, 41.);
-        app.current.push(answer);
+        app.desk.current.push(answer);
     });
     click("7-menu", [1120., 600.], &["Qwen3.5 9B"], 20, |app| {
         fill(app);
-        app.agent.host.status =
+        app.desk.agent.host.status =
             Status::Ready(Ready { ctx: 16384, vision: true, gpu: true, spills: Some(45), pace: None });
     });
     click("8-mode", [1120., 600.], &["Спрашивать"], 20, fill);
@@ -347,7 +347,7 @@ fn preview() {
             fill(app);
         }
         app.update = update::Check::found();
-        app.chats[0].pinned = true;
+        app.desk.chats[0].pinned = true;
         app.input = "Первая строка\nвторая\nтретья\nчетвёртая\nпятая\nшестая".into();
     };
     take("15-above", [1120., 640.], long, |harness| {
@@ -363,7 +363,7 @@ fn preview() {
     });
     shot("6-small", [660., 560.], |app| {
         fill(app);
-        app.agent.chat_id = app.current.id.clone();
-        app.agent.state = State::Working("npm install".into());
+        app.desk.agent.chat_id = app.desk.current.id.clone();
+        app.desk.agent.state = State::Working("npm install".into());
     });
 }

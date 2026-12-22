@@ -91,7 +91,7 @@ fn caption(ui: &mut Ui, text: &str) -> Rect {
 impl App {
     pub(super) fn sidebar(&mut self, ctx: &egui::Context) {
         let id = Id::new("sidebar");
-        let shown = ctx.animate_bool_with_time_and_easing(id, self.settings.sidebar, 0.2, easing::cubic_out);
+        let shown = ctx.animate_bool_with_time_and_easing(id, self.desk.settings.sidebar, 0.2, easing::cubic_out);
         if shown == 0. {
             return;
         }
@@ -122,7 +122,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let hint = "Скрыть список чатов (Ctrl+B)";
                 if theme::quiet(ui, icon::SIDEBAR_SIMPLE, hint).clicked() {
-                    self.settings.sidebar = false;
+                    self.desk.settings.sidebar = false;
                 }
             });
         });
@@ -167,42 +167,42 @@ impl App {
     }
 
     fn finder(&mut self, ui: &mut Ui) {
-        if !self.searching && self.search.is_empty() {
-            self.matches.0.clear();
+        if !self.search.active && self.search.text.is_empty() {
+            self.search.found.0.clear();
             let button = row(ui, Line::new(icon::MAGNIFYING_GLASS, "Поиск"));
-            self.searching = button.on_hover_text("Ctrl+K").clicked();
+            self.search.active = button.on_hover_text("Ctrl+K").clicked();
             return;
         }
         let field = ui.add(
-            egui::TextEdit::singleline(&mut self.search)
+            egui::TextEdit::singleline(&mut self.search.text)
                 .hint_text(RichText::new("Найти чат").color(theme::c().weak))
                 .desired_width(f32::INFINITY)
                 .margin(Margin::symmetric(10, 7)),
         );
         if field.has_focus() {
-            self.searching = true;
+            self.search.active = true;
         } else if field.lost_focus() {
-            self.searching = false;
-        } else if self.searching {
+            self.search.active = false;
+        } else if self.search.active {
             field.request_focus();
         }
-        let query = self.search.trim().to_lowercase();
-        if query != self.matches.0 {
-            let found = self.chats.iter().chain([&self.current]).filter(|c| c.contains(&query));
-            self.matches = (query.clone(), found.map(|c| c.id.clone()).collect());
+        let query = self.search.text.trim().to_lowercase();
+        if query != self.search.found.0 {
+            let found = self.desk.all().filter(|c| c.contains(&query));
+            self.search.found = (query.clone(), found.map(|c| c.id.clone()).collect());
         }
     }
 
     fn list(&mut self, ui: &mut Ui) {
         let mut act = None;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let mut rows: Vec<&ChatThread> = self.chats.iter().collect();
-            if !self.current.messages.is_empty() {
-                rows.push(&self.current);
+            let mut rows: Vec<&ChatThread> = self.desk.chats.iter().collect();
+            if !self.desk.current.messages.is_empty() {
+                rows.push(&self.desk.current);
             }
             rows.sort_by_key(|c| std::cmp::Reverse((c.pinned, c.updated_at)));
-            if !self.matches.0.is_empty() {
-                rows.retain(|c| self.matches.1.contains(&c.id));
+            if !self.search.found.0.is_empty() {
+                rows.retain(|c| self.search.found.1.contains(&c.id));
                 caption(ui, if rows.is_empty() { "Ничего не нашлось" } else { "Найдено" });
                 for chat in rows {
                     self.chat_row(ui, chat, 0., &mut act);
@@ -212,7 +212,7 @@ impl App {
             self.projects(ui, &rows, &mut act);
             let top = ui.cursor().top();
             let mut group = "";
-            for chat in rows.into_iter().filter(|chat| self.project_of(chat).is_none()) {
+            for chat in rows.into_iter().filter(|chat| self.desk.project_of(chat).is_none()) {
                 let this = if chat.pinned { "Закреплённые" } else { "Чаты" };
                 if this != group {
                     group = this;
@@ -233,7 +233,7 @@ impl App {
 
     fn projects(&self, ui: &mut Ui, rows: &[&ChatThread], act: &mut Option<Act>) {
         let area = caption(ui, "Проекты");
-        if self.projects.is_empty() {
+        if self.desk.projects.is_empty() {
             let hint = "Чаты одного дела вместе: со своими указаниями и папкой";
             if row(ui, Line::new(icon::FOLDER_PLUS, "Новый проект")).on_hover_text(hint).clicked() {
                 *act = Some(Act::Project(None));
@@ -243,12 +243,12 @@ impl App {
         if corner(ui, Id::new("new project"), area, 0, icon::PLUS, true).on_hover_text("Новый проект").clicked() {
             *act = Some(Act::Project(None));
         }
-        for project in &self.projects {
+        for project in &self.desk.projects {
             let mine: Vec<_> = rows.iter().filter(|chat| chat.project == project.id).collect();
             let whole = ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.;
-                let empty = self.page == Page::Chat && self.current.messages.is_empty();
-                folder(ui, project, empty && self.current.project == project.id, act);
+                let empty = self.page == Page::Chat && self.desk.current.messages.is_empty();
+                folder(ui, project, empty && self.desk.current.project == project.id, act);
                 let id = Id::new(("project", &project.id));
                 let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, project.open);
                 state.set_open(project.open);
@@ -277,9 +277,9 @@ impl App {
         let id = ui.id().with(&chat.id);
         let open = Popup::is_id_open(ui.ctx(), id);
         let show = ui.rect_contains_pointer(area) || open;
-        let busy = !self.agent.idle() && self.agent.chat_id == chat.id;
+        let busy = !self.desk.agent.idle() && self.desk.agent.chat_id == chat.id;
         let note = if show { String::new() } else { ago(chat) };
-        let selected = chat.id == self.current.id && self.page == Page::Chat;
+        let selected = chat.id == self.desk.current.id && self.page == Page::Chat;
         let response = row(ui, Line {
             note: &note,
             selected: selected || open,
@@ -298,43 +298,37 @@ impl App {
                 title: chat.title.clone(),
             });
         }
-        response.context_menu(|ui| menu(ui, chat, &self.projects, act));
+        response.context_menu(|ui| menu(ui, chat, &self.desk.projects, act));
         let more = corner(ui, id.with("more"), area, 0, icon::DOTS_THREE, show);
-        Popup::menu(&more).id(id).show(|ui| menu(ui, chat, &self.projects, act));
+        Popup::menu(&more).id(id).show(|ui| menu(ui, chat, &self.desk.projects, act));
     }
 
     pub(super) fn act(&mut self, ctx: &egui::Context, act: Act) {
         match act {
-            Act::Open(id) if id == self.current.id => self.page = Page::Chat,
+            Act::Open(id) if id == self.desk.current.id => self.page = Page::Chat,
             Act::Open(id) => {
-                if let Some(i) = self.chats.iter().position(|c| c.id == id) {
-                    let chat = self.chats.remove(i);
+                if let Some(i) = self.desk.chats.iter().position(|c| c.id == id) {
+                    let chat = self.desk.chats.remove(i);
                     self.open_chat(chat);
                 }
             }
-            Act::Delete(id) => self.confirm_delete = Some(id),
-            Act::Rename(id, title) => self.renaming = Some((id, title)),
+            Act::Delete(id) => self.dialogs.delete = Some(id),
+            Act::Rename(id, title) => self.dialogs.rename = Some((id, title)),
             Act::Export(id) => self.export(ctx, &id),
-            Act::Pin(id) => self.change(&id, |chat| chat.pinned = !chat.pinned),
-            Act::Move(id, project) => self.file(&id, &project),
+            Act::Pin(id) => {
+                self.report(|app| app.desk.change(&id, |chat| chat.pinned = !chat.pinned))
+            }
+            Act::Move(id, project) => self.report(|app| app.desk.file(&id, &project)),
             Act::Start(project) => self.new_chat(&project),
             Act::Fold(id) => self.fold(&id),
             Act::Project(id) => self.draft_project(id.as_deref()),
             Act::Folder(id) => self.open_project_folder(&id),
-            Act::Disband(id) => self.confirm_disband = Some(id),
+            Act::Disband(id) => self.dialogs.disband = Some(id),
         }
     }
 
-    pub(super) fn change(&mut self, id: &str, change: impl FnOnce(&mut ChatThread)) {
-        let mut chats = std::iter::once(&mut self.current).chain(&mut self.chats);
-        let Some(chat) = chats.find(|c| c.id == id) else { return };
-        change(chat);
-        let result = self.store.save_chat(chat);
-        self.report(|_| result);
-    }
-
     pub(super) fn rename(&mut self, ctx: &egui::Context) {
-        let Some((id, mut title)) = self.renaming.take() else { return };
+        let Some((id, mut title)) = self.dialogs.rename.take() else { return };
         let mut done = None;
         let modal = theme::window(ctx, "rename", 340., |ui| {
             ui.label(theme::title("Название чата", 17.));
@@ -360,36 +354,27 @@ impl App {
             });
         });
         match done.or(modal.should_close().then_some(false)) {
-            Some(true) if !title.trim().is_empty() => {
-                self.change(&id, |chat| chat.title = title.trim().to_owned())
-            }
+            Some(true) if !title.trim().is_empty() => self.report(|app| {
+                app.desk.change(&id, |chat| chat.title = title.trim().to_owned())
+            }),
             Some(_) => (),
-            None => self.renaming = Some((id, title)),
+            None => self.dialogs.rename = Some((id, title)),
         }
     }
 
     pub(super) fn confirm(&mut self, ctx: &egui::Context) {
-        let Some(id) = self.confirm_delete.clone() else { return };
-        let mut chats = std::iter::once(&self.current).chain(&self.chats);
-        let title = chats.find(|c| c.id == id).map_or("", |c| &c.title);
+        let Some(id) = self.dialogs.delete.clone() else { return };
+        let title = self.desk.chat(&id).map_or("", |c| &c.title);
         let about = format!("«{title}» удалится вместе с картинками. Вернуть его нельзя.");
         let Some(yes) = theme::sure(ctx, "Удалить чат?", &about, "Удалить") else { return };
-        self.confirm_delete = None;
+        self.dialogs.delete = None;
         if !yes {
             return;
         }
-        if self.agent.chat_id == id {
-            self.halt("Чат удалён");
+        if self.desk.working_on(&id) {
+            self.settle();
         }
-        let chat = if self.current.id == id {
-            Some(std::mem::replace(&mut self.current, ChatThread::blank()))
-        } else {
-            self.chats.iter().position(|c| c.id == id).map(|i| self.chats.remove(i))
-        };
-        if let Some(chat) = chat {
-            self.report(|app| app.store.delete_chat(&chat));
-        }
-        self.heights.clear();
+        self.report(|app| app.desk.delete(&id));
     }
 }
 

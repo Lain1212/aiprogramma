@@ -8,11 +8,11 @@ const FOLDER: &str = "LocalPC Files";
 impl App {
     pub(super) fn place(&mut self, ui: &mut egui::Ui, kind: Kind, short: bool) {
         let files = kind != Kind::PickPictures;
-        let shared = self.settings.workspace.clone();
-        let (chosen, usual, name) = match (kind, self.project_of(&self.current)) {
+        let shared = self.desk.settings.workspace.clone();
+        let (chosen, usual, name) = match (kind, self.desk.project_of(&self.desk.current)) {
             (Kind::PickPictures, _) => {
                 let own = paths::data().join("images");
-                (self.settings.picture_folder().to_owned(), own, "Папка приложения")
+                (self.desk.settings.picture_folder().to_owned(), own, "Папка приложения")
             }
             (Kind::PickProject, Some(project)) => {
                 let usual = if shared.is_empty() { paths::desktop() } else { shared.into() };
@@ -78,9 +78,9 @@ impl App {
             }
             let path = folder.to_string_lossy().into_owned();
             match kind {
-                Kind::PickPictures => app.settings.keep_pictures_in(path),
+                Kind::PickPictures => app.desk.settings.keep_pictures_in(path),
                 Kind::PickProject => app.place_project(&folder),
-                _ => app.settings.workspace = path,
+                _ => app.desk.settings.workspace = path,
             }
             Ok(())
         });
