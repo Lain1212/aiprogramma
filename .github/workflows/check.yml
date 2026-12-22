@@ -81,4 +81,4 @@ jobs:
 
       - name: Real search and a real plugin
         if: always()
-        run: cargo test --locked --features preview live_ -- --ignored --nocapture
+        run: cargo test --locked --features preview -- live_search live_plugin --ignored --nocapture

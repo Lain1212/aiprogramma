@@ -188,6 +188,29 @@ fn a_popup_that_goes_away_does_not_stop_keys() {
 }
 
 #[test]
+fn only_a_real_window_above_stops_keys() {
+    for (above, passes) in [
+        (json!({"window_id":90,"class":"tooltips_class32","title":"Имя файла"}), true),
+        (json!({"window_id":90,"class":"Popup","title":"","frame":{"h":40}}), true),
+        (json!({"window_id":90,"class":"Popup","title":"","frame":{"h":300}}), false),
+        (json!({"window_id":90,"class":"#32770","title":"Заменить файл?","frame":{"h":80}}), false),
+    ] {
+        let mut driver = TestDriver::new("готово");
+        for state in &mut driver.states[1..] {
+            state["owned_surfaces"] = json!([above]);
+        }
+        let mut desktop = driver.inspect();
+        let press = action(json!({"op":"press_key","key":"escape","window_id":87,
+            "snapshot_id":desktop.last.as_ref().unwrap().id}));
+        let result = desktop.run(&mut driver, &press);
+        assert_eq!(driver.calls.iter().any(|(name, _)| name == "press_key"), passes, "{above}");
+        if above["class"] == "#32770" {
+            assert!(result.unwrap_err().to_string().contains("Заменить файл?"));
+        }
+    }
+}
+
+#[test]
 fn a_menu_opens_with_a_real_click() {
     let mut driver = TestDriver::new("");
     for state in &mut driver.states {

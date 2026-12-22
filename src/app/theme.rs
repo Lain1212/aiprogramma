@@ -123,6 +123,7 @@ pub fn palette(look: Look) -> &'static Palette {
 }
 
 pub const COLUMN: f32 = 760.;
+const KNOB: egui::Vec2 = vec2(38., 22.);
 
 pub fn bold() -> FontFamily {
     FontFamily::Name("bold".into())
@@ -154,7 +155,7 @@ pub fn install(ctx: &egui::Context) {
     if load(&mut fonts, "text", &["segoeui.ttf", &arial]) {
         fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "text".into());
     }
-    if load(&mut fonts, "code", &["CascadiaMono.ttf", "consola.ttf"]) {
+    if load(&mut fonts, "code", &["consola.ttf", "CascadiaMono.ttf"]) {
         fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "code".into());
     }
     let mut heavy = fonts.families[&FontFamily::Proportional].clone();
@@ -262,7 +263,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool, name: &str, about: &str) -> bool {
         .horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 3.;
-                ui.set_width(ui.available_width() - 60.);
+                ui.set_width(ui.available_width() - KNOB.x - ui.spacing().item_spacing.x);
                 ui.add(egui::Label::new(name).wrap().selectable(false));
                 if !about.is_empty() {
                     ui.add(egui::Label::new(weak(about)).wrap().selectable(false));
@@ -285,7 +286,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool, name: &str, about: &str) -> bool {
 }
 
 fn knob(ui: &mut Ui, on: bool, name: &str, sense: egui::Sense) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(38., 22.), sense);
+    let (rect, response) = ui.allocate_exact_size(KNOB, sense);
     let part = ui.ctx().animate_bool(ui.id().with(name), on);
     let mix = |from: Color32, to: Color32| from.lerp_to_gamma(to, part);
     ui.painter().rect_filled(rect, CornerRadius::same(11), mix(c().hover, c().accent));

@@ -4,6 +4,7 @@ use image::GenericImageView;
 use std::time::Instant;
 
 const PAUSE_MS: u64 = 120;
+const HINT: i64 = 90;
 const PATIENCE: Duration = Duration::from_millis(1800);
 const DIALOG: Duration = Duration::from_secs(4);
 
@@ -419,7 +420,7 @@ fn newcomer(
 }
 
 fn hint(driver: &mut dyn Rpc, window: &Window) -> bool {
-    window.bounds["height"].as_i64().unwrap_or(0) < 90
+    window.bounds["height"].as_i64().unwrap_or(0) < HINT
         && !Snapshot::capture(driver, window.clone(), false).is_ok_and(|s| s.actionable())
 }
 
@@ -518,12 +519,19 @@ fn settle(
     }
 }
 
-fn covered(before: &Snapshot, now: &Snapshot) -> bool {
-    let (old, new) = (&before.surface["owned_surfaces"], &now.surface["owned_surfaces"]);
-    match (old.as_array(), new.as_array()) {
-        (Some(old), Some(new)) => new.iter().any(|surface| !old.contains(surface)),
-        _ => old != new,
-    }
+const PASSIVE: [&str; 4] = ["tooltips_class32", "Auto-Suggest Dropdown", "SysShadow", "IME"];
+
+fn cover<'a>(before: &Snapshot, now: &'a Snapshot) -> Option<&'a Value> {
+    let known = before.surface["owned_surfaces"].as_array();
+    let same = |a: &Value, b: &Value| {
+        a["window_id"] == b["window_id"] && a["class"] == b["class"] && a["title"] == b["title"]
+    };
+    now.surface["owned_surfaces"].as_array()?.iter().find(|new| {
+        let thin = new["frame"]["h"].as_i64().is_some_and(|height| height < HINT);
+        let passive = PASSIVE.iter().any(|class| new["class"] == *class)
+            || (thin && new["title"].as_str().is_some_and(str::is_empty));
+        !passive && known.is_none_or(|old| !old.iter().any(|old| same(old, new)))
+    })
 }
 
 impl Desktop {
@@ -557,7 +565,7 @@ impl Desktop {
         let image = before.image.is_some() && (action.by_point() || before.poor());
         let mut now = Snapshot::capture(driver, window.clone(), image)?;
         for _ in 0..4 {
-            if action.keyboard().is_none() || !covered(&before, &now) {
+            if action.keyboard().is_none() || cover(&before, &now).is_none() {
                 break;
             }
             driver.wait(PAUSE_MS * 2);
@@ -571,10 +579,13 @@ impl Desktop {
                     && now.driver_id.is_some()),
             "Нет надёжного наблюдения окна. Сначала вызови look с window_id"
         );
-        ensure!(
-            action.keyboard().is_none() || !covered(&before, &now),
-            "Поверх окна открылось другое. Вызови look"
-        );
+        if action.keyboard().is_some()
+            && let Some(other) = cover(&before, &now)
+        {
+            let named = ["title", "class"].iter().filter_map(|key| other[*key].as_str());
+            let name = named.filter(|name| !name.is_empty()).collect::<Vec<_>>().join(", ");
+            bail!("Поверх окна открылось другое ({name}). Вызови look");
+        }
         if self.grant.is_some() {
             ensure!(
                 self.same_window(&now.window) && now.allows_auto(action),
