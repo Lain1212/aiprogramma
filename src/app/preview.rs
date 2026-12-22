@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     agent::State,
+    plugins::Skill,
     host::Status,
     progress::Progress,
     runtime::Ready,

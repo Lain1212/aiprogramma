@@ -134,6 +134,7 @@ impl Desk {
             .try_for_each(|chat| self.store.save_chat(chat))
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     /// Начинает чат, который не открыт в окне, и возвращает его номер.
     pub fn start(&mut self, project: &str, message: ChatMessage) -> Result<String> {
         self.free()?;
@@ -225,6 +226,7 @@ impl Desk {
         self.touch();
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn asking(&self) -> Option<&crate::agent::Question> {
         match &self.agent.state {
             State::Asking(question) => Some(question),
