@@ -52,7 +52,7 @@ fn fenced(lines: &[&str]) -> String {
 }
 
 impl Page {
-    fn heading(&self) -> String {
+    pub fn heading(&self) -> String {
         format!("{} · {}", if self.title.is_empty() { "Без названия" } else { &self.title }, clip(&self.url, 200))
     }
 
@@ -92,7 +92,7 @@ impl Page {
         from.saturating_sub(fits.count().max(1))
     }
 
-    pub fn find(&self, query: &str) -> String {
+    pub fn find(&self, query: &str) -> Option<String> {
         let query = query.trim().to_lowercase();
         let lines: Vec<_> = self.lines.iter().map(|line| line.to_lowercase()).collect();
         let search = |test: &dyn Fn(&str) -> bool| -> Vec<usize> {
@@ -103,7 +103,7 @@ impl Page {
             found = search(&|line| query.split_whitespace().all(|word| line.contains(word)));
         }
         if found.is_empty() {
-            return format!("{}\nТакого текста на странице нет. Всего строк: {}.", self.heading(), lines.len());
+            return None;
         }
         let (mut shown, mut size, mut next) = (Vec::new(), 0, 0);
         for at in &found {
@@ -121,7 +121,8 @@ impl Page {
                 break;
             }
         }
-        format!("{}\nСовпадений: {}, показаны с соседними строками.\n{}", self.heading(), found.len(), fenced(&shown))
+        let (heading, count) = (self.heading(), found.len());
+        Some(format!("{heading}\nСовпадений: {count}, показаны с соседними строками.\n{}", fenced(&shown)))
     }
 
     pub fn changes(&self, old: &Self) -> Change {
@@ -220,11 +221,11 @@ mod tests {
     #[test]
     fn text_is_found_with_its_neighbours() {
         let page = sheet(&["# Чай", "[1] Сенча", "340 ₽", "[2] кнопка «В корзину»", "а", "б", "в", "г", "[3] Улун", "900 ₽"]);
-        let text = page.find("сенча");
+        let text = page.find("сенча").unwrap();
         assert!(text.contains("# Чай\n[1] Сенча\n340 ₽\n[2] кнопка") && !text.contains("Улун"), "{text}");
-        assert!(page.find("корзину кнопка").contains("Совпадений: 1"));
-        assert!(page.find("₽").contains("Совпадений: 2"));
-        assert!(page.find("кофе").contains("нет"));
+        assert!(page.find("корзину кнопка").unwrap().contains("Совпадений: 1"));
+        assert!(page.find("₽").unwrap().contains("Совпадений: 2"));
+        assert!(page.find("кофе").is_none());
     }
 
     #[test]

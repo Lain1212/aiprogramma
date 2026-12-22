@@ -478,7 +478,11 @@ impl Session {
                 if find.trim().is_empty() {
                     return self.whole(false);
                 }
-                let text = self.read(true)?.find(find);
+                let page = self.read(true)?;
+                let text = match page.find(find) {
+                    Some(text) => text,
+                    None => self.missing(&page, find)?,
+                };
                 return Ok(Event::Done(Seen { text, full: true, ..Seen::default() }));
             }
             Action::Open { url } => {
@@ -500,7 +504,25 @@ impl Session {
             Action::Tab { n } => return self.switch(*n),
         }
         self.settle(limit)?;
-        self.outcome(&before, &tab)
+        let mut outcome = self.outcome(&before, &tab)?;
+        if let (Action::Click { n: Some(n), .. }, Event::Done(seen)) = (action, &mut outcome)
+            && !seen.changed
+            && request.aim.as_ref().is_some_and(|aim| aim.kind == Kind::Field)
+        {
+            let call = json!({"do":"type","element_index":n,"text":"…"});
+            seen.text = format!("Поле выбрано, click только ставит в него курсор. Впиши текст так: {call}");
+        }
+        Ok(outcome)
+    }
+
+    fn missing(&mut self, page: &Page, wanted: &str) -> Result<String> {
+        let (heading, lines) = (page.heading(), page.lines.len());
+        let mut text = format!("{heading}\nТакого текста на странице нет. Всего строк: {lines}.");
+        if let Some(n) = self.ask("page.hunter()")?.as_u64().filter(|n| *n > 0) {
+            let call = json!({"do":"type","element_index":n,"text":clip(wanted.trim(), 100),"then_enter":true});
+            text.push_str(&format!(" Это только текст страницы. Искать на всём сайте: {call}"));
+        }
+        Ok(text)
     }
 
     fn asked(&mut self) -> Result<Option<String>> {

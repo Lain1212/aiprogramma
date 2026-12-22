@@ -320,6 +320,8 @@
     for (const type of ['input', 'change']) el.dispatchEvent(new Event(type, { bubbles: true, composed: true }));
   };
   const marks = el => [el.name, el.id, el.placeholder, el.autocomplete, name(el)].join(' ');
+  const hunts = el => el.type === 'search' || el.name === 'q' || /searchbox/.test(el.getAttribute('role') || '')
+    || !!around(el, '[role=search],search') || /search|query|поиск|найти|ищ|искать/i.test(marks(el));
   const secret = el => el.type === 'password' || /cc-|one-time-code/.test(el.autocomplete)
     || CARD.test(marks(el)) || CODE.test(marks(el))
     || el.maxLength > 0 && el.maxLength < 9 && /(^|\s)(код|code)(\s|$)/i.test(marks(el));
@@ -344,6 +346,11 @@
       flush();
       if (!whole) anchors = places;
       return { title: cut(clean(document.title), 120), url: location.href, lines: out, next: last, hidden: document.hidden };
+    },
+
+    hunter() {
+      const found = [...elements.keys()].find(n => { const el = find(n); return el && what(el) === 'field' && !el.disabled && hunts(el); });
+      return found ?? 0;
     },
 
     // Небольшие модели называют кнопку словами вместо номера.
@@ -386,8 +393,7 @@
         submit: send ? name(send) : '',
         secret: kind === 'field' && secret(el),
         card: inputs.some(field => /cc-/.test(field.autocomplete) || CARD.test(marks(field))),
-        search: kind === 'field' && (el.type === 'search' || /searchbox/.test(own('role'))
-          || !!around(el, '[role=search],search') || /search|query|поиск|найти|ищ|искать/i.test(marks(el)) || el.name === 'q'),
+        search: kind === 'field' && hunts(el),
         many: el.localName === 'textarea' || el.isContentEditable,
         quiet: el.localName === 'summary' || own('role') === 'tab'
           || el.hasAttribute('aria-expanded') || el.hasAttribute('aria-haspopup'),

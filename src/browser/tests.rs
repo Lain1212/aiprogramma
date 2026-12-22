@@ -297,6 +297,20 @@ fn live_browser_starts_again_after_it_was_closed() {
     guest.leave();
 }
 
+#[test]
+#[ignore = "Real Edge"]
+fn live_browser_points_to_the_search_of_the_site() {
+    let site = Site::open();
+    let mut guest = Guest::new();
+    guest.open(&site.address);
+    let field = guest.number("поле «Искать чай»");
+    let call = format!("\"element_index\":{field}");
+    has(&guest.done(Action::Look { find: "улун".into() }), &["нет", "Искать на всём сайте", &call, "\"улун\""]);
+    has(&guest.click("поле «Искать чай»"), &["Впиши текст так", &call]);
+    has(&guest.done(Action::Type { n: Some(field), text: "улун".into(), enter: true }), &["улун"]);
+    guest.leave();
+}
+
 fn screen(name: &str) -> usize {
     let path = std::env::current_dir().unwrap().join(format!("screen-{name}.png"));
     let script = format!(

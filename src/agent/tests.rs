@@ -675,7 +675,7 @@ fn the_browser_belongs_to_the_main_model_and_can_be_switched_off() {
     let mut b = bench(Mode::Auto, |s| s.web = true);
     let body = b.say("Привет");
     assert!(named(&body) && system(&body).contains("через browser"));
-    assert!(!system(&body).contains("Start-Process 'адрес'"));
+    assert!(!system(&body).contains("в его браузере: Start-Process"));
     b.call("ask_helpers", json!({"tasks":["Узнай цену чая"]}));
     let body = b.next_request();
     assert!(!named(&body), "{body}");
@@ -683,7 +683,7 @@ fn the_browser_belongs_to_the_main_model_and_can_be_switched_off() {
     assert!(b.next_request()["messages"].to_string().contains("только ищет"));
     let mut b = bench(Mode::Auto, |s| s.browser = false);
     let body = b.say("Привет");
-    assert!(!named(&body) && system(&body).contains("Start-Process 'адрес'"));
+    assert!(!named(&body) && system(&body).contains("в его браузере: Start-Process"));
     b.call("browser", json!({"do":"look"}));
     b.next_request();
     assert!(b.results()[0].1.contains("выключен в настройках"));
@@ -1027,6 +1027,7 @@ fn a_project_brings_its_folder_and_wishes() {
         workspace: folder.to_string_lossy().into_owned(),
         ..Project::blank()
     });
+    b.settle();
     let body = b.say("Создай заметку");
     let system = body["messages"][0]["content"].as_str().unwrap();
     assert!(system.contains("«Гонки»") && system.contains("на C#"));

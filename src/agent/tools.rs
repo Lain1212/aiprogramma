@@ -174,13 +174,14 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
         all.push(function(
             "browser",
             "Браузер, где пользователь вошёл на свои сайты: корзина, почта, кабинеты, формы. \
-             Каждое действие само показывает страницу или что на ней изменилось",
+             Каждое действие само показывает страницу или что на ней изменилось. \
+             Найти товар или письмо: type в поле поиска сайта с then_enter",
             json!({"do":{"type":"string",
                     "enum":["look","open","click","type","key","scroll","back","tab"],
                     "description":"look — показать страницу заново, scroll — её следующая часть"},
                 "element_index":n("Обязательно для click и type: номер из [скобок] на странице. Для tab — номер вкладки"),
                 "text":s("open — адрес, type — что ввести или выбрать, key — клавиша, \
-                    look — что найти на странице, scroll — up, чтобы вернуться"),
+                    look — слово в тексте страницы, scroll — up, чтобы вернуться"),
                 "then_enter":b("Для type: true — потом нажать Enter")}),
             &["do"],
         ));
@@ -396,7 +397,8 @@ fn browse(a: Args) -> Result<Action> {
 
 pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
     let raw = if call.arguments.trim().is_empty() { "{}" } else { &call.arguments };
-    let a: Args = serde_json::from_str(raw).map_err(|e| anyhow!("Ошибка в аргументах: {e}"))?;
+    // Через Value повтор одного поля не считается ошибкой.
+    let a: Args = serde_json::from_str::<Value>(raw).and_then(serde_json::from_value).map_err(|e| anyhow!("Ошибка в аргументах: {e}"))?;
     let path = |s: &str| files::resolve(s, workspace);
     let window = || Ok::<_, anyhow::Error>(a.window_id.get::<u64>("window_id")?.unwrap_or(0));
     let snapshot_id = String::new();
@@ -897,6 +899,12 @@ mod tests {
         assert_eq!(act(json!({"do":"click","n":"[12]"})), click(Some(12), ""));
         assert_eq!(act(json!({"do":"click","element_index":3})), click(Some(3), ""));
         assert_eq!(act(json!({"do":"click","text":"Найти"})), click(None, "Найти"));
+        let twice = ToolCall {
+            id: String::new(),
+            name: "browser".into(),
+            arguments: r#"{"do":"click","element_index":3,"element_index":3}"#.into(),
+        };
+        assert!(parse(&twice, Path::new("."), false).is_ok());
         let typed = Action::Type { n: Some(4), text: " чай".into(), enter: true };
         assert_eq!(act(json!({"do":"type","n":4,"text":" чай","then_enter":true})), Ok(typed));
         assert!(act(json!({"do":"select","n":4,"text":"Красный"})).unwrap().touches());

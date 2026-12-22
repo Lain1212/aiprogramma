@@ -309,11 +309,24 @@ pub fn unfold(
     clicked.then(|| state.is_open())
 }
 
+/// Окошко поверх приложения.
+pub fn window<T>(
+    ctx: &egui::Context,
+    name: &str,
+    width: f32,
+    body: impl FnOnce(&mut Ui) -> T,
+) -> egui::ModalResponse<T> {
+    let frame = Frame::popup(&ctx.style()).inner_margin(20).corner_radius(14);
+    egui::Modal::new(Id::new(name)).frame(frame).show(ctx, |ui| {
+        ui.set_width(width);
+        body(ui)
+    })
+}
+
 /// Вопрос перед тем, что нельзя вернуть.
 pub fn sure(ctx: &egui::Context, title: &str, about: &str, yes: &str) -> Option<bool> {
     let mut answer = None;
-    let modal = egui::Modal::new("sure".into()).show(ctx, |ui| {
-        ui.set_width(340.);
+    let modal = window(ctx, "sure", 340., |ui| {
         ui.label(super::title(title, 17.));
         ui.label(weak(about));
         ui.add_space(8.);

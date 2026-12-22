@@ -336,12 +336,12 @@ impl App {
     pub(super) fn rename(&mut self, ctx: &egui::Context) {
         let Some((id, mut title)) = self.renaming.take() else { return };
         let mut done = None;
-        let modal = egui::Modal::new("rename".into()).show(ctx, |ui| {
-            ui.set_width(340.);
+        let modal = theme::window(ctx, "rename", 340., |ui| {
             ui.label(theme::title("Название чата", 17.));
             let field = ui.add(
                 egui::TextEdit::singleline(&mut title)
                     .char_limit(80)
+                    .background_color(theme::c().side)
                     .desired_width(f32::INFINITY)
                     .margin(Margin::symmetric(9, 7)),
             );
@@ -395,7 +395,7 @@ impl App {
 
 fn folder(ui: &mut Ui, project: &Project, here: bool, act: &mut Option<Act>) {
     let area = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), ROW));
-    let id = ui.id().with("menu");
+    let id = Id::new(("folder", &project.id));
     let open = Popup::is_id_open(ui.ctx(), id);
     let show = ui.rect_contains_pointer(area) || open;
     let mark = if project.open { icon::FOLDER_OPEN } else { icon::FOLDER_SIMPLE };

@@ -56,8 +56,7 @@ impl App {
         let Some(mut project) = self.drafting.take() else { return };
         let new = self.projects.iter().all(|known| known.id != project.id);
         let mut done = None;
-        let modal = egui::Modal::new("project".into()).show(ctx, |ui| {
-            ui.set_width(460.);
+        let modal = theme::window(ctx, "project", 460., |ui| {
             ui.label(theme::title(if new { "Новый проект" } else { "Проект" }, 18.));
             ui.label(theme::weak("Чаты одного дела лежат вместе. У них общие указания и папка."));
             ui.add_space(8.);
@@ -65,6 +64,7 @@ impl App {
             let name = ui.add(
                 egui::TextEdit::singleline(&mut project.name)
                     .char_limit(60)
+                    .background_color(theme::c().side)
                     .hint_text(RichText::new("Например: игра про гонки").color(theme::c().weak))
                     .desired_width(f32::INFINITY)
                     .margin(Margin::symmetric(10, 8)),
