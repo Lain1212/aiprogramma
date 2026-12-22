@@ -4,7 +4,7 @@
 
 ## Как начать
 
-1. Скачайте `LocalPC-Agent-windows-x64.zip` и распакуйте целиком в обычную папку, например `D:\LocalPC-Agent`. Архив ищите на странице [Releases](https://github.com/Lain1212/aiprogramma/releases) начиная с версии 0.1.0. Пока её там нет, возьмите архив из последней успешной сборки в [Actions](https://github.com/Lain1212/aiprogramma/actions) (нужен вход в GitHub).
+1. Скачайте [LocalPC-Agent.exe](https://github.com/Lain1212/aiprogramma/releases/latest/download/LocalPC-Agent.exe) и положите в отдельную папку, например `D:\LocalPC-Agent`. По этой ссылке всегда свежая сборка. На странице [Releases](https://github.com/Lain1212/aiprogramma/releases) есть и архив, где драйвер управления окнами уже внутри.
 2. Запустите `LocalPC-Agent.exe` и нажмите «Скачать» у модели. Подходящая вашему компьютеру стоит первой.
 3. Пишите. Движок скачается сам, модель включится с первым сообщением.
 
@@ -70,6 +70,6 @@ cargo build --release --locked --target x86_64-pc-windows-msvc
 ./scripts/package.ps1
 ```
 
-Последняя команда собирает архив в `artifacts` и требует PowerShell 7. То же самое делает GitHub Actions при каждой отправке кода. Как всё устроено, написано в [DESIGN.md](DESIGN.md). Ручные проверки перечислены в [чек-листе](docs/windows-qa.md).
+Последняя команда собирает архив в `artifacts` и требует PowerShell 7. То же самое делает GitHub Actions при каждой отправке кода, а сборку ветки `main` сразу публикует как релиз. Как всё устроено, написано в [DESIGN.md](DESIGN.md). Ручные проверки перечислены в [чек-листе](docs/windows-qa.md).
 
 Управление окнами работает на [Qwen Open Computer Use](third_party/qwen/README.md), модели запускает [llama.cpp](https://github.com/ggml-org/llama.cpp).

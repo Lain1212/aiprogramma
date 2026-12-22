@@ -81,3 +81,54 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 7
+
+  # Каждая успешная сборка main становится свежим релизом. Постоянная ссылка:
+  # https://github.com/Lain1212/aiprogramma/releases/latest/download/LocalPC-Agent.exe
+  release:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: release
+    steps:
+      - name: Get source code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the tested package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+          skip-decompress: true
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            tag="$tag-build.$GITHUB_RUN_NUMBER"
+          fi
+          cd dist
+          zip=LocalPC-Agent-windows-x64.zip
+          tr -d '\r' < "$zip.sha256" | sha256sum --check -
+          unzip -jq "$zip" LocalPC-Agent/LocalPC-Agent.exe
+          cat > notes.md <<EOF
+          Скачайте **LocalPC-Agent.exe** в отдельную папку, запустите и выберите модель. Остальное приложение скачает само и сложит рядом с собой.
+
+          Архив **$zip** содержит то же приложение вместе с драйвером управления окнами и описанием.
+
+          У EXE нет цифровой подписи, поэтому Windows может показать предупреждение при первом запуске.
+
+          SHA-256 LocalPC-Agent.exe: \`$(sha256sum LocalPC-Agent.exe | cut -d ' ' -f 1)\`
+          EOF
+          gh release create "$tag" --target "$GITHUB_SHA" --latest --title "LocalPC Agent $tag" \
+            --notes-file notes.md LocalPC-Agent.exe "$zip" "$zip.sha256"
