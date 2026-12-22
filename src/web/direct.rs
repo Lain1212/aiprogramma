@@ -26,8 +26,8 @@ fn allowed(url: &Url) -> bool {
     address(url.as_str()).is_ok() && !home(url)
 }
 
-/// Название и текст страницы, прочитанной прямо с этого компьютера.
-pub(super) fn page(url: &str) -> Result<(String, String)> {
+/// Вид и содержимое страницы, полученной прямо с этого компьютера.
+pub(super) fn fetch(url: &str) -> Result<(String, String)> {
     let url = Url::parse(url)?;
     ensure!(allowed(&url), "Это адрес домашней сети, а не сайта");
     let redirects = Policy::custom(|hop| {
@@ -54,12 +54,23 @@ pub(super) fn page(url: &str) -> Result<(String, String)> {
     let mut bytes = Vec::new();
     answer.take(LARGEST).read_to_end(&mut bytes).context("Страница оборвалась")?;
     let body = decode(&bytes, &kind);
+    Ok((kind, body))
+}
+
+/// Название и текст страницы.
+pub(super) fn page(url: &str) -> Result<(String, String)> {
+    let (kind, body) = fetch(url)?;
     if !kind.contains("html") {
         return Ok((String::new(), body));
     }
     let (title, text) = readable(&body);
     ensure!(text.chars().count() >= LITTLE / 3, EMPTY);
     Ok((title, text))
+}
+
+/// Текст кусочка страницы одной строкой.
+pub(super) fn line(html: &str) -> String {
+    strip(html, &[]).split_whitespace().filter(|word| *word != "#").collect::<Vec<_>>().join(" ")
 }
 
 fn decode(bytes: &[u8], kind: &str) -> String {
@@ -85,12 +96,12 @@ fn readable(html: &str) -> (String, String) {
     (title, text)
 }
 
-fn between<'a>(html: &'a str, name: &str) -> Option<&'a str> {
+pub(super) fn between<'a>(html: &'a str, name: &str) -> Option<&'a str> {
     let mut rest = html;
     while let Some((_, tag)) = rest.split_once('<') {
         if named(tag) == (name.to_owned(), false) {
             let inside = &tag[end(tag)..];
-            let close = closing(inside, name, name == "title");
+            let close = closing(inside, name, ["title", "h2", "p"].contains(&name));
             return Some(&inside[..close.unwrap_or(inside.len())]);
         }
         rest = tag;

@@ -10,12 +10,12 @@ use crate::{
     storage::{AppSettings, Mode, ToolCall},
     web,
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::AtomicBool,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +52,7 @@ pub enum Tool {
     Open { name: String },
     Search { query: String },
     Page { url: String, part: usize },
+    Play { query: String, latest: bool },
     Helpers { tasks: Vec<String> },
     Skill { name: String },
     Desktop(DesktopAction),
@@ -182,6 +183,16 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
                     look — что найти на странице, scroll — up, чтобы вернуться"),
                 "then_enter":b("Для type: true — потом нажать Enter")}),
             &["do"],
+        ));
+    }
+    if web && (windows || browser) {
+        all.push(function(
+            "play_video",
+            "Включить песню, клип или видео с YouTube. Само находит и открывает в обычном браузере \
+             пользователя, больше ничего делать не нужно",
+            json!({"query":s("Песня, тема или имя автора, как написал пользователь"),
+                "latest":b("true, если просят последнее или новое видео автора. Тогда в query только его имя")}),
+            &["query"],
         ));
     }
     if !windows {
@@ -334,6 +345,7 @@ struct Args {
     to_x: Num,
     to_y: Num,
     query: String,
+    latest: bool,
     url: String,
     part: Num,
     tasks: Tasks,
@@ -427,6 +439,10 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
         "open_page" => {
             web::address(&a.url)?;
             Tool::Page { url: a.url, part: a.part.get("part")?.unwrap_or(1) }
+        }
+        "play_video" => {
+            anyhow::ensure!(!a.query.trim().is_empty(), "Не хватает поля query");
+            Tool::Play { query: a.query.trim().to_owned(), latest: a.latest }
         }
         HELPERS => {
             anyhow::ensure!(!a.tasks.0.is_empty(), "Не хватает поля tasks");
@@ -559,6 +575,7 @@ impl Tool {
             },
             Self::Remember { .. }
             | Self::Search { .. }
+            | Self::Play { .. }
             | Self::Helpers { .. }
             | Self::Skill { .. } => Risk::Free,
             Self::Open { .. } | Self::Page { .. } => Risk::Ask,
@@ -597,6 +614,10 @@ impl Tool {
             Self::Search { query } => format!("Ищу в интернете «{}»", crate::text::clip(query.trim(), 80)),
             Self::Page { url, part: 0 | 1 } => format!("Читаю сайт {}", web::site(url)),
             Self::Page { url, part } => format!("Читаю сайт {}, часть {part}", web::site(url)),
+            Self::Play { query, latest } => {
+                let what = if *latest { "последнее видео: " } else { "" };
+                format!("Включаю {what}{}", crate::text::clip(query, 80))
+            }
             Self::Helpers { tasks } => Self::helpers_title(tasks.len()),
             Self::Skill { name } => format!("Подключаю навык {}", crate::text::clip(name, 80)),
             Self::Desktop(action) => window_title(action),
@@ -620,7 +641,7 @@ impl Tool {
             Self::Move { from, to } => format!("{}\n→ {}", from.display(), to.display()),
             Self::Remember { note } => note.clone(),
             Self::Open { name } | Self::Skill { name } => name.clone(),
-            Self::Search { query } => query.clone(),
+            Self::Search { query } | Self::Play { query, .. } => query.clone(),
             Self::Page { url, .. } => url.clone(),
             Self::Helpers { tasks } => tasks.join("\n\n"),
             Self::Desktop(action) => action.summary(),
@@ -652,6 +673,16 @@ impl Tool {
             Self::Open { name } => open(name, cancel),
             Self::Search { query } => web::search(query).map(Output::text),
             Self::Page { url, part } => web::page(url, *part).map(Output::text),
+            Self::Play { query, latest } => {
+                let video = web::video(query, *latest)?;
+                anyhow::ensure!(!cancel.load(Ordering::Acquire), "Остановлено");
+                webbrowser::open(&video.url).context("Не удалось открыть браузер")?;
+                let title = video.title.replace('[', "(").replace(']', ")");
+                Ok(Output::text(format!(
+                    "Открыто в браузере пользователя, играть начнёт само: [{title}]({})",
+                    video.url
+                )))
+            }
             Self::Desktop(_) | Self::Browse(_) | Self::Helpers { .. } | Self::Skill { .. } => {
                 anyhow::bail!("Это действие выполняет другой модуль")
             }
@@ -836,6 +867,23 @@ mod tests {
         assert!(get("use_skill", json!({"name":"/"})).is_err());
         let broken = ToolCall { arguments: "{\"path\":".into(), ..call("read_file", json!({})) };
         assert!(parse(&broken, &std::env::temp_dir(), true).is_err());
+    }
+
+    #[test]
+    fn a_video_is_played_by_one_call() {
+        let play = |args: Value| get("play_video", args);
+        let song = Tool::Play { query: "кино группа крови".into(), latest: false };
+        assert_eq!(play(json!({"query":" кино группа крови "})).unwrap(), song);
+        let last = play(json!({"query":"Куплинов","latest":true})).unwrap();
+        assert_eq!(last.title(), "Включаю последнее видео: Куплинов");
+        assert_eq!(last.risk(&Places::new("", "")), Risk::Free);
+        assert!(play(json!({"query":""})).is_err());
+        let offered = |web, windows, browser| {
+            let access = Access { mode: Mode::Ask, web, windows, browser, helpers: 0 };
+            schemas(&access, &[]).iter().any(|tool| tool["function"]["name"] == "play_video")
+        };
+        assert!(offered(true, true, false) && offered(true, false, true));
+        assert!(!offered(false, true, true) && !offered(true, false, false));
     }
 
     #[test]

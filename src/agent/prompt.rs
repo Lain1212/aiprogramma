@@ -106,6 +106,8 @@ pub(super) fn instructions(setup: &Setup, vision: bool, memory: &str) -> String 
              - Файлы и папки делай файловыми инструментами, программы и скрипты запускай через run_command. \
              Это в разы быстрее окон. Если нужен текст в файле, открытом в программе, создай файл \
              и открой его в ней, например: Start-Process notepad 'путь'.\n\
+             - Перед вызовом инструмента ничего не пиши: ни плана, ни пояснений. Имена и названия \
+             переписывай из сообщения буква в букву.\n\
              - Если следующий шаг не зависит от результата прошлого, вызови несколько инструментов \
              сразу в одном ответе{}.\n",
             places.workspace.display(),
@@ -128,6 +130,17 @@ pub(super) fn instructions(setup: &Setup, vision: bool, memory: &str) -> String 
         } else {
             "- Управление окнами программ выключено. Если без него нельзя, предложи включить его в настройках.\n"
         });
+        if web && (windows || browser) {
+            text.push_str(
+                "- Песню, клип или видео включай сразу через play_video. Искать и проверять ничего не нужно.\n",
+            );
+        }
+        if windows || browser {
+            text.push_str(
+                "- Если просят открыть сайт в его браузере, выполни Start-Process 'адрес'. Какие браузеры \
+                 установлены, не проверяй.\n",
+            );
+        }
         if browser {
             text.push_str(
                 "- Личные страницы (корзина, почта, кабинеты), формы и всё, где нужен вход, открывай \
@@ -136,7 +149,10 @@ pub(super) fn instructions(setup: &Setup, vision: bool, memory: &str) -> String 
                  остановись. ",
             );
             if web {
-                text.push_str("Искать и просто читать быстрее через web_search и open_page. ");
+                text.push_str(
+                    "Искать и просто читать быстрее через web_search и open_page. Если поиск не \
+                     отвечает, открой здесь https://ya.ru/search/?text=запрос. ",
+                );
             }
         } else if windows {
             text.push_str(
@@ -146,7 +162,7 @@ pub(super) fn instructions(setup: &Setup, vision: bool, memory: &str) -> String 
         }
         if browser || windows {
             text.push_str(
-                "Заказ и оплату оставь ему. \
+                "Заказывай и оплачивай, только если он сам об этом попросил. \
                  Браузер не закрывай и не перезапускай, его профиль не трогай.\n",
             );
         }

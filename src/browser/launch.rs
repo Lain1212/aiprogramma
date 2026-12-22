@@ -31,6 +31,8 @@ pub fn arguments(profile: &Path, read: usize, write: usize) -> Vec<OsString> {
             "--hide-crash-restore-bubble",
             // Иначе браузер подтянет в этот профиль пароли и историю из учётной записи.
             "--disable-sync",
+            // Видео по просьбе пользователя должно сразу играть со звуком.
+            "--autoplay-policy=no-user-gesture-required",
             // Запущенный от администратора, он перезапустил бы себя без каналов.
             "--do-not-de-elevate",
             // Окно обычно закрыто чатом, а закрытые окна браузер почти останавливает.

@@ -599,12 +599,13 @@ impl Agent {
         let mode = env.settings.mode;
         while let Some(call) = self.turn.queue.front().cloned() {
             let parsed = tools::parse(&call, &places.workspace, vision).and_then(|tool| {
-                let online = matches!(tool, Tool::Search { .. } | Tool::Page { .. });
+                let looks = matches!(tool, Tool::Search { .. } | Tool::Page { .. });
+                let online = looks || matches!(tool, Tool::Play { .. });
                 anyhow::ensure!(
                     env.settings.web || !online,
                     "Поиск в интернете выключен пользователем"
                 );
-                let talk = online
+                let talk = looks
                     || matches!(
                         tool,
                         Tool::Remember { .. } | Tool::Helpers { .. } | Tool::Skill { .. }

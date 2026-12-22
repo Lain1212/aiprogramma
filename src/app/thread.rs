@@ -12,6 +12,9 @@ use egui::{
 };
 use egui_phosphor::regular as icon;
 
+/// Короткий текст перед действием — это план, а не ответ.
+const ASIDE: usize = 500;
+
 /// Какие сообщения только что появились: они проявляются плавно.
 #[derive(Default)]
 pub(super) struct Arrival {
@@ -205,14 +208,17 @@ impl App {
         act: &mut Option<Act>,
     ) {
         let message = &self.current.messages[index];
-        if !message.thinking.is_empty() {
-            let busy = live && message.content.is_empty() && !self.preparing();
+        let acting = !message.calls.is_empty() || live && self.preparing();
+        let aside = acting && message.content.chars().count() < ASIDE;
+        let plan = if aside { message.content.trim() } else { "" };
+        if !message.thinking.is_empty() || !plan.is_empty() {
+            let busy = live && message.content.is_empty() && !acting;
             let open = last && self.settings.show_thinking;
-            if let Some(open) = thoughts(ui, message, busy, open) {
+            if let Some(open) = thoughts(ui, message, plan, busy, open) {
                 *act = Some(Act::Thinking(open));
             }
         }
-        if !message.content.is_empty() {
+        if !message.content.is_empty() && !aside {
             super::markdown::show(ui, &message.content);
         }
         if let Some(notice) = &message.notice {
@@ -326,7 +332,13 @@ fn fit(size: egui::Vec2, max: egui::Vec2) -> egui::Vec2 {
     size * (max.x / size.x).min(max.y / size.y).min(1.)
 }
 
-fn thoughts(ui: &mut Ui, message: &ChatMessage, busy: bool, open: bool) -> Option<bool> {
+fn thoughts(
+    ui: &mut Ui,
+    message: &ChatMessage,
+    plan: &str,
+    busy: bool,
+    open: bool,
+) -> Option<bool> {
     let name = if busy { "Рассуждает" } else { "Рассуждения" };
     let title = match message.thought {
         seconds if seconds > 0. => format!("{name} · {}", duration(seconds)),
@@ -342,7 +354,13 @@ fn thoughts(ui: &mut Ui, message: &ChatMessage, busy: bool, open: bool) -> Optio
     theme::unfold(ui, "thoughts", open, header, |ui| {
         let response = ui.horizontal(|ui| {
             ui.add_space(12.);
-            ui.vertical(|ui| super::markdown::show_quiet(ui, message.thinking.trim()));
+            ui.vertical(|ui| {
+                for text in [message.thinking.trim(), plan] {
+                    if !text.is_empty() {
+                        super::markdown::show_quiet(ui, text);
+                    }
+                }
+            });
         });
         let rect = response.response.rect;
         let line = egui::Rect::from_min_size(rect.min + vec2(6., 0.), vec2(2., rect.height()));

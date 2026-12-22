@@ -244,7 +244,16 @@
     done.add(pretty);
   };
 
+  // Немые ролики на страницах крутят для красоты.
+  const media = el => {
+    if (!(el.duration > 5) || el.muted || !shown(el)) return;
+    flush();
+    say(`${el.localName === 'audio' ? 'Звук' : 'Видео'}: ${el.paused ? 'на паузе' : 'играет'}`, el);
+    flush();
+  };
+
   const walk = el => {
+    if (/^(audio|video)$/.test(el.localName)) return media(el);
     if (done.has(el) || SKIP.test(el.localName) || out.length >= LINES) return;
     const style = view(el).getComputedStyle(el), bare = style.display === 'contents';
     if (style.display === 'none' || !bare && !el.checkVisibility()) return;

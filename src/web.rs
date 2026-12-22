@@ -1,6 +1,9 @@
+mod bing;
 mod direct;
+mod tube;
 
 use crate::text;
+pub use tube::video;
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::blocking::Client;
 use serde_json::{Value, json};
@@ -170,9 +173,13 @@ pub fn search(query: &str) -> Result<String> {
         Ok(found) if !found.is_empty() => found,
         first => {
             let request = json!({"objective":query,"search_queries":[query]});
-            match call(PARALLEL, "web_search", request) {
-                Ok(answer) => read_parallel(&answer),
-                Err(second) => return Err(first.err().unwrap_or(second)),
+            let second = call(PARALLEL, "web_search", request).map(|answer| read_parallel(&answer));
+            match second {
+                Ok(found) if !found.is_empty() => found,
+                second => match bing::search(&query) {
+                    Ok(found) if !found.is_empty() => found,
+                    _ => first.or(second)?,
+                },
             }
         }
     };
