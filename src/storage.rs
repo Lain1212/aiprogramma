@@ -74,6 +74,7 @@ pub struct AppSettings {
     pub stats: bool,
     pub flash: bool,
     pub summon: bool,
+    pub voice: VoiceSettings,
 }
 
 impl Default for AppSettings {
@@ -104,6 +105,7 @@ impl Default for AppSettings {
             stats: true,
             flash: true,
             summon: false,
+            voice: VoiceSettings::default(),
         }
     }
 }
@@ -116,6 +118,46 @@ impl AppSettings {
     pub fn keep_pictures_in(&mut self, folder: String) {
         self.pictures.retain(|p| *p != folder);
         self.pictures.push(folder);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Timbre {
+    #[default]
+    Man,
+    Woman,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VoiceKey {
+    #[default]
+    F9,
+    Pause,
+    CtrlAltJ,
+    Off,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoiceSettings {
+    pub aloud: bool,
+    pub timbre: Timbre,
+    pub key: VoiceKey,
+    pub by_name: bool,
+    pub name: String,
+}
+
+impl Default for VoiceSettings {
+    fn default() -> Self {
+        Self {
+            aloud: true,
+            timbre: Timbre::Man,
+            key: VoiceKey::F9,
+            by_name: false,
+            name: "Джарвис".into(),
+        }
     }
 }
 
@@ -172,6 +214,8 @@ pub struct ChatMessage {
     pub images: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub added: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spoken: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -192,6 +236,7 @@ impl ChatMessage {
             tool: None,
             images: Vec::new(),
             added: false,
+            spoken: false,
             notice: None,
             took: 0.,
             speed: 0.,

@@ -205,6 +205,20 @@ fn preview() {
             }
         });
     }
+    for (name, installed) in [("24-voice-install", false), ("24-voice", true)] {
+        shot(name, [1120., 860.], |app| {
+            fill(app);
+            app.page = Page::Settings;
+            app.tab = Tab::Voice;
+            app.talk.installed = installed;
+            app.settings.voice.by_name = true;
+        });
+    }
+    shot("25-listening", [1120., 700.], |app| {
+        fill(app);
+        app.settings.voice.by_name = true;
+        app.preview_listening();
+    });
     for (name, look) in [("16-light", Look::Light), ("16-midnight", Look::Midnight), ("16-codex", Look::Black)] {
         shot(name, [1120., 860.], |app| {
             fill(app);

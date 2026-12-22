@@ -7,7 +7,7 @@ use crate::{
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, Stroke, Ui, vec2};
 use egui_phosphor::regular as icon;
 
-fn section(ui: &mut Ui, title: &str, about: &str, body: impl FnOnce(&mut Ui)) {
+pub(super) fn section(ui: &mut Ui, title: &str, about: &str, body: impl FnOnce(&mut Ui)) {
     ui.add_space(18.);
     ui.label(theme::title(title, 16.));
     if !about.is_empty() {
@@ -17,7 +17,7 @@ fn section(ui: &mut Ui, title: &str, about: &str, body: impl FnOnce(&mut Ui)) {
     body(ui);
 }
 
-fn pills<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, options: &[(T, &str)]) {
+pub(super) fn pills<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, options: &[(T, &str)]) {
     ui.horizontal_wrapped(|ui| {
         for (value, name) in options {
             theme::pill(ui, current, *value, name);
@@ -105,6 +105,7 @@ impl App {
                 (Tab::Look, icon::PALETTE, "Вид"),
                 (Tab::Model, icon::CPU, "Модель"),
                 (Tab::Skills, icon::ROBOT, "Возможности"),
+                (Tab::Voice, icon::MICROPHONE, "Голос"),
                 (Tab::Program, icon::GEAR, "Приложение"),
             ] {
                 let chosen = self.tab == tab;
@@ -126,6 +127,7 @@ impl App {
             Tab::Look => self.look_tab(ui),
             Tab::Model => self.model_tab(ui),
             Tab::Skills => self.skills_tab(ui),
+            Tab::Voice => self.voice_tab(ui),
             Tab::Program => self.program_tab(ui),
         }
         if engine != (self.settings.context, self.settings.gentle) && self.agent.host.running() {

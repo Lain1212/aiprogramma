@@ -38,8 +38,12 @@ impl App {
             .corner_radius(CornerRadius::same(20))
             .inner_margin(Margin { left: 16, right: 9, top: 13, bottom: 8 })
             .show(ui, |ui| {
-                self.previews(ui);
-                self.field(ui);
+                if self.listening(ui) {
+                    self.focus = true;
+                } else {
+                    self.previews(ui);
+                    self.field(ui);
+                }
                 ui.add_space(4.);
                 ui.horizontal(|ui| self.controls(ui));
             });
@@ -65,6 +69,7 @@ impl App {
         if self.settings.mode != Mode::Chat {
             self.place(ui, Kind::PickFolder, true);
         }
+        self.attention(ui);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(6.);
             self.model_status(ui);
@@ -261,6 +266,7 @@ impl App {
             } else {
                 round(ui, icon::ARROW_UP, false, "Помощник занят в другом чате");
             }
+            self.microphone(ui);
             ui.add_space(4.);
             self.model_button(ui);
         });

@@ -19,6 +19,7 @@ mod runtime;
 mod storage;
 mod text;
 mod update;
+mod voice;
 mod web;
 
 fn main() -> eframe::Result<()> {

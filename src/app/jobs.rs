@@ -35,6 +35,7 @@ pub(super) enum Kind {
     Export,
     Update,
     Plugin(Option<usize>),
+    Voice,
 }
 
 impl App {
@@ -108,6 +109,10 @@ impl App {
             (Kind::Plugin(_), Ok(Some(_))) => {
                 self.link.clear();
                 self.refresh_plugins();
+            }
+            (Kind::Voice, Ok(Some(_))) => {
+                self.talk.installed = true;
+                self.tune_voice(ctx);
             }
             (_, Ok(None)) => (),
         }

@@ -6,6 +6,7 @@ on:
     paths:
       - src/agent/**
       - src/computer/**
+      - src/voice/**
       - src/download.rs
       - src/update.rs
       - .github/workflows/windows.yml
@@ -147,6 +148,36 @@ jobs:
           $test.WaitForExit()
           if ($test.ExitCode -ne 0) { throw 'Failed' }
           Get-ChildItem . -Recurse -File | Select-Object Length, FullName | Format-Table -AutoSize
+
+  voice:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - name: Get the test program
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tests
+
+      - name: Say, hear and answer
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+          # На сервере нет звука. Виртуальный кабель слышит в микрофоне то, что играют колонки.
+          curl.exe -sSfL -o cable.zip https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip
+          if ((Get-FileHash cable.zip).Hash -ne 'B950E39F01AF1D04EA623C8F6D8EB9B6EA5C477C637295FABF20631C85116BFB') { throw 'Другой кабель' }
+          Expand-Archive cable.zip cable
+          $store = [Security.Cryptography.X509Certificates.X509Store]::new('TrustedPublisher', 'LocalMachine')
+          $store.Open('ReadWrite')
+          $store.Add((Get-AuthenticodeSignature cable/vbaudio_cable64_win7.cat).SignerCertificate)
+          $store.Close()
+          $null = (Start-Process cable/VBCABLE_Setup_x64.exe '-i -h' -PassThru).WaitForExit(90000)
+          Start-Service audiosrv
+          Start-Sleep 3
+          $test = Start-Process ./tests.exe 'live_voice --ignored --nocapture' -NoNewWindow -PassThru
+          $null = $test.Handle
+          $test.WaitForExit()
+          if ($test.ExitCode -ne 0) { throw 'Failed' }
 
   model:
     needs: build

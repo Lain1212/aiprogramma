@@ -18,6 +18,8 @@ fn today(message: &ChatMessage) -> String {
 
 const ADDED: &str = "[Пользователь дописал это, пока ты работал. Учти и продолжай с того места, где остановился. Сделанное не повторяй.]";
 
+const SPOKEN: &str = "[Сказано голосом, ответ прозвучит вслух. Ответь одной-тремя короткими фразами, без списков, таблиц и ссылок, если о них не просили. Слова могли распознаться неточно.]";
+
 fn task(messages: &[ChatMessage]) -> usize {
     messages.iter().rposition(|m| m.role == Role::User && !m.added).unwrap_or(0)
 }
@@ -117,6 +119,9 @@ impl Window {
                 Role::User => {
                     close(&mut out, &mut open);
                     let mut text = crate::text::clip_middle(&m.content, longest);
+                    if m.spoken {
+                        text = format!("{SPOKEN}\n\n{text}");
+                    }
                     if m.added {
                         text = format!("{ADDED}\n\n{text}");
                     }

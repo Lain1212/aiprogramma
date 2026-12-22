@@ -170,7 +170,7 @@ fn download(runtime: &Path, gpu: bool, out: &Outbox, stop: &AtomicBool) -> Resul
     out.progress("Распаковываю движок", None);
     let staging = Staging::new(runtime)?;
     for zip in &archives {
-        extract(zip, &staging.0).context("Не удалось распаковать движок")?;
+        extract(zip, &staging.0, |_| true).context("Не удалось распаковать движок")?;
     }
     let exe = staging.publish(runtime, gpu)?;
     for zip in archives {
@@ -179,11 +179,11 @@ fn download(runtime: &Path, gpu: bool, out: &Outbox, stop: &AtomicBool) -> Resul
     Ok(exe)
 }
 
-fn extract(zip: &Path, destination: &Path) -> Result<()> {
+pub fn extract(zip: &Path, destination: &Path, wanted: impl Fn(&Path) -> bool) -> Result<()> {
     let mut archive = zip::ZipArchive::new(File::open(zip)?)?;
     for index in 0..archive.len() {
         let mut item = archive.by_index(index)?;
-        let Some(relative) = item.enclosed_name() else {
+        let Some(relative) = item.enclosed_name().filter(|name| wanted(name)) else {
             continue;
         };
         let output = destination.join(relative);

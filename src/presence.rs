@@ -8,6 +8,19 @@ use std::{
 pub const TITLE: &str = "LocalPC Agent";
 pub const QUIET: &str = "--quiet";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Keys {
+    modifiers: u32,
+    key: u16,
+}
+
+impl Keys {
+    pub const SUMMON: Self = Self { modifiers: 3, key: 0x20 };
+    pub const F9: Self = Self { modifiers: 0, key: 0x78 };
+    pub const PAUSE: Self = Self { modifiers: 0, key: 0x13 };
+    pub const CTRL_ALT_J: Self = Self { modifiers: 3, key: 0x4A };
+}
+
 static LOCK: OnceLock<File> = OnceLock::new();
 
 pub fn alone(data: &Path) -> bool {
@@ -67,7 +80,7 @@ mod imp {
         }
     }
 
-    fn toggle() {
+    pub fn toggle() {
         let window = window();
         if window.is_null() {
             return;
@@ -85,12 +98,12 @@ mod imp {
     pub struct Hotkey(u32);
 
     impl Hotkey {
-        pub fn register() -> Option<Self> {
+        pub fn register(keys: Keys, action: impl Fn() + Send + 'static) -> Option<Self> {
             let (tx, rx) = mpsc::channel();
             // SAFETY: сочетание и очередь сообщений принадлежат этому потоку.
             thread::spawn(move || unsafe {
-                let keys = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
-                let registered = RegisterHotKey(null_mut(), 1, keys, VK_SPACE.into()) != 0;
+                let modifiers = keys.modifiers | MOD_NOREPEAT;
+                let registered = RegisterHotKey(null_mut(), 1, modifiers, keys.key.into()) != 0;
                 let _ = tx.send(registered.then(|| GetCurrentThreadId()));
                 if !registered {
                     return;
@@ -98,7 +111,7 @@ mod imp {
                 let mut message = MSG::default();
                 while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
                     if message.message == WM_HOTKEY {
-                        toggle();
+                        action();
                     }
                 }
                 UnregisterHotKey(null_mut(), 1);
@@ -177,11 +190,12 @@ mod imp {
     pub struct Hotkey;
 
     impl Hotkey {
-        pub fn register() -> Option<Self> {
+        pub fn register(_: Keys, _: impl Fn() + Send + 'static) -> Option<Self> {
             None
         }
     }
     pub fn show() {}
+    pub fn toggle() {}
     pub fn autostart() -> bool {
         false
     }

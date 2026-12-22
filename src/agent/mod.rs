@@ -81,6 +81,17 @@ impl Question {
             _ => None,
         }
     }
+
+    pub fn aloud(&self) -> String {
+        let what = match &self.tool {
+            Tool::Command { .. } => "Нужно выполнить команду, она на экране",
+            _ => &self.title,
+        };
+        match self.danger {
+            Some(why) => format!("{what}. Осторожно. {why}. Скажите «разрешаю» или «нет»."),
+            None => format!("{what}. Разрешаете?"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

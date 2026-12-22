@@ -18,6 +18,7 @@ pub(super) enum Act {
     Edit(usize),
     Thinking(bool),
     Decide(Decision),
+    Read(usize),
 }
 
 impl App {
@@ -73,6 +74,7 @@ impl App {
         match act {
             Some(Act::Retry) => self.retry(),
             Some(Act::Edit(index)) => self.edit(index),
+            Some(Act::Read(index)) => self.read_message(index),
             Some(Act::Thinking(open)) => self.settings.show_thinking = open,
             Some(Act::Decide(decision)) => {
                 self.with_agent(|a, chat, env| a.decide(chat, env, decision));
@@ -188,6 +190,12 @@ impl App {
                     && theme::quiet(ui, icon::COPY, "Скопировать").clicked()
                 {
                     ui.ctx().copy_text(message.content.clone());
+                }
+                if !message.content.is_empty()
+                    && self.talk.installed
+                    && theme::quiet(ui, icon::SPEAKER_HIGH, "Прочитать вслух").clicked()
+                {
+                    *act = Some(Act::Read(index));
                 }
                 if last
                     && self.agent.idle()

@@ -13,6 +13,7 @@ mod sidebar;
 mod steps;
 mod theme;
 mod thread;
+mod voice;
 mod welcome;
 
 use crate::{
@@ -87,6 +88,7 @@ enum Tab {
     Look,
     Model,
     Skills,
+    Voice,
     Program,
 }
 
@@ -138,6 +140,7 @@ pub struct App {
     hotkey: Option<presence::Hotkey>,
     autostart: bool,
     told: bool,
+    talk: voice::Talk,
 }
 
 fn brand(ctx: &egui::Context) -> Option<egui::TextureHandle> {
@@ -160,6 +163,7 @@ impl App {
             let ctx = ctx.clone();
             Arc::new(move || ctx.request_repaint())
         };
+        let gentle = settings.gentle;
         let mut monitor = ResourceMonitor::new();
         let usage = monitor.sample();
         let mut app = Self {
@@ -207,6 +211,7 @@ impl App {
             hotkey: None,
             autostart: presence::autostart(),
             told: true,
+            talk: voice::Talk::new(ctx, gentle),
         };
         app.refresh_models();
         app.refresh_plugins();
@@ -219,6 +224,7 @@ impl App {
         app.model_changed();
         if !cfg!(test) {
             app.listen();
+            app.tune_voice(ctx);
             if app.settings.preload && !presence::quiet() {
                 app.start_model();
             }
@@ -229,7 +235,7 @@ impl App {
     fn listen(&mut self) {
         self.hotkey = None;
         if self.settings.summon {
-            self.hotkey = presence::Hotkey::register();
+            self.hotkey = presence::Hotkey::register(presence::Keys::SUMMON, presence::toggle);
             if self.hotkey.is_none() {
                 self.settings.summon = false;
                 self.notice = Some("Ctrl+Alt+Пробел уже занято другой программой".into());
@@ -287,6 +293,7 @@ impl App {
     }
 
     fn halt(&mut self, why: &str) {
+        self.talk.quiet();
         self.unqueue();
         self.with_agent(|a, chat, _| a.stop(chat, why));
         self.dirty.get_or_insert_with(Instant::now);
@@ -294,32 +301,39 @@ impl App {
 
     fn send(&mut self) {
         let text = self.input.trim().to_owned();
+        let draft = self.editing.as_ref().map(|e| e.draft.clone()).unwrap_or_default();
+        if self.submit(text, false) {
+            self.input = draft;
+            self.talk.quiet();
+        }
+    }
+
+    fn submit(&mut self, text: String, spoken: bool) -> bool {
         if text.is_empty() && self.attached.is_empty() {
-            return;
+            return false;
         }
         if !self.agent.idle() {
-            if self.working_here() && self.editing.is_none() {
-                self.input.clear();
-                let images = std::mem::take(&mut self.attached);
-                self.with_agent(|a, chat, env| a.add(chat, env, &text, images));
-                self.heights.clear();
-                self.to_bottom = true;
-                self.dirty.get_or_insert_with(Instant::now);
+            if !self.working_here() || self.editing.is_some() {
+                return false;
             }
-            return;
+            let images = std::mem::take(&mut self.attached);
+            self.with_agent(|a, chat, env| a.add(chat, env, &text, images));
+            self.heights.clear();
+            self.to_bottom = true;
+            self.dirty.get_or_insert_with(Instant::now);
+            return true;
         }
         if self.settings.model_path.is_empty() {
             self.page = Page::Models;
-            return;
+            return false;
         }
         let mut message = ChatMessage::new(Role::User, text);
-        self.input.clear();
+        message.spoken = spoken;
         if let Some(editing) = self.editing.take()
             && let Some(old) = self.current.messages.get_mut(editing.index)
         {
             message.images = std::mem::take(&mut old.images);
             message.added = old.added;
-            self.input = editing.draft;
             self.cut(editing.index);
             if editing.index == 0 {
                 self.current.title.clear();
@@ -328,6 +342,7 @@ impl App {
         message.images.append(&mut self.attached);
         self.current.push(message);
         self.begin();
+        true
     }
 
     fn unqueue(&mut self) {
@@ -498,6 +513,7 @@ impl App {
                 self.heights.clear();
             }
         }
+        self.converse();
         self.tell(ctx);
         let zoom = (ctx.zoom_factor() * 100.).round() as u32;
         if zoom != self.settings.zoom {
@@ -513,6 +529,9 @@ impl App {
             }
             if self.settings.summon != self.saved.summon {
                 self.listen();
+            }
+            if self.settings.voice != self.saved.voice {
+                self.tune_voice(ctx);
             }
             self.store.keep_pictures_in(&self.settings.pictures);
             self.saved = self.settings.clone();
@@ -562,7 +581,9 @@ impl App {
         let modal = self.confirm_delete.is_some() || self.renaming.is_some();
         let popup = modal || egui::Popup::is_any_open(ctx);
         if !popup && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            if self.page != Page::Chat {
+            if self.talk.busy() {
+                self.talk.quiet();
+            } else if self.page != Page::Chat {
                 self.page = Page::Chat;
             } else if self.working_here() {
                 self.halt("Остановлено");
