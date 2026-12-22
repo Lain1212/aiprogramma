@@ -348,6 +348,7 @@ fn live_browser_shows_the_pointer() {
     println!("Фиолетовых точек: {before}, {after}, {thinking}, {aside}, {gone}");
     pointer::begin(false);
     guest.leave();
-    assert!(after > before + 60 && thinking > before + 60);
-    assert!(aside < before + 30 && gone < before + 30);
+    // Выделенный адрес на первом снимке тоже фиолетовый, поэтому сравнивается со спрятанным указателем.
+    assert!(after > aside + 60 && thinking > aside + 60);
+    assert!(aside < before + 30 && gone < aside + 30);
 }

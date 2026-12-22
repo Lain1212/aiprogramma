@@ -786,11 +786,20 @@ impl Session {
     }
 
     fn outcome(&mut self, before: &Page, tab: &str) -> Result<Event> {
-        if let Some(asked) = self.asked()? {
-            self.news.push(asked);
-            return Ok(done(take(&mut self.news).join(" "), true));
+        let mut page = Page::default();
+        for last in [false, true] {
+            if let Some(asked) = self.asked()? {
+                self.news.push(asked);
+                return Ok(done(take(&mut self.news).join(" "), true));
+            }
+            let reading = Instant::now();
+            page = self.read(false)?;
+            // Сайт мог отправить запрос, пока страницу читали: ответ на него важнее.
+            if last || !self.tab()?.busy.values().any(|sent| *sent > reading) {
+                break;
+            }
+            self.settle(WORKING)?;
         }
-        let mut page = self.read(false)?;
         let start = Instant::now();
         while page.lines.is_empty() && page.url != BLANK && start.elapsed() < EMPTY {
             self.pump(QUIET)?;
