@@ -313,6 +313,8 @@ impl AppStore {
                 format!("Нет доступа к {}. Переместите приложение в обычную папку.", root.display())
             })?;
         }
+        // Поиск по диску не должен находить старую переписку.
+        crate::platform::hide(&root.join("chats"));
         Ok(Self { root, pictures: Vec::new() })
     }
 

@@ -94,6 +94,26 @@ impl Places {
     }
 }
 
+/// Переписка, настройки и журнал приложения. Модели там искать нечего: своя же
+/// старая переписка сбивает её с толку. Картинки из чата не в счёт.
+pub fn inner(path: &Path) -> bool {
+    let (path, data) = (real(path), crate::paths::data());
+    inside(&path, &data) && !inside(&path, &data.join("images"))
+}
+
+/// То же для текста команды.
+pub fn pries(script: &str) -> bool {
+    let script = script.to_lowercase().replace('/', "\\").replace("\\\\", "\\");
+    let data = crate::paths::data().to_string_lossy().to_lowercase().replace('/', "\\");
+    let inside = |s: &str| !s.starts_with("\\images");
+    script.contains("data\\chats") || script.split(&data).skip(1).any(inside)
+}
+
+/// Пользователь сам назвал эту папку.
+pub fn invited(messages: &[crate::storage::ChatMessage]) -> bool {
+    messages.iter().any(|m| m.role == crate::storage::Role::User && pries(&m.content))
+}
+
 fn lower(path: &Path) -> Vec<String> {
     path.components()
         .filter(|c| !matches!(c, Component::Prefix(_) | Component::RootDir))
@@ -318,6 +338,23 @@ mod tests {
         }
         assert_eq!(command("Remove-Item old.txt"), Risk::Ask);
         assert_eq!(command("dotnet format-check"), Risk::Ask);
+    }
+
+    #[test]
+    fn the_app_does_not_read_its_own_chats() {
+        let data = crate::paths::data();
+        assert!(inner(&data) && inner(&data.join("chats/a.json")));
+        assert!(!inner(&data.join("images/a.png")) && !inner(crate::paths::root()));
+        for bad in [
+            r"Get-Content C:\Users\a\Downloads\Data\chats\1.json",
+            "cat 'D:/App/Data/chats/1.json'",
+            format!("dir {}", data.display()).as_str(),
+        ] {
+            assert!(pries(bad), "{bad}");
+        }
+        for ok in ["Get-ChildItem D:\\Data", format!("dir {}", data.join("images").display()).as_str()] {
+            assert!(!pries(ok), "{ok}");
+        }
     }
 
     #[test]

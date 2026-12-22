@@ -401,15 +401,59 @@ fn the_same_error_does_not_repeat_forever() {
     let notice = b.chat.messages.last().unwrap().notice.clone();
     assert!(notice.unwrap().contains("одна и та же ошибка"));
     // Удача начинает счёт заново.
-    std::fs::write(b.dir.join("work/есть.txt"), "да").unwrap();
     b.say("Ещё");
     for i in 0..9 {
+        let new: String = (0..20).map(|w| format!("слово{i}x{w} ")).collect();
+        std::fs::write(b.dir.join("work/есть.txt"), new).unwrap();
         b.call("read_file", json!({"path":"нет.txt","lines":i + 1}));
         b.next_request();
         b.call("read_file", json!({"path":"есть.txt","lines":i + 1}));
         b.next_request();
     }
     assert!(!b.agent.idle());
+}
+
+#[test]
+fn going_in_circles_ends_with_an_explanation() {
+    let mut b = Bench::new(Mode::Auto);
+    let list = "носки перчатки бритва шампунь салфетки кружка полотенце";
+    std::fs::write(b.dir.join("work/страница.txt"), list).unwrap();
+    b.say("Собери корзину");
+    let mut body = Value::Null;
+    for i in 1..=7 {
+        assert_eq!(body["tool_choice"], Value::Null, "шаг {i}");
+        b.call("read_file", json!({"path":"страница.txt","lines":i}));
+        body = b.next_request();
+        let warned = b.results()[i - 1].1.contains("Собери корзину");
+        assert_eq!(warned, i == 4 || i == 7, "шаг {i}");
+        // Перед сменой способа модель думает, даже если «Думать» выключено.
+        assert_eq!(body["chat_template_kwargs"]["enable_thinking"], warned);
+    }
+    assert_eq!(body["tool_choice"], "none");
+    b.reply("Не вышло: на странице одно и то же. Открыть магазин в вашем браузере?");
+    assert!(b.agent.idle() && b.chat.messages.last().unwrap().notice.is_none());
+    // На следующую просьбу запрет не действует.
+    assert_eq!(b.say("Открой")["tool_choice"], Value::Null);
+}
+
+#[test]
+fn own_chats_are_not_an_answer() {
+    let mut b = Bench::new(Mode::Auto);
+    let chats = crate::paths::data().join("chats");
+    b.say("Покажи, что ты собрал");
+    b.call("run_command", json!({"command":format!("cat '{}'", chats.join("1.json").display())}));
+    b.next_request();
+    b.call("list_files", json!({"path":chats}));
+    b.next_request();
+    for (outcome, text) in b.results() {
+        assert!(outcome == Outcome::Failed && text.contains("служебная папка"), "{text}");
+    }
+    // Если попросил сам пользователь, можно.
+    b.with(|a, c, _| a.stop(c, "Остановлено"));
+    b.say(&format!("Посмотри, сколько файлов в {}", chats.display()));
+    b.call("list_files", json!({"path":chats}));
+    b.next_request();
+    assert!(!b.results().last().unwrap().1.contains("служебная папка"));
 }
 
 #[test]

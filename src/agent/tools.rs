@@ -44,7 +44,8 @@ pub enum Tool {
     Read { path: PathBuf, from: usize, lines: usize },
     Write { path: PathBuf, content: String },
     Edit { path: PathBuf, old: String, new: String, all: bool },
-    List { path: PathBuf, find: String },
+    /// `find` — часть имени, `text` — текст внутри файлов.
+    List { path: PathBuf, find: String, text: String },
     Move { from: PathBuf, to: PathBuf },
     Delete { path: PathBuf },
     Remember { note: String },
@@ -59,6 +60,8 @@ pub enum Tool {
 }
 
 pub const HELPERS: &str = "ask_helpers";
+/// Ввод в окна: сделан ли он на самом деле, видно только после проверки.
+pub const INPUTS: [&str; 5] = ["click", "type_text", "press_key", "scroll", "drag"];
 
 fn function(name: &str, about: &str, fields: Value, required: &[&str]) -> Value {
     json!({"type":"function","function":{"name":name,"description":about,
@@ -140,8 +143,9 @@ pub fn schemas(access: &Access) -> Vec<Value> {
         ),
         function(
             "list_files",
-            "Показать папку или найти файлы по части имени во всех вложенных папках",
-            json!({"path":s("Папка"),"find":s("Часть имени для поиска")}),
+            "Показать папку или найти файлы во всех вложенных папках по имени или содержимому",
+            json!({"path":s("Папка"),"find":s("Часть имени для поиска"),
+                "text":s("Текст, который есть внутри файла")}),
             &["path"],
         ),
         function(
@@ -364,6 +368,7 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
         "list_files" => Tool::List {
             path: if a.path.trim().is_empty() { workspace.to_owned() } else { path(&a.path)? },
             find: a.find,
+            text: a.text,
         },
         "move_path" => Tool::Move { from: path(&a.from)?, to: path(&a.to)? },
         "delete_path" => Tool::Delete { path: path(&a.path)? },
@@ -457,6 +462,20 @@ fn short(path: &Path) -> String {
 }
 
 impl Tool {
+    /// Лезет в переписку и настройки самого приложения.
+    pub fn pries(&self) -> bool {
+        match self {
+            Self::Command { command, dir, .. } => policy::pries(command) || policy::inner(dir),
+            Self::Read { path, .. }
+            | Self::Write { path, .. }
+            | Self::Edit { path, .. }
+            | Self::List { path, .. }
+            | Self::Delete { path } => policy::inner(path),
+            Self::Move { from, to } => policy::inner(from) || policy::inner(to),
+            _ => false,
+        }
+    }
+
     pub fn risk(&self, places: &Places) -> Risk {
         match self {
             Self::Command { command, .. } => policy::command(command),
@@ -491,8 +510,11 @@ impl Tool {
             Self::Read { path, .. } => format!("Читаю {}", short(path)),
             Self::Write { path, .. } => format!("Записываю {}", short(path)),
             Self::Edit { path, .. } => format!("Меняю {}", short(path)),
-            Self::List { path, find } if find.is_empty() => format!("Смотрю папку {}", short(path)),
-            Self::List { path, find } => format!("Ищу «{find}» в {}", short(path)),
+            Self::List { path, find, text } => match (find.as_str(), text.as_str()) {
+                ("", "") => format!("Смотрю папку {}", short(path)),
+                (what, "") | ("", what) => format!("Ищу «{what}» в {}", short(path)),
+                (name, text) => format!("Ищу «{text}» в файлах «{name}» в {}", short(path)),
+            },
             Self::Move { from, to } => format!("Перемещаю {} → {}", short(from), short(to)),
             Self::Delete { path } => format!("Удаляю в корзину {}", short(path)),
             Self::Remember { note } => format!("Запоминаю: {}", crate::text::clip(note, 80)),
@@ -543,7 +565,7 @@ impl Tool {
             Self::Read { path, from, lines } => files::read(path, *from, *lines),
             Self::Write { path, content } => files::write(path, content),
             Self::Edit { path, old, new, all } => files::edit(path, old, new, *all),
-            Self::List { path, find } => files::list(path, find, cancel),
+            Self::List { path, find, text } => files::list(path, find, text, cancel),
             Self::Move { from, to } => files::relocate(from, to),
             Self::Delete { path } => files::delete(path),
             Self::Remember { note } => {

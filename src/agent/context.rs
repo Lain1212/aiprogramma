@@ -52,6 +52,20 @@ fn recent(indexes: Vec<usize>, keep: usize) -> usize {
     indexes.get(cut).copied().unwrap_or(0)
 }
 
+/// Задача пользователя одной строкой, вместе с правками.
+pub fn goal(messages: &[ChatMessage]) -> String {
+    let asks: Vec<_> = messages[task(messages).min(messages.len())..]
+        .iter()
+        .filter(|m| m.role == Role::User && !m.content.trim().is_empty())
+        .map(|m| line(&m.content, 300))
+        .collect();
+    format!("«{}»", asks.join(" / "))
+}
+
+fn line(text: &str, longest: usize) -> String {
+    crate::text::clip(&text.split_whitespace().collect::<Vec<_>>().join(" "), longest)
+}
+
 impl Window {
     /// Освобождает место. false — сжимать больше нечего.
     fn squeeze(&mut self, messages: &[ChatMessage]) -> bool {
@@ -243,38 +257,65 @@ fn push_user(out: &mut Vec<Value>, text: String, images: Vec<String>) {
     }
 }
 
-/// Память о том, что не поместилось: просьбы пользователя одной строкой.
+/// Память о том, что не поместилось: просьбы пользователя, а для двух последних
+/// ещё и что было сделано и отвечено. Иначе на вопрос «покажи, что собрал» модель
+/// начинает искать собственную работу на диске.
 fn forgotten(messages: &[ChatMessage]) -> String {
-    let asks: Vec<_> = messages
-        .iter()
-        .filter(|m| m.role == Role::User && !m.content.trim().is_empty())
-        .map(|m| {
-            let line = m.content.split_whitespace().collect::<Vec<_>>().join(" ");
-            format!("- {}", crate::text::clip(&line, 160))
-        })
+    let starts: Vec<_> = (0..messages.len())
+        .filter(|i| messages[*i].role == Role::User && !messages[*i].content.trim().is_empty())
         .collect();
-    let skip = asks.len().saturating_sub(12);
-    format!(
-        "[Начало разговора не поместилось. Раньше пользователь писал:\n{}]",
-        asks[skip..].join("\n")
-    )
+    let mut text = String::from("[Начало разговора не поместилось. Раньше пользователь писал:");
+    let skip = starts.len().saturating_sub(12);
+    for (n, start) in starts.iter().enumerate().skip(skip) {
+        text.push_str(&format!("\n- {}", line(&messages[*start].content, 160)));
+        if n + 2 < starts.len() {
+            continue;
+        }
+        let part = &messages[*start..starts.get(n + 1).copied().unwrap_or(messages.len())];
+        for step in steps(part, 8, 140) {
+            text.push_str(&format!("\n    {step}"));
+        }
+        let answer = part.iter().rev().find(|m| m.role == Role::Assistant);
+        match answer.map(|m| (m.content.trim(), &m.notice)) {
+            Some((said, _)) if !said.is_empty() => {
+                text.push_str(&format!("\n    Твой ответ: {}", line(said, 300)))
+            }
+            Some((_, Some(notice))) => text.push_str(&format!("\n    {notice}, ответа не было")),
+            _ => (),
+        }
+    }
+    text.push_str("\nВсё, что осталось от прошлого, перечислено здесь. Искать свою переписку в файлах не нужно.]");
+    text
 }
 
-fn done(messages: &[ChatMessage]) -> String {
-    let lines: Vec<_> = messages
+/// Последние действия и коротко, чем закончились.
+fn steps(messages: &[ChatMessage], keep: usize, longest: usize) -> Vec<String> {
+    let mut lines: Vec<_> = messages
         .iter()
-        .filter_map(|m| m.tool.as_ref())
-        .map(|t| {
+        .filter_map(|m| m.tool.as_ref().map(|t| (m, t)))
+        .map(|(m, t)| {
             let mark = match t.outcome {
                 Outcome::Ok => "готово",
                 Outcome::Failed => "ошибка",
                 Outcome::Denied => "отклонено",
             };
-            format!("- {} — {mark}", crate::text::clip(&t.title, 140))
+            // Первая строка результата служебная, а снимки окон устаревают.
+            let found = m.content.split_once('\n').map_or("", |(_, rest)| rest);
+            let found = if t.observation { String::new() } else { line(found, longest) };
+            let end = if found.is_empty() { String::new() } else { format!(": {found}") };
+            format!("- {} — {mark}{end}", line(&t.title, 140))
         })
         .collect();
-    let skip = lines.len().saturating_sub(40);
-    format!("\n\n[По этой задаче уже сделано:\n{}]", lines[skip..].join("\n"))
+    let skip = lines.len().saturating_sub(keep);
+    if skip > 0 {
+        lines[skip - 1] = format!("- …и ещё действий до этого: {skip}");
+        lines.drain(..skip - 1);
+    }
+    lines
+}
+
+fn done(messages: &[ChatMessage]) -> String {
+    format!("\n\n[По этой задаче уже сделано:\n{}]", steps(messages, 24, 100).join("\n"))
 }
 
 pub fn measure(v: &Value) -> usize {
@@ -386,7 +427,7 @@ mod tests {
         w.fit(&chat, 6_000);
         let text = serde_json::to_string(&show(&chat, w)).unwrap();
         assert!(w.size(&chat) <= 6_000 && text.contains("Главная задача"));
-        assert!(text.contains("Вопрос 3") && !text.contains("текст текст"));
+        assert!(text.contains("Вопрос 3") && text.matches("Твой ответ").count() == 2);
         assert_paired(&show(&chat, w));
         // Следующий шаг помещается без нового сжатия.
         let same = w;
@@ -429,6 +470,31 @@ mod tests {
             assert!(text.contains(part), "{part}: {text}");
         }
         assert_paired(&small);
+    }
+
+    #[test]
+    fn the_work_done_before_is_not_forgotten() {
+        let mut chat = ChatThread::blank();
+        chat.push(user("Привет"));
+        chat.push(answer("Здравствуй"));
+        chat.push(user("Собери корзину"));
+        for i in 0..11 {
+            step(&mut chat, i, false, &format!("Готово, код 0\nнашёл товар {i} {}", "и ещё ".repeat(150)));
+        }
+        let mut stopped = answer("");
+        stopped.notice = Some("Остановлено".into());
+        chat.push(stopped);
+        chat.push(user("Покажи, что собрал"));
+        let mut w = Window::default();
+        w.fit(&chat, 3_000);
+        let text = serde_json::to_string(&show(&chat, w)).unwrap();
+        assert!(w.start > 3, "{w:?}");
+        for part in ["- Привет", "- Собери корзину", "нашёл товар 10", "ещё действий до этого: 3", "Остановлено", "Покажи, что собрал"] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert!(!text.contains("нашёл товар 2 ") && w.size(&chat) < 3_000);
+        assert_eq!(goal(&chat.messages), "«Покажи, что собрал»");
+        assert_eq!(goal(&[]), "«»");
     }
 
     #[test]

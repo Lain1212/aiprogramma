@@ -176,9 +176,39 @@ fn size(bytes: u64) -> String {
     }
 }
 
-pub fn list(path: &Path, find: &str, cancel: &AtomicBool) -> Result<Output> {
+/// Чужие библиотеки и служебные папки. Поиск в них даёт тысячи ненужных
+/// совпадений. Если нужное лежит там, такую папку можно назвать прямо.
+fn junk(path: &Path, name: &str) -> bool {
+    const NAMES: [&str; 18] = [
+        "$recycle.bin", ".cache", ".cargo", ".git", ".gradle", ".nuget", ".rustup", ".venv",
+        ".vscode", "__pycache__", "appdata", "library", "node_modules", "program files",
+        "program files (x86)", "programdata", "site-packages", "windows",
+    ];
+    // Папка Library есть и у Unity, и у macOS: кэш в обоих случаях.
+    NAMES.contains(&name.to_lowercase().as_str()) || path == crate::paths::data()
+}
+
+/// Строки файла с этим текстом, уже в нижнем регистре.
+fn lines_with(path: &Path, bytes: u64, text: &str) -> Option<String> {
+    if bytes > 4 * 1024 * 1024 || is_image(path) {
+        return None;
+    }
+    let (body, ..) = decode(&fs::read(path).ok()?).ok()?;
+    let found: Vec<_> = body
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.to_lowercase().contains(text))
+        .take(3)
+        .map(|(i, line)| format!("\n  {}: {}", i + 1, crate::text::clip(line.trim(), 160)))
+        .collect();
+    (!found.is_empty()).then(|| found.concat())
+}
+
+pub fn list(path: &Path, find: &str, text: &str, cancel: &AtomicBool) -> Result<Output> {
     ensure!(path.is_dir(), "Нет папки {}", path.display());
     let find = find.trim().trim_matches('*').to_lowercase();
+    let text = text.trim().to_lowercase();
+    let deep = !find.is_empty() || !text.is_empty();
     let mut rows = Vec::new();
     let mut pending = vec![(path.to_owned(), 0)];
     let mut seen = 0;
@@ -193,29 +223,40 @@ pub fn list(path: &Path, find: &str, cancel: &AtomicBool) -> Result<Output> {
             seen += 1;
             let Ok(meta) = entry.path().symlink_metadata() else { continue };
             let name = entry.file_name().to_string_lossy().into_owned();
-            if find.is_empty() || name.to_lowercase().contains(&find) {
+            if deep && meta.is_dir() && junk(&entry.path(), &name) {
+                continue;
+            }
+            let inside = match text.is_empty() {
+                true => Some(String::new()),
+                false if meta.is_file() => lines_with(&entry.path(), meta.len(), &text),
+                false => None,
+            };
+            if (find.is_empty() || name.to_lowercase().contains(&find))
+                && let Some(inside) = inside
+            {
                 let shown = entry.path();
                 let shown = shown.strip_prefix(path).unwrap_or(&shown).display().to_string();
-                rows.push((!meta.is_dir(), shown, meta.len()));
+                rows.push((!meta.is_dir(), shown, meta.len(), inside));
             }
             // Ссылки не обходим: они могут замкнуться в кольцо.
-            if !find.is_empty() && meta.is_dir() && !crate::platform::is_link(&meta) && depth < 8 {
+            if deep && meta.is_dir() && !crate::platform::is_link(&meta) && depth < 8 {
                 pending.push((entry.path(), depth + 1));
             }
         }
-        if rows.len() >= 1000 || seen > 200_000 {
+        let enough = if text.is_empty() { 1000 } else { 60 };
+        if rows.len() >= enough || seen > 200_000 {
             break;
         }
     }
     rows.sort();
     let mut out = format!("{} · найдено: {}\n", path.display(), rows.len());
-    for (i, (file, name, bytes)) in rows.iter().enumerate() {
+    for (i, (file, name, bytes, inside)) in rows.iter().enumerate() {
         if i == 300 || out.len() > MAX_CHARS {
             out.push_str("[список сокращён, уточни find]");
             break;
         }
         if *file {
-            let _ = writeln!(out, "{name} · {}", size(*bytes));
+            let _ = writeln!(out, "{name} · {}{inside}", size(*bytes));
         } else {
             let _ = writeln!(out, "{name}{}", std::path::MAIN_SEPARATOR);
         }
@@ -304,8 +345,23 @@ mod tests {
         assert!(page.contains("строки 11–20 из 50") && page.contains("from_line=21"));
         assert!(!page.contains("строка 21"));
         let stop = AtomicBool::new(false);
-        assert!(list(&dir, "", &stop).unwrap().text.contains("sub"));
-        assert!(list(&dir, "*notes*", &stop).unwrap().text.contains("Notes.txt"));
+        assert!(list(&dir, "", "", &stop).unwrap().text.contains("sub"));
+        assert!(list(&dir, "*notes*", "", &stop).unwrap().text.contains("Notes.txt"));
+        // Поиск внутри файлов видит обе кодировки и обходит чужие библиотеки.
+        for (name, bytes) in [
+            ("a.txt", "первая\nКорзина покупок".as_bytes().to_vec()),
+            ("b.txt", WINDOWS_1251.encode("моя корзина").0.into_owned()),
+            ("c.bin", vec![0, 1, 2]),
+            ("node_modules/d.txt", "корзина".as_bytes().to_vec()),
+        ] {
+            let path = dir.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        let found = list(&dir, "", "корзина", &stop).unwrap().text;
+        assert!(found.contains("2: Корзина покупок") && found.contains("1: моя корзина"), "{found}");
+        assert!(found.contains("найдено: 2\n") && !found.contains("node_modules"), "{found}");
+        assert!(list(&dir, "b.", "корзина", &stop).unwrap().text.contains("найдено: 1\n"));
         fs::write(dir.join("b.bin"), [0, 159, 146, 150]).unwrap();
         assert!(read(&dir.join("b.bin"), 1, 10).is_err());
         relocate(&dir.join("b.bin"), &dir.join("sub")).unwrap();

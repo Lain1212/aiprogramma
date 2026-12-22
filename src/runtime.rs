@@ -766,7 +766,7 @@ mod tests {
         assert_eq!(on_card(&split), Some(40));
         assert_eq!(on_card(&log(20, &[("CPU_Mapped", 2000.), ("CUDA0", 3000.)])), Some(60));
         // Пробная раскладка не в счёт.
-        assert_eq!(on_card(&(split + &log(33, &[("CUDA0", 5000.)]))), None);
+        assert_eq!(on_card(&(split + &log(33, &[("CUDA0", 25000.)]))), None);
         let draft = log(2, &[("CUDA0", 300.)]);
         assert_eq!(on_card(&(log(20, &[("CPU_Mapped", 2000.), ("CUDA0", 3000.)]) + &draft)), Some(60));
         assert_eq!(on_card("load_model: loading model"), None);

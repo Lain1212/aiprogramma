@@ -7,6 +7,8 @@ use std::time::Instant;
 const PAUSE: u64 = 120;
 /// Сколько всего ждать. Дольше этого думает уже сама программа.
 const PATIENCE: Duration = Duration::from_millis(1800);
+/// Сколько ждать окно выбора файла.
+const DIALOG: Duration = Duration::from_secs(4);
 
 pub(super) fn move_cursor(driver: &mut dyn Rpc, x: u32, y: u32) -> Result<Observation> {
     let size = driver.call("get_screen_size", json!({}))?;
@@ -438,6 +440,27 @@ fn hint(driver: &mut dyn Rpc, window: &Window) -> bool {
         && !Snapshot::capture(driver, window.clone(), false).is_ok_and(|s| s.actionable())
 }
 
+/// После этого обычно открывается окно выбора файла или печати. На медленном
+/// компьютере ему нужно несколько секунд, а путь к файлу, введённый раньше
+/// времени, попал бы прямо в документ.
+fn calls_dialog(action: &DesktopAction, now: &Snapshot) -> bool {
+    match action {
+        PressKey { key, .. } => {
+            let key = key.to_lowercase().replace(' ', "");
+            matches!(key.as_str(), "ctrl+s" | "ctrl+shift+s" | "ctrl+o" | "ctrl+p" | "f12")
+        }
+        Click { element_index: Some(i), .. } => now.element(*i).is_some_and(|e| {
+            let label = e["label"].as_str().unwrap_or_default().to_lowercase();
+            let label = label.split('\t').next().unwrap_or_default().trim();
+            e["role"] == "MenuItem"
+                && (label.ends_with("...")
+                    || label.ends_with('…')
+                    || ["save as", "сохранить как", "open", "открыть", "print", "печать"].contains(&label))
+        }),
+        _ => false,
+    }
+}
+
 /// Чем закончилось действие.
 enum Outcome {
     Same(Snapshot),
@@ -460,6 +483,7 @@ fn settle(
         TypeText { .. } => (1, 5),
         _ => (1, 2),
     };
+    let dialog = calls_dialog(action, now);
     let started = Instant::now();
     let mut attempt = 0;
     let mut above = now.surface["owned_surfaces"].clone();
@@ -511,8 +535,10 @@ fn settle(
         let growing = matches!(action, TypeText { .. })
             && std::mem::replace(&mut last_seen, after.elements.clone()) != after.elements
             && started.elapsed() < PATIENCE * 2;
+        // Звёздочка в заголовке пропала: сохранилось и без вопросов.
+        let expected = dialog && window.title == now.window.title && attempt < 24 && started.elapsed() < DIALOG;
         let done = effect(now, &after, action).0 || after.image != now.image;
-        if done || late && !growing {
+        if !expected && (done || late && !growing) {
             return Ok(Outcome::Same(after));
         }
     }

@@ -8,6 +8,10 @@ use std::{
     process::{Child, Command},
 };
 
+/// Код PowerShell, когда команда заметила ошибку, но ни одна программа её не
+/// вернула. Часто это закрытая папка, которую просили пропустить.
+pub const MUTED: i32 = 29_117;
+
 /// Диск, на который можно сохранять.
 #[derive(Clone, Debug)]
 pub struct Drive {
@@ -42,8 +46,8 @@ mod imp {
     };
     use windows_sys::Win32::{
         Storage::FileSystem::{
-            GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, MOVEFILE_WRITE_THROUGH,
-            MoveFileExW,
+            FILE_ATTRIBUTE_HIDDEN, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
+            MOVEFILE_WRITE_THROUGH, MoveFileExW, SetFileAttributesW,
         },
         System::{JobObjects::*, Threading::CREATE_NO_WINDOW},
         UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
@@ -142,9 +146,15 @@ mod imp {
             "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$OutputEncoding=[Console]::OutputEncoding;$ProgressPreference='SilentlyContinue';\
              foreach($c in 'Get-Content','Set-Content','Add-Content','Out-File','Select-String','Import-Csv','Export-Csv'){{$PSDefaultParameterValues[$c+':Encoding']='UTF8'}}\n\
              {script}\n\
-             if($?){{exit 0}}elseif($LASTEXITCODE){{exit $LASTEXITCODE}}else{{exit 1}}"
+             if($?){{exit 0}}elseif($LASTEXITCODE){{exit $LASTEXITCODE}}else{{exit {MUTED}}}"
         ));
         cmd
+    }
+
+    /// Папка пропадает из обычного просмотра и из поиска по всему диску.
+    pub fn hide(path: &Path) {
+        // SAFETY: строка завершена нулём. Неудача ничему не мешает.
+        unsafe { SetFileAttributesW(wide(path.as_os_str()).as_ptr(), FILE_ATTRIBUTE_HIDDEN) };
     }
 
     pub fn open_path(path: &Path) -> Result<()> {
@@ -250,6 +260,7 @@ mod imp {
         cmd.args(["-c", script]);
         cmd
     }
+    pub fn hide(_: &Path) {}
     pub fn open_path(path: &Path) -> Result<()> {
         Command::new("open").arg(path).spawn().context("open")?;
         Ok(())
@@ -302,5 +313,7 @@ mod tests {
         let path = dir.join("снимок 100%.png");
         image::RgbaImage::from_pixel(400, 300, image::Rgba([255, 140, 0, 255])).save(&path).unwrap();
         open_picture(&path).unwrap();
+        // Windows открывает ссылку от имени этого процесса, рано выходить нельзя.
+        std::thread::sleep(std::time::Duration::from_secs(8));
     }
 }

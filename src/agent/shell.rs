@@ -14,6 +14,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use encoding_rs::WINDOWS_1251;
+use std::borrow::Cow;
 
 const EDGE: usize = 64 * 1024;
 const SHOWN: usize = 8_000;
@@ -45,6 +47,7 @@ impl Capture {
         }
         bytes.extend(self.tail.iter());
         let text = String::from_utf8_lossy(&bytes);
+        let text: String = text.split_inclusive('\n').map(repaired).collect();
         // Цвета и движения курсора модели не нужны.
         let mut out = String::with_capacity(text.len());
         let mut chars = text.chars().peekable();
@@ -61,6 +64,26 @@ impl Capture {
     }
 }
 
+/// UTF-8, прочитанный как кириллица Windows: «Р“РѕС‚РѕРІРѕ» вместо «Готово».
+/// Настоящий русский текст такой проверки не проходит.
+fn repaired(line: &str) -> Cow<'_, str> {
+    if line.chars().filter(|c| !c.is_ascii()).count() < 4 {
+        return line.into();
+    }
+    let (bytes, _, lost) = WINDOWS_1251.encode(line);
+    match String::from_utf8(bytes.into_owned()) {
+        Ok(text) if !lost => text.into(),
+        _ => line.into(),
+    }
+}
+
+/// Строки про служебные файлы приложения модели только мешают.
+fn without_own(text: &str) -> String {
+    let own = crate::paths::data().to_string_lossy().to_lowercase();
+    let kept: Vec<_> = text.lines().filter(|l| !l.to_lowercase().contains(&own)).collect();
+    if kept.len() == text.lines().count() { text.to_owned() } else { kept.join("\n") }
+}
+
 pub fn run(script: &str, dir: &Path, seconds: u64, cancel: &AtomicBool) -> Result<Output> {
     ensure!(!script.trim().is_empty(), "Пустая команда");
     ensure!(script.len() < 24_000, "Слишком длинная команда. Сохрани её в файл .ps1");
@@ -74,16 +97,19 @@ pub fn run(script: &str, dir: &Path, seconds: u64, cancel: &AtomicBool) -> Resul
         process.child.stdout.take().map(|p| Box::new(p) as _),
         process.child.stderr.take().map(|p| Box::new(p) as _),
     ];
+    let complained = Arc::<AtomicBool>::default();
     let readers: Vec<_> = pipes
         .into_iter()
-        .flatten()
-        .map(|mut pipe| {
-            let output = output.clone();
+        .enumerate()
+        .filter_map(|(i, pipe)| Some((i == 1, pipe?)))
+        .map(|(errors, mut pipe)| {
+            let (output, complained) = (output.clone(), complained.clone());
             thread::spawn(move || {
                 let mut buf = [0; 8192];
                 while let Ok(n) = pipe.read(&mut buf)
                     && n > 0
                 {
+                    complained.fetch_or(errors, Ordering::AcqRel);
                     if let Ok(mut out) = output.lock() {
                         out.push(&buf[..n]);
                     }
@@ -112,9 +138,15 @@ pub fn run(script: &str, dir: &Path, seconds: u64, cancel: &AtomicBool) -> Resul
     }
     ensure!(!cancel.load(Ordering::Acquire), "Остановлено пользователем");
     let text = output.lock().map(|o| o.text()).unwrap_or_default();
+    let text = if super::policy::pries(script) { text } else { without_own(&text) };
     let text = crate::text::clip_middle(&text, SHOWN);
+    let muted = |s: &std::process::ExitStatus| s.code() == Some(platform::MUTED);
     let (ok, head) = match status {
         Some(s) if s.success() => (true, "Готово, код 0".to_owned()),
+        Some(s) if muted(&s) && !complained.load(Ordering::Acquire) => {
+            (true, "Готово. Часть пропущена: туда нет доступа или такого нет".to_owned())
+        }
+        Some(s) if muted(&s) => (false, "Ошибка, код 1".to_owned()),
         Some(s) => (false, format!("Ошибка, код {}", s.code().unwrap_or(-1))),
         None => (false, format!("Прервано: не завершилась за {} с", limit.as_secs())),
     };
@@ -158,6 +190,25 @@ mod tests {
     }
 
     #[test]
+    fn russian_text_survives_a_wrong_encoding() {
+        let mut c = Capture::default();
+        for text in ["Готово, код 0", "И так далее: Щ, ё, №5"] {
+            let broken = WINDOWS_1251.decode(text.as_bytes()).0.into_owned();
+            c.push(format!("{broken}\r\n").as_bytes());
+        }
+        c.push("Обычный текст «в кавычках», café".as_bytes());
+        assert_eq!(c.text(), "Готово, код 0\nИ так далее: Щ, ё, №5\nОбычный текст «в кавычках», café");
+    }
+
+    #[test]
+    fn own_files_are_not_shown_in_a_wide_search() {
+        let own = crate::paths::data().join("chats").join("1.json");
+        let text = format!("C:\\a.txt\n{}:1: корзина\nC:\\b.txt", own.display());
+        assert_eq!(without_own(&text), "C:\\a.txt\nC:\\b.txt");
+        assert_eq!(without_own("a\n\nb"), "a\n\nb");
+    }
+
+    #[test]
     fn a_started_program_is_not_a_finished_task() {
         for yes in ["Start-Process notepad 'a.txt'", "notepad.exe a.txt", "mkdir a; ii a"] {
             assert!(opens(yes), "{yes}");
@@ -193,6 +244,11 @@ mod tests {
         assert!(!ok.failed && ok.text.contains("привет"), "{}", ok.text);
         let bad = run("cmd /c exit 3", &dir, 60, &go).unwrap();
         assert!(bad.failed && bad.text.contains("код 3"), "{}", bad.text);
+        // Ошибку, которую просили не показывать, за неудачу не считаем.
+        let quiet = run("Get-Item C:\\нет, C:\\Windows -ErrorAction SilentlyContinue | ForEach-Object Name", &dir, 60, &go).unwrap();
+        assert!(!quiet.failed && quiet.text.contains("Windows"), "{}", quiet.text);
+        let loud = run("Get-Item C:\\нет", &dir, 60, &go).unwrap();
+        assert!(loud.failed && loud.text.starts_with("Ошибка, код 1"), "{}", loud.text);
         // Файлы без пометки о кодировке, как их пишет сам Блокнот.
         let work = dir.join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir(&work).unwrap();
