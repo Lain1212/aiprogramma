@@ -71,16 +71,18 @@ fn sample(ui: &mut Ui, current: &mut Look, look: Look, name: &str) {
 impl App {
     pub(super) fn settings_page(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().frame(Frame::new().fill(theme::c().back)).show(ctx, |ui| {
+            ui.add_space(34.);
+            theme::column(ui, |ui| self.settings_tabs(ui));
+            ui.add_space(6.);
             self.appear(ui);
             ScrollArea::vertical().id_salt(self.tab as usize).auto_shrink(false).show(ui, |ui| {
-                ui.add_space(34.);
                 theme::column(ui, |ui| self.settings_body(ui));
                 ui.add_space(40.);
             });
         });
     }
 
-    fn settings_body(&mut self, ui: &mut Ui) {
+    fn settings_tabs(&mut self, ui: &mut Ui) {
         ui.label(theme::headline("Настройки", 28.));
         ui.add_space(6.);
         let tabs = [
@@ -94,6 +96,9 @@ impl App {
         .map(|(tab, mark, name)| (tab, format!("{mark}  {name}")));
         let tabs = tabs.each_ref().map(|(tab, name)| (*tab, name.as_str()));
         theme::tabs(ui, &mut self.tab, &tabs);
+    }
+
+    fn settings_body(&mut self, ui: &mut Ui) {
         if let Some(text) = &self.notice {
             ui.add_space(8.);
             ui.label(RichText::new(text).color(theme::c().bad));

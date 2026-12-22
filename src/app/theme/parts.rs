@@ -85,11 +85,12 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, options: &[(T, &s
 fn choose<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, options: &[(T, &str)], fill: Color32) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(2., 2.);
-        let (id, corner) = (ui.id().with("thumb"), ui.min_rect().min);
+        // У соседних рядов общий ui.id(): с ним они тянули бы одну подложку каждый к себе.
+        let (id, corner) = (ui.unique_id().with("thumb"), ui.min_rect().min);
         let thumb = ui.painter().add(Shape::Noop);
-        let mut spot = None;
+        let (before, mut spot) = (*current, None);
         for (value, name) in options {
-            let chosen = *current == *value;
+            let chosen = before == *value;
             let over = if chosen { 1. } else { heat(ui, ui.next_auto_id()).min(1.) };
             let text = RichText::new(*name).color(blend(c().weak, c().text, over));
             let lit = if chosen { Color32::TRANSPARENT } else { c().hover.gamma_multiply(0.55) };
@@ -340,4 +341,28 @@ pub fn sure(ctx: &egui::Context, title: &str, about: &str, yes: &str) -> Option<
         });
     });
     answer.or(modal.should_close().then_some(false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_of_pills_do_not_fight_over_one_thumb() {
+        let ctx = egui::Context::default();
+        let (mut first, mut second) = (0, 2);
+        let options = [(0, "Да"), (1, "Возможно"), (2, "Ни в коем случае")];
+        let mut wait = std::time::Duration::ZERO;
+        for frame in 0..60 {
+            let time = Some(f64::from(frame) / 60.);
+            let output = ctx.run(egui::RawInput { time, ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    pills(ui, &mut first, &options);
+                    pills(ui, &mut second, &options);
+                });
+            });
+            wait = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        }
+        assert!(wait > std::time::Duration::from_secs(1), "подложка всё ещё едет");
+    }
 }
