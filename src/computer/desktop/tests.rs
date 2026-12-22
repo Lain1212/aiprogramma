@@ -150,6 +150,23 @@ fn a_shortcut_never_turns_into_a_letter() {
 }
 
 #[test]
+fn text_without_a_number_goes_to_the_only_field_at_the_cursor() {
+    for (refuses, tries) in [("", 1), ("foreground", 3)] {
+        let mut driver = TestDriver::new("чай");
+        driver.refuses = refuses;
+        let mut desktop = driver.inspect();
+        let mut cmd = action(json!({"op":"type_text","window_id":87,"text":"чай"}));
+        desktop.prelook(&mut driver, &mut cmd).unwrap();
+        assert!(desktop.run(&mut driver, &cmd).unwrap().verified);
+        let sent: Vec<_> = driver.calls.iter().filter(|(name, _)| name == "type_text").collect();
+        assert_eq!(sent.len(), tries);
+        assert_eq!((&sent[0].1["element_index"], &sent[0].1["delivery_mode"]), (&json!(12), &json!("foreground")));
+        // В фоне номер поля означал бы замену всего текста.
+        assert!(tries == 1 || (sent[2].1["element_index"].is_null() && sent[2].1["delivery_mode"] == "background"));
+    }
+}
+
+#[test]
 fn a_dialog_that_opens_during_reading_is_found() {
     let mut dialog = window();
     dialog["window_id"] = json!(90);

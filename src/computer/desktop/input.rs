@@ -177,6 +177,28 @@ fn deliver(driver: &mut dyn Rpc, tool: &str, mut args: Value, front: bool) -> Re
     driver.call(tool, args)
 }
 
+/// Печатает. Если поле в окне одно, драйвер сначала ставит в него курсор и
+/// проверяет это: окно, которое только что вышло вперёд, иногда теряет текст.
+fn write(
+    driver: &mut dyn Rpc,
+    args: Value,
+    front: bool,
+    only: Option<u32>,
+    now: &Snapshot,
+) -> Result<Value> {
+    if let Some(field) = only {
+        let mut args = args.clone();
+        args["element_index"] = json!(field);
+        args["snapshot_id"] = json!(now.driver_id);
+        args["delivery_mode"] = json!("foreground");
+        let sent = driver.call("type_text", args);
+        if !sent.as_ref().is_err_and(|e| e.is::<NotSent>()) {
+            return sent;
+        }
+    }
+    deliver(driver, "type_text", args, front)
+}
+
 /// Фоновые нажатия многие программы не слышат, а клавиатура и так одна. Меню
 /// у окна без переключения часто не раскрывается. Уже открытому меню в своём
 /// окошке переключение, наоборот, мешает: оно закроется.
@@ -256,10 +278,14 @@ fn dispatch(
             let mut key = args.clone();
             args["text"] = json!(text);
             args["delay_ms"] = json!(1);
+            let only = match now.fields()[..] {
+                [field] if element_index.is_none() => Some(field),
+                _ => None,
+            };
+            let typed = write(driver, args, front, only, now)?;
             if !enter {
-                return deliver(driver, "type_text", args, front);
+                return Ok(typed);
             }
-            deliver(driver, "type_text", args, front)?;
             driver.wait(PAUSE);
             key["key"] = json!("enter");
             return deliver(driver, "press_key", key, true)
