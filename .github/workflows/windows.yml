@@ -52,7 +52,9 @@ jobs:
             ~/.cargo/registry
             target
           key: windows-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-${{ github.sha }}
-          restore-keys: windows-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-
+          restore-keys: |
+            windows-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-
+            windows-
 
       - name: Build tests
         shell: pwsh

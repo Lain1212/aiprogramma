@@ -1,0 +1,49 @@
+name: Quick
+
+# Только типы и заимствования, без сборки: ответ за полминуты.
+on:
+  push:
+    branches-ignore: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quick-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  types:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Get source code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.100.1
+          targets: x86_64-pc-windows-gnu
+          components: clippy
+
+      - name: Keep checked dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: quick-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-${{ github.sha }}
+          restore-keys: |
+            quick-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-
+            quick-
+
+      - name: Get the Windows compiler for C dependencies
+        run: sudo apt-get install -qq -y gcc-mingw-w64-x86-64 > /dev/null
+
+      - name: Check the Windows version and its tests
+        run: cargo clippy --locked --all-targets --features preview --target x86_64-pc-windows-gnu

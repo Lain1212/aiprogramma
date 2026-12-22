@@ -139,7 +139,7 @@ pub struct App {
     pictures: HashMap<String, egui::TextureHandle>,
     heights: HashMap<usize, (f32, f32)>,
     /// Модуль зрения, который можно докачать к выбранной модели.
-    missing_vision: Option<&'static crate::download::Asset>,
+    missing_vision: Option<&'static crate::download::Asset<'static>>,
     v_down: bool,
     focus: bool,
     editing: Option<Editing>,

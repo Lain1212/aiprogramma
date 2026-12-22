@@ -41,7 +41,9 @@ jobs:
             ~/.cargo/registry
             target
           key: check-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-${{ github.sha }}
-          restore-keys: check-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-
+          restore-keys: |
+            check-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-
+            check-
 
       - name: Build tests
         run: cargo test --locked --features preview --no-run

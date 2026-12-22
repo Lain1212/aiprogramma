@@ -151,7 +151,11 @@ fn attempt(
         })
 }
 
-async fn receive(asset: &Asset, part: &mut Partial, progress: &mut dyn FnMut(u64)) -> Result<()> {
+async fn receive(
+    asset: &Asset<'_>,
+    part: &mut Partial,
+    progress: &mut dyn FnMut(u64),
+) -> Result<()> {
     let client = reqwest::Client::builder()
         .user_agent("LocalPC-Agent")
         .connect_timeout(Duration::from_secs(20))
