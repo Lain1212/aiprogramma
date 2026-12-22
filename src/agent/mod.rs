@@ -635,7 +635,10 @@ impl Agent {
                     "Доступ к компьютеру выключен пользователем"
                 );
                 anyhow::ensure!(
-                    env.settings.windows || !matches!(tool, Tool::Desktop(_) | Tool::Open { .. }),
+                    env.settings.windows || !matches!(
+                            tool,
+                            Tool::Desktop(_) | Tool::Open { .. } | Tool::Window { .. }
+                        ),
                     "Управление окнами выключено в настройках"
                 );
                 anyhow::ensure!(

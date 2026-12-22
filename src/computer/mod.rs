@@ -1,3 +1,4 @@
+mod arrange;
 mod auto;
 mod desktop;
 #[cfg(windows)]
@@ -11,6 +12,7 @@ use unsupported::{driver, runtime};
 
 use anyhow::{Result, ensure};
 use desktop::Desktop;
+pub use arrange::{Arrange, arrange, known};
 pub use desktop::{Button, DesktopAction, Direction, Observation};
 use driver::Driver;
 use std::{

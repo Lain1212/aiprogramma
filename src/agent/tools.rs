@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     browser::{self, Action, Kind, Press},
-    computer::{Button, DesktopAction, Direction},
+    computer::{self, Arrange, Button, DesktopAction, Direction},
     plugins::Skill,
     storage::{AppSettings, Mode, ToolCall},
     web,
@@ -55,6 +55,7 @@ pub enum Tool {
     Play { query: String, latest: bool },
     Helpers { tasks: Vec<String> },
     Skill { name: String },
+    Window { name: String, order: Arrange },
     Desktop(DesktopAction),
     Browse(browser::Request),
 }
@@ -206,6 +207,14 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
             json!({"name":s("Например: блокнот, chrome, калькулятор, steam")}),
             &["name"],
         ),
+        function(
+            "window",
+            "Свернуть, развернуть на весь экран или закрыть окно. Само находит его по названию, \
+             смотреть ничего не нужно",
+            json!({"do":{"type":"string","enum":["minimize","maximize","close"]},
+                "name":s("Программа или слово из заголовка: chrome, блокнот. all — все окна, current — верхнее")}),
+            &["do", "name"],
+        ),
         function("list_windows", "Показать открытые окна и их ID", json!({}), &[]),
         function(
             "look",
@@ -216,7 +225,7 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
         ),
         function(
             "focus_window",
-            "Развернуть окно и вывести вперёд",
+            "Вывести окно вперёд и показать его содержимое",
             json!({"window_id":n(window)}),
             &["window_id"],
         ),
@@ -355,26 +364,6 @@ struct Args {
     n: Num,
 }
 
-fn known_app(name: &str) -> Option<&'static str> {
-    let name = name.trim().to_lowercase();
-    Some(match name.trim_end_matches(".exe") {
-        "notepad" | "блокнот" => "notepad",
-        "explorer" | "проводник" => "explorer",
-        "excel" | "microsoft excel" => "excel",
-        "word" | "winword" | "microsoft word" => "word",
-        "calc" | "calculator" | "калькулятор" => "calc",
-        "paint" | "mspaint" => "paint",
-        "settings" | "параметры" | "настройки" => "settings",
-        "edge" | "msedge" | "microsoft edge" => "edge",
-        "chrome" | "google chrome" | "хром" => "chrome",
-        "firefox" | "mozilla firefox" => "firefox",
-        "zen" | "zen browser" => "zen",
-        "libreoffice calc" | "libreoffice_calc" => "libreoffice_calc",
-        "libreoffice writer" | "libreoffice_writer" => "libreoffice_writer",
-        _ => return None,
-    })
-}
-
 fn browse(a: Args) -> Result<Action> {
     let n = if a.n.0.is_some() { a.n } else { a.element_index };
     let texts = [&a.text, &a.url, &a.key, &a.find];
@@ -452,12 +441,21 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
             anyhow::ensure!(!name.is_empty(), "Не хватает поля name");
             Tool::Skill { name: name.to_owned() }
         }
-        "open_app" => match known_app(&a.name) {
-            Some(app) => Tool::Desktop(DesktopAction::Launch { app: app.into() }),
-            None => {
+        "open_app" => match computer::known(&a.name) {
+            Some([app, ..]) => Tool::Desktop(DesktopAction::Launch { app: (*app).into() }),
+            _ => {
                 anyhow::ensure!(!a.name.trim().is_empty(), "Не хватает поля name");
                 Tool::Open { name: a.name.trim().to_owned() }
             }
+        },
+        "window" => Tool::Window {
+            order: match a.act.trim() {
+                "minimize" => Arrange::Minimize,
+                "maximize" => Arrange::Maximize,
+                "close" => Arrange::Close,
+                other => anyhow::bail!("Действия {other} нет. Есть minimize, maximize и close"),
+            },
+            name: a.name.trim().to_owned(),
         },
         "list_windows" => Tool::Desktop(DesktopAction::ListWindows),
         "look" => Tool::Desktop(match (window()?, a.find.trim()) {
@@ -577,6 +575,8 @@ impl Tool {
             | Self::Play { .. }
             | Self::Helpers { .. }
             | Self::Skill { .. } => Risk::Free,
+            Self::Window { order: Arrange::Close, .. } => Risk::Ask,
+            Self::Window { .. } => Risk::Free,
             Self::Open { .. } | Self::Page { .. } => Risk::Ask,
             Self::Desktop(action) if action.needs_confirmation() || action.advanced() => Risk::Ask,
             Self::Desktop(_) => Risk::Free,
@@ -610,6 +610,19 @@ impl Tool {
             Self::Delete { path } => format!("Удаляю в корзину {}", short(path)),
             Self::Remember { note } => format!("Запоминаю: {}", crate::text::clip(note, 80)),
             Self::Open { name } => format!("Открываю {name}"),
+            Self::Window { name, order } => {
+                let how = match order {
+                    Arrange::Minimize => "Сворачиваю",
+                    Arrange::Maximize => "Разворачиваю",
+                    Arrange::Close => "Закрываю",
+                };
+                let what = match name.as_str() {
+                    "" | "current" => "верхнее окно",
+                    "all" => "все окна",
+                    name => name,
+                };
+                format!("{how} {}", crate::text::clip(what, 80))
+            }
             Self::Search { query } => format!("Ищу в интернете «{}»", crate::text::clip(query.trim(), 80)),
             Self::Page { url, part: 0 | 1 } => format!("Читаю сайт {}", web::site(url)),
             Self::Page { url, part } => format!("Читаю сайт {}, часть {part}", web::site(url)),
@@ -639,7 +652,7 @@ impl Tool {
             }
             Self::Move { from, to } => format!("{}\n→ {}", from.display(), to.display()),
             Self::Remember { note } => note.clone(),
-            Self::Open { name } | Self::Skill { name } => name.clone(),
+            Self::Open { name } | Self::Skill { name } | Self::Window { name, .. } => name.clone(),
             Self::Search { query } | Self::Play { query, .. } => query.clone(),
             Self::Page { url, .. } => url.clone(),
             Self::Helpers { tasks } => tasks.join("\n\n"),
@@ -670,6 +683,10 @@ impl Tool {
                 Ok(Output::done("Записано в память".into()))
             }
             Self::Open { name } => open(name, cancel),
+            Self::Window { name, order } => {
+                let (text, done) = computer::arrange(name, *order, cancel)?;
+                Ok(Output { settled: done, ..Output::text(text) })
+            }
             Self::Search { query } => web::search(query).map(Output::text),
             Self::Page { url, part } => web::page(url, *part).map(Output::text),
             Self::Play { query, latest } => {
@@ -858,6 +875,7 @@ mod tests {
         enter.aim(Some(9)).unwrap();
         assert_eq!(enter.keyboard(), Some(9));
         assert!(get("focus_window", json!({})).is_err());
+        assert!(get("window", json!({"name":"chrome"})).is_err());
         assert!(get("click", json!({"window_id":-1})).is_err());
         assert!(get("click", json!({"window_id":"окно"})).is_err());
         assert!(get("write_file", json!({"path":"a"})).is_err());
@@ -988,6 +1006,8 @@ mod tests {
         assert_eq!(risk("open_app", json!({"name":"Блокнот"})), Risk::Free);
         assert_eq!(risk("open_app", json!({"name":"steam"})), Risk::Ask);
         assert_eq!(risk("click", json!({"window_id":1,"x":1,"y":1})), Risk::Ask);
+        assert_eq!(risk("window", json!({"do":"minimize","name":"chrome"})), Risk::Free);
+        assert_eq!(risk("window", json!({"do":"close","name":"chrome"})), Risk::Ask);
         assert!(matches!(risk("move_path", json!({"from":"a","to":"~/.ssh/a"})), Risk::Danger(_)));
         std::fs::remove_dir(dir).unwrap();
     }

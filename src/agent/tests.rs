@@ -1288,17 +1288,24 @@ fn quick_task_with_a_real_model() {
         return;
     }
     let mut slow = Vec::new();
-    for task in ["Открой сайт example.com в моём браузере", "Открой блокнот"] {
+    for (task, most) in [
+        ("Открой сайт example.com в моём браузере", 1),
+        ("Открой блокнот", 1),
+        ("Сверни блокнот", 1),
+        ("Быстро найди в интернете, какая сейчас последняя версия Python", 3),
+    ] {
         let mut b = real(Mode::Auto);
         b.settings.think = true;
         let spent = b.perform(task);
-        let calls = b.results().len();
+        let results = b.results();
+        let calls = results.len();
+        let done = results.last().is_some_and(|(outcome, _)| *outcome == Outcome::Ok);
         println!("ИТОГ «{task}»: действий {calls}, {spent}\n");
-        if calls != 1 {
+        if calls > most || !done {
             slow.push(task);
         }
     }
-    assert!(slow.is_empty(), "лишние проверки: {slow:?}");
+    assert!(slow.is_empty(), "лишние шаги или не сделано: {slow:?}");
 }
 
 #[test]

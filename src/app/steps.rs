@@ -161,7 +161,7 @@ fn mark(tool: &str) -> &'static str {
         "look" | "list_windows" => icon::EYE,
         "click" | "drag" | "scroll" => icon::CURSOR_CLICK,
         "type_text" | "press_key" => icon::KEYBOARD,
-        "open_app" | "focus_window" => icon::APP_WINDOW,
+        "open_app" | "window" | "focus_window" => icon::APP_WINDOW,
         tools::HELPERS => icon::USERS_THREE,
         tools::SKILL => icon::PUZZLE_PIECE,
         _ => icon::CHECK,
