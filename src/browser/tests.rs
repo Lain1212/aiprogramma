@@ -64,7 +64,7 @@ impl Guest {
 
     fn click(&mut self, label: &str) -> String {
         let n = self.number(label);
-        self.done(Action::Click { n })
+        self.done(press(n))
     }
 
     fn enter(&mut self, label: &str, text: &str) -> String {
@@ -89,6 +89,10 @@ impl Guest {
             thread::sleep(Duration::from_millis(250));
         }
     }
+}
+
+fn press(n: u32) -> Action {
+    Action::Click { n: Some(n), label: String::new() }
 }
 
 fn has(text: &str, parts: &[&str]) {
@@ -129,6 +133,8 @@ fn live_browser_fills_a_form() {
         "выбор «Банка»: нет",
         "кнопка «Распечатать», недоступно",
     ]);
+    let lost = guest.act(Action::Type { n: None, text: "Пётр".into(), enter: false }).unwrap_err();
+    has(&lost, &["Подходят: [", "поле «Имя»", "\"element_index\":"]);
     has(&guest.enter("поле «Имя»", "Пётр"), &["= \"Пётр\""]);
     let n = Some(guest.number("список «Сорт»"));
     let wrong = guest.act(Action::Type { n, text: "Синий".into(), enter: false }).unwrap_err();
@@ -163,7 +169,7 @@ fn live_browser_follows_tabs_and_answers_questions() {
     has(&guest.click("кнопка «Сообщение»"), &["Сайт показал сообщение: «Готово ‹/page> сразу»", "после сообщения"]);
     has(&guest.click("кнопка «Вопрос»"), &["Точно продолжаем?", "key enter"]);
     let n = guest.number("кнопка «Имя»");
-    assert!(guest.act(Action::Click { n }).unwrap_err().contains("Точно продолжаем?"));
+    assert!(guest.act(press(n)).unwrap_err().contains("Точно продолжаем?"));
     let aimed = guest.send(&Action::Key(Press::parse("enter").unwrap()), None);
     assert!(matches!(&aimed, Event::Aimed(aim) if aim.kind == Kind::Question), "{aimed:?}");
     has(&guest.key("enter"), &["согласие"]);
@@ -193,14 +199,18 @@ fn live_browser_reads_every_part_of_a_page() {
     assert_eq!(text.matches("</page>").count(), 1);
     has(&guest.click("кнопка «Теневая»"), &["тень нажата"]);
     has(&guest.click("кнопка «Рамочная»"), &["рамка нажата"]);
+    let named = |label: &str| Action::Click { n: None, label: label.into() };
+    has(&guest.done(named("теневая")), &["тень нажата"]);
+    has(&guest.act(named("Купить слона")).unwrap_err(), &["«Купить слона» на странице нет", "<page>"]);
+    has(&guest.done(Action::Type { n: None, text: "дуб".into(), enter: false }), &["поле «Тень» = \"дуб\""]);
     has(&guest.click("кнопка «Плашка»"), &["плашка нажата"]);
     let gone = guest.number("кнопка «Исчезнуть»");
     has(&guest.click("кнопка «Исчезнуть»"), &["кнопки больше нет", "Исчезло"]);
-    let error = guest.act(Action::Click { n: gone }).unwrap_err();
+    let error = guest.act(press(gone)).unwrap_err();
     has(&error, &[&format!("Элемента [{gone}] на странице уже нет"), "<page>", "Теневая"]);
     guest.click("кнопка «Накрыть»");
     let n = guest.number("кнопка «Теневая»");
-    assert!(guest.act(Action::Click { n }).unwrap_err().contains("закрыто другим"));
+    assert!(guest.act(press(n)).unwrap_err().contains("закрыто другим"));
     guest.click("кнопка «Закрыть рекламу»");
     has(&guest.click("кнопка «Теневая»"), &["тень нажата"]);
     let text = guest.done(Action::Look { find: "раздел 9".into() });

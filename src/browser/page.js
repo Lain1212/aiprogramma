@@ -346,6 +346,29 @@
       return { title: cut(clean(document.title), 120), url: location.href, lines: out, next: last, hidden: document.hidden };
     },
 
+    // Небольшие модели называют кнопку словами вместо номера.
+    seek(text, field) {
+      const all = [...elements.keys()].map(n => [n, find(n)]).filter(([, el]) => el && what(el));
+      const tell = ([n, el]) => what(el) === 'link' ? `[${n}] ссылка «${name(el)}»` : describe(el, what(el));
+      const many = found => ({ many: found.slice(0, 12).map(tell).join('; ') });
+      if (field) {
+        const now = focused();
+        if (now && /^(field|list)$/.test(what(now))) return { n: number(now) };
+        const fields = all.filter(([, el]) => /^(field|list)$/.test(what(el)) && !el.disabled);
+        return fields.length === 1 ? { n: fields[0][0] } : many(fields);
+      }
+      const want = clean(text).toLowerCase();
+      if (!want) return many([]);
+      const called = all.map(item => [...item, name(item[1]).toLowerCase()]);
+      for (const fits of [title => title === want, title => title.startsWith(want), title => title.includes(want)]) {
+        const found = called.filter(([, , title]) => fits(title)), first = found[0]?.[1];
+        const same = first?.href && found.every(([, el]) => el.href === first.href);
+        if (found.length === 1 || same) return { n: found[0][0] };
+        if (found.length) return many(found);
+      }
+      return many([]);
+    },
+
     aim(n) {
       const el = n ? find(n) : focused();
       if (!el) return null;

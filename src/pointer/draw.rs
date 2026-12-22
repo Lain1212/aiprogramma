@@ -123,10 +123,10 @@ pub fn side(scale: f32) -> usize {
 pub fn paint(look: &Look, scale: f32, out: &mut [u8]) {
     let side = side(scale);
     let place = |i: usize| (i as f32 + 0.5) / scale - SIDE / 2.;
-    for (i, bytes) in out.chunks_exact_mut(4).take(side * side).enumerate() {
+    for (i, bytes) in out.as_chunks_mut::<4>().0.iter_mut().take(side * side).enumerate() {
         let pixel = look.pixel(place(i % side), place(i / side), scale);
         let [red, green, blue] = pixel.color.map(|part| (part * 255.).round() as u8);
-        bytes.copy_from_slice(&[blue, green, red, (pixel.alpha * 255.).round() as u8]);
+        *bytes = [blue, green, red, (pixel.alpha * 255.).round() as u8];
     }
 }
 
@@ -152,8 +152,8 @@ mod tests {
         for (x, y) in [(-74., -74.), (74., 74.), (-74., 74.), (60., 0.)] {
             assert_eq!(alpha(&calm, x, y), 0, "{x} {y}");
         }
-        let brighter = |pixel: &[u8]| pixel[..3].iter().any(|color| *color > pixel[3]);
-        assert!(!calm.chunks_exact(4).any(brighter));
+        let brighter = |pixel: &[u8; 4]| pixel[..3].iter().any(|color| *color > pixel[3]);
+        assert!(!calm.as_chunks::<4>().0.iter().any(brighter));
     }
 
     #[test]
@@ -183,7 +183,7 @@ mod tests {
         for (column, look) in looks.iter().enumerate() {
             let mut bytes = vec![0; (side * side * 4) as usize];
             paint(look, 2., &mut bytes);
-            for (i, pixel) in bytes.chunks_exact(4).enumerate() {
+            for (i, pixel) in bytes.as_chunks::<4>().0.iter().enumerate() {
                 let (x, y) = (i as u32 % side, i as u32 / side);
                 for (row, back) in [(0, 244_u32), (1, 33)] {
                     let blend = |c: u8| (u32::from(c) + back * u32::from(255 - pixel[3]) / 255).min(255) as u8;

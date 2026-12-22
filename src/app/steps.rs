@@ -156,7 +156,8 @@ fn mark(tool: &str) -> &'static str {
         "move_path" => icon::FOLDER_OPEN,
         "delete_path" => icon::TRASH,
         "remember" => icon::BOOKMARK_SIMPLE,
-        "web_search" | "open_page" => icon::GLOBE,
+        "web_search" | "open_page" | "browser" => icon::GLOBE,
+        "play_video" => icon::PLAY_CIRCLE,
         "look" | "list_windows" => icon::EYE,
         "click" | "drag" | "scroll" => icon::CURSOR_CLICK,
         "type_text" | "press_key" => icon::KEYBOARD,
@@ -279,7 +280,7 @@ pub(super) fn ask(ui: &mut Ui, question: &Question, act: &mut Option<Act>) {
                 *act = Some(Act::Decide(Decision::Once));
             }
             if question.danger.is_none() {
-                let more = if question.window { "Разрешить в этом окне" } else { "До конца задачи" };
+                let more = if question.window { question.place() } else { "До конца задачи" };
                 if theme::second(ui, more).clicked() {
                     *act = Some(Act::Decide(Decision::More));
                 }

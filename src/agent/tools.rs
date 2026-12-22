@@ -178,7 +178,7 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
             json!({"do":{"type":"string",
                     "enum":["look","open","click","type","key","scroll","back","tab"],
                     "description":"look — показать страницу заново, scroll — её следующая часть"},
-                "n":n("click и type — номер из [скобок] на странице, tab — номер вкладки"),
+                "element_index":n("Обязательно для click и type: номер из [скобок] на странице. Для tab — номер вкладки"),
                 "text":s("open — адрес, type — что ввести или выбрать, key — клавиша, \
                     look — что найти на странице, scroll — up, чтобы вернуться"),
                 "then_enter":b("Для type: true — потом нажать Enter")}),
@@ -381,15 +381,12 @@ fn browse(a: Args) -> Result<Action> {
     Ok(match a.act.trim() {
         "look" => Action::Look { find: text },
         "open" => Action::Open { url: browser::address(&text)? },
-        "click" => {
-            let n = n.get("n")?;
-            Action::Click { n: n.ok_or_else(|| anyhow!("Укажи n: номер из [скобок] на странице"))? }
-        }
-        "type" | "select" => Action::Type { n: n.get("n")?, text: a.text, enter: a.enter },
+        "click" => Action::Click { n: n.get("element_index")?, label: text },
+        "type" | "select" => Action::Type { n: n.get("element_index")?, text: a.text, enter: a.enter },
         "key" => Action::Key(Press::parse(&text)?),
         "scroll" => Action::Scroll { up: ["up", "вверх"].contains(&text.trim()) },
         "back" => Action::Back,
-        "tab" => Action::Tab { n: n.get("n")? },
+        "tab" => Action::Tab { n: n.get("element_index")? },
         "" => anyhow::bail!("Не хватает поля do"),
         other => anyhow::bail!(
             "Действия {other} нет. Есть look, open, click, type, key, scroll, back и tab"
@@ -741,7 +738,8 @@ fn page_title(request: &browser::Request) -> String {
         Action::Look { find } if find.trim().is_empty() => "Смотрю на страницу".into(),
         Action::Look { find } => format!("Ищу на странице «{}»", clip(find.trim(), 60)),
         Action::Open { url } => format!("Открываю в браузере {}", web::site(url)),
-        Action::Click { n } => format!("Нажимаю {}", label(Some(*n))),
+        Action::Click { n: None, label } if aim.is_none() => format!("Нажимаю «{}»", clip(label, 60)),
+        Action::Click { n, .. } => format!("Нажимаю {}", label(*n)),
         Action::Type { n, text, enter } => {
             let does = if aim.is_some_and(|aim| aim.kind == Kind::List) { "Выбираю" } else { "Ввожу" };
             let hidden = aim.is_none_or(|aim| aim.secret);
@@ -895,8 +893,10 @@ mod tests {
         };
         assert_eq!(act(json!({"do":"open","text":"ozon.ru"})), Ok(Action::Open { url: "https://ozon.ru/".into() }));
         assert_eq!(act(json!({"do":"open","url":"https://a.ru/x"})), Ok(Action::Open { url: "https://a.ru/x".into() }));
-        assert_eq!(act(json!({"do":"click","n":"[12]"})), Ok(Action::Click { n: 12 }));
-        assert_eq!(act(json!({"do":"click","element_index":3})), Ok(Action::Click { n: 3 }));
+        let click = |n, label: &str| Ok(Action::Click { n, label: label.into() });
+        assert_eq!(act(json!({"do":"click","n":"[12]"})), click(Some(12), ""));
+        assert_eq!(act(json!({"do":"click","element_index":3})), click(Some(3), ""));
+        assert_eq!(act(json!({"do":"click","text":"Найти"})), click(None, "Найти"));
         let typed = Action::Type { n: Some(4), text: " чай".into(), enter: true };
         assert_eq!(act(json!({"do":"type","n":4,"text":" чай","then_enter":true})), Ok(typed));
         assert!(act(json!({"do":"select","n":4,"text":"Красный"})).unwrap().touches());
@@ -904,7 +904,6 @@ mod tests {
         assert_eq!(act(json!({"do":"tab"})), Ok(Action::Tab { n: None }));
         for (args, why) in [
             (json!({}), "do"),
-            (json!({"do":"click","text":"Чай"}), "номер из"),
             (json!({"do":"click","n":-2}), "-2"),
             (json!({"do":"buy"}), "Есть look"),
             (json!({"do":"key","text":"купить"}), "клавиша"),

@@ -592,7 +592,7 @@ mod tests {
 
     #[test]
     fn a_click_that_pays_deletes_or_publishes_is_always_asked() {
-        let click = |aim: &Aim| touch(&Action::Click { n: 1 }, aim);
+        let click = |aim: &Aim| touch(&Action::Click { n: Some(1), label: String::new() }, aim);
         for bad in [
             "Оплатить 1 200 ₽", "Перейти к оплате", "Купить в 1 клик", "Оформить заказ", "Перейти к оформлению",
             "Подтвердить", "УДАЛИТЬ", "Удалить из корзины", "Отменить заказ", "Отправить", "Опубликовать",
@@ -619,7 +619,7 @@ mod tests {
     #[test]
     fn links_are_free_unless_they_do_something() {
         let link = |label: &str, href: &str| {
-            touch(&Action::Click { n: 1 }, &Aim { href: href.into(), ..aim(Kind::Link, label) })
+            touch(&Action::Click { n: Some(1), label: String::new() }, &Aim { href: href.into(), ..aim(Kind::Link, label) })
         };
         for free in ["Корзина", "Оплата и доставка", "Купить чай улун в Москве", "Как удалить аккаунт", "Мои заказы"] {
             assert_eq!(link(free, "https://tea.ru/a"), Risk::Free, "{free}");

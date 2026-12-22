@@ -438,19 +438,22 @@ impl Session {
             tab.fresh = false;
         }
         self.here()?;
-        let action = &request.action;
+        let mut action = request.action.clone();
         if self.tab()?.dialog.is_some() {
             self.settle(WORKING)?;
         }
         if let Some(asked) = self.asked()? {
-            let answers = match action {
+            let answers = match &action {
                 Action::Key(press) => press.enter() || press.escape(),
                 Action::Type { .. } => self.tab()?.question().is_some_and(|d| d.kind == "prompt"),
                 Action::Look { .. } => return Ok(done(asked, false)),
                 _ => false,
             };
             ensure!(answers, "{asked}");
+        } else {
+            self.choose(&mut action)?;
         }
+        let action = &action;
         if action.touches() {
             let aim = self.aim(action)?;
             match &request.aim {
@@ -486,7 +489,7 @@ impl Session {
                     return Err(e);
                 }
             }
-            Action::Click { n } => self.click(*n, label)?,
+            Action::Click { n, .. } => self.click(n.unwrap_or(0), label)?,
             Action::Type { n, text, enter } => self.enter(*n, text, *enter, label)?,
             Action::Key(press) => self.press(press)?,
             Action::Scroll { up } => return self.scroll(*up),
@@ -514,6 +517,36 @@ impl Session {
         Ok(Some(format!("Сайт спрашивает: «{text}». {how}")))
     }
 
+    /// Находит элемент, если вместо номера модель назвала его словами или не указала ничего.
+    fn choose(&mut self, action: &mut Action) -> Result<()> {
+        let (n, name, example) = match action {
+            Action::Click { n: n @ None, label } => (n, Some(label.clone()), json!({"do":"click"})),
+            Action::Type { n: n @ None, text, .. } => (n, None, json!({"do":"type","text":text})),
+            _ => return Ok(()),
+        };
+        let call = format!("page.seek({}, {})", json!(name.as_deref().unwrap_or_default()), name.is_none());
+        let found = self.ask(&call)?;
+        if let Some(found) = found["n"].as_u64() {
+            *n = Some(u32::try_from(found)?);
+            return Ok(());
+        }
+        let many = plain(found["many"].as_str().unwrap_or_default());
+        let first = many.trim_start_matches('[').split(']').next().and_then(|n| n.parse::<u32>().ok());
+        let Some(first) = first else {
+            let what = match name.filter(|name| !name.trim().is_empty()) {
+                Some(name) => format!("«{}» на странице нет.", clip(&name, 100)),
+                None => "Не указан номер element_index.".into(),
+            };
+            return Err(match self.whole(false) {
+                Ok(Event::Done(seen)) => anyhow!("{what} Вот страница, номера в [скобках]:\n{}", seen.text),
+                _ => anyhow!("{what} Посмотри на страницу через look"),
+            });
+        };
+        let mut example = example;
+        example["element_index"] = json!(first);
+        bail!("Нужен номер element_index. Подходят: {many}. Повтори с нужным номером, например {example}")
+    }
+
     fn aim(&mut self, action: &Action) -> Result<Aim> {
         let site = |url: &str| {
             let url = reqwest::Url::parse(url).ok();
@@ -525,8 +558,7 @@ impl Session {
             return Ok(Aim { kind: Kind::Question, label, site, ..Aim::default() });
         }
         let n = match action {
-            Action::Click { n } => Some(*n),
-            Action::Type { n, .. } => *n,
+            Action::Click { n, .. } | Action::Type { n, .. } => *n,
             _ => None,
         };
         let found = self.ask(&format!("page.aim({})", n.unwrap_or(0)))?;
@@ -541,7 +573,7 @@ impl Session {
 
     fn lost(&mut self, n: Option<u32>) -> Error {
         let what = n.map_or_else(
-            || "Не выбрано поле: укажи его номер n.".to_owned(),
+            || "Поле не выбрано: укажи его номер element_index.".to_owned(),
             |n| format!("Элемента [{n}] на странице уже нет."),
         );
         match self.whole(false) {

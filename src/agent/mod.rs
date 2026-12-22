@@ -87,6 +87,10 @@ impl Question {
         }
     }
 
+    pub fn place(&self) -> &'static str {
+        if matches!(self.tool, Tool::Browse(_)) { "Разрешить на этом сайте" } else { "Разрешить в этом окне" }
+    }
+
     pub fn aloud(&self) -> String {
         let what = match &self.tool {
             Tool::Command { .. } => "Нужно выполнить команду, она на экране",

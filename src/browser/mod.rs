@@ -28,7 +28,7 @@ use std::{
 pub enum Action {
     Look { find: String },
     Open { url: String },
-    Click { n: u32 },
+    Click { n: Option<u32>, label: String },
     Type { n: Option<u32>, text: String, enter: bool },
     Key(Press),
     Scroll { up: bool },
