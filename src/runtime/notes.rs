@@ -1,6 +1,8 @@
 //! Папка рядом с движком, где лежит то, что незачем узнавать при каждом запуске:
-//! флаги движка и уже прочитанные моделью инструкции. Её можно удалить в любой момент.
+//! флаги движка, скорость ответов и уже прочитанные моделью инструкции.
+//! Её можно удалить в любой момент.
 use crate::download;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -21,13 +23,54 @@ pub struct Notes {
     flags: PathBuf,
 }
 
+/// Средняя скорость ответов. Старые замеры постепенно теряют вес.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+struct Pace {
+    tokens: f32,
+    seconds: f32,
+}
+
+impl Pace {
+    fn add(&mut self, tokens: f32, seconds: f32) {
+        if self.tokens > 4000. {
+            self.tokens /= 2.;
+            self.seconds /= 2.;
+        }
+        self.tokens += tokens;
+        self.seconds += seconds;
+    }
+
+    /// None — замеров ещё мало.
+    fn speed(self) -> Option<f32> {
+        (self.tokens >= 300. && self.seconds > 0.).then(|| self.tokens / self.seconds)
+    }
+}
+
+/// Угадывание слов наперёд ускоряет одни компьютеры и замедляет другие. Заранее
+/// это не посчитать, поэтому пробуем оба способа и дальше берём более быстрый.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Speeds {
+    draft: Pace,
+    plain: Pace,
+}
+
+impl Speeds {
+    fn draft_is_better(&self) -> bool {
+        match (self.draft.speed(), self.plain.speed()) {
+            (Some(draft), Some(plain)) => draft > plain,
+            (draft, _) => draft.is_none(),
+        }
+    }
+}
+
+fn short(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text))[..24].to_owned()
+}
+
 /// Имя зависит от всего, что прочитала модель, и от того, как она запущена.
 pub fn name(place: &str, body: &Value) -> String {
-    let mut hash = Sha256::new();
-    hash.update(place);
-    hash.update(body["messages"][0].to_string());
-    hash.update(body["tools"].to_string());
-    format!("{}.bin", &format!("{:x}", hash.finalize())[..24])
+    format!("{}.bin", short(&format!("{place}{}{}", body["messages"][0], body["tools"])))
 }
 
 impl Notes {
@@ -51,6 +94,40 @@ impl Notes {
 
     pub fn forget_flags(&self) {
         let _ = fs::remove_file(&self.flags);
+    }
+
+    fn speeds(&self, model: &str) -> (PathBuf, Speeds) {
+        let path = self.dir.join(format!("speed-{}.json", short(model)));
+        let speeds = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        (path, speeds.unwrap_or_default())
+    }
+
+    /// Стоит ли в этот раз запускать модель с угадыванием слов.
+    pub fn draft(&self, model: &str) -> bool {
+        self.speeds(model).1.draft_is_better()
+    }
+
+    pub fn timed(&self, model: &str, draft: bool, tokens: usize, per_second: f32) {
+        // Короткие ответы слишком неточны.
+        if tokens < 30 || per_second <= 0. {
+            return;
+        }
+        self.record(model, |speeds| {
+            let pace = if draft { &mut speeds.draft } else { &mut speeds.plain };
+            pace.add(tokens as f32, tokens as f32 / per_second);
+        });
+    }
+
+    pub fn give_up_draft(&self, model: &str) {
+        self.record(model, |speeds| speeds.draft = Pace { tokens: 1000., seconds: 1e9 });
+    }
+
+    fn record(&self, model: &str, change: impl FnOnce(&mut Speeds)) {
+        let (path, mut speeds) = self.speeds(model);
+        change(&mut speeds);
+        if let Ok(bytes) = serde_json::to_vec(&speeds) {
+            let _ = crate::platform::write_atomic(&path, &bytes);
+        }
     }
 
     pub fn has(&self, file: &str) -> bool {
@@ -124,6 +201,32 @@ mod tests {
         let left: Vec<_> = (0..5).filter(|i| notes.has(&format!("{i}.bin"))).collect();
         assert_eq!(left, [0, 4]);
         assert!(notes.has("new.bin") && !notes.has(PART));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn faster_way_wins_after_both_were_tried() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("llama-server"), b"MZ").unwrap();
+        let notes = Notes::open(&root.join("llama-server")).unwrap();
+        assert!(notes.draft("m"));
+        notes.timed("m", true, 10, 5.);
+        notes.timed("m", true, 200, 30.);
+        assert!(notes.draft("m"));
+        notes.timed("m", true, 200, 30.);
+        assert!(!notes.draft("m"));
+        notes.timed("m", false, 400, 20.);
+        assert!(notes.draft("m"));
+        // Условия изменились, новые замеры перевешивают старые.
+        for _ in 0..40 {
+            notes.timed("m", true, 400, 10.);
+        }
+        assert!(!notes.draft("m") && notes.draft("другая"));
+        notes.give_up_draft("другая");
+        assert!(!notes.draft("другая"));
+        notes.timed("другая", false, 400, 5.);
+        assert!(!notes.draft("другая"));
         fs::remove_dir_all(root).unwrap();
     }
 

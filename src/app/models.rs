@@ -66,9 +66,16 @@ impl App {
                         .width(330.)
                         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                         .show(|ui| self.model_menu(ui));
-                    if let Status::Loading(label, part) = &self.agent.host.status {
-                        let part = part.map_or(String::new(), |p| format!(" · {:.0}%", p * 100.));
-                        ui.label(theme::weak(format!("{label}{part}")));
+                    match &self.agent.host.status {
+                        Status::Loading(label, part) => {
+                            let part = part.map_or(String::new(), |p| format!(" · {:.0}%", p * 100.));
+                            ui.label(theme::weak(format!("{label}{part}")));
+                        }
+                        // Модель включается сама, поэтому о неудаче говорим сразу.
+                        Status::Failed(error) => {
+                            ui.add(egui::Label::new(theme::weak(error)).truncate()).on_hover_text(error);
+                        }
+                        _ => (),
                     }
                 });
             });
@@ -90,9 +97,9 @@ impl App {
                     let sight = if ready.vision { "видит картинки" } else { "без зрения" };
                     ui.label(format!("Работает {place}, {sight}"));
                     if ready.spills {
-                        ui.label(theme::weak(
-                            "Модель не поместилась в видеокарту целиком, поэтому часть считает процессор. Модель поменьше ответит быстрее.",
-                        ));
+                        let text = "Не поместилась в видеокарту целиком, часть считает процессор. Модель поменьше ответит быстрее.";
+                        // Меню растягивает строки по ширине, для абзаца это лишнее.
+                        ui.vertical(|ui| ui.label(theme::weak(text)));
                     }
                     let words = ready.ctx * 6 / 10 / 1000;
                     let speed = if self.agent.speed > 0. {
@@ -133,7 +140,15 @@ impl App {
         for path in &self.found {
             let text = path.to_string_lossy();
             let current = *text == self.settings.model_path;
-            let button = egui::Button::new(name(&text))
+            // Одинаковые файлы из разных папок различаются только папкой.
+            let mut label = name(&text);
+            let twins = self.found.iter().filter(|p| name(&p.to_string_lossy()) == label).count();
+            if twins > 1
+                && let Some(folder) = path.parent().and_then(Path::file_name)
+            {
+                label = folder.to_string_lossy().into_owned();
+            }
+            let button = egui::Button::new(label)
                 .truncate()
                 .fill(if current { theme::HOVER } else { egui::Color32::TRANSPARENT })
                 .right_text(if current { icon::CHECK } else { "" });

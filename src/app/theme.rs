@@ -170,6 +170,12 @@ pub fn column<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
+/// Прокрутка внутри колонки. Колонка не знает своей высоты, поэтому без нижней
+/// границы egui сжал бы содержимое до трёх строк.
+pub fn scroll(name: &str, height: f32) -> egui::ScrollArea {
+    egui::ScrollArea::vertical().id_salt(name).max_height(height).min_scrolled_height(height)
+}
+
 pub fn dot(ui: &mut Ui, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(vec2(8., 8.), egui::Sense::hover());
     ui.painter().circle_filled(rect.center(), 4., color);

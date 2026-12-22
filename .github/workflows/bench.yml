@@ -1,22 +1,26 @@
 name: Bench
+
+# Сравнение способов ускорения. Процессоры у GitHub разные, поэтому машин несколько.
 on:
+  workflow_dispatch:
   push:
     branches: [feature/web-thinking-speed]
     paths: [scripts/bench.py, .github/workflows/bench.yml]
+
 permissions:
   contents: read
+
 jobs:
   bench:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest, engine: ubuntu-x64 }
-          - { os: macos-latest, engine: macos-arm64 }
-    runs-on: ${{ matrix.os }}
+        order: ["", "--reverse", " "]
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Get source code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Measure
@@ -24,9 +28,10 @@ jobs:
           BASE: https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF/resolve/86835bf9949e4d14d6860f7910b1340ad4f271a9
         run: |
           set -eu
+          lscpu | grep "Model name"
           mkdir engine
-          curl -sSfL https://github.com/ggml-org/llama.cpp/releases/download/b13418/llama-b13418-bin-${{ matrix.engine }}.tar.gz | tar xz -C engine
+          curl -sSfL https://github.com/ggml-org/llama.cpp/releases/download/b13418/llama-b13418-bin-ubuntu-x64.tar.gz | tar xz -C engine
           curl -sSfL -o model.gguf "$BASE/Qwen3.5-4B-Q4_K_M.gguf"
           curl -sSfL -o mmproj.gguf "$BASE/mmproj-F16.gguf"
-          python3 scripts/bench.py "$(find "$PWD/engine" -name llama-server | head -1)" model.gguf mmproj.gguf || (tail -40 bench.log; exit 1)
-          grep -iE "using device|offloaded|error|fail" bench.log | sort -u | head -20 || true
+          server=$(find "$PWD/engine" -name llama-server | head -1)
+          python3 scripts/bench.py "$server" model.gguf mmproj.gguf ${{ matrix.order }} || (tail -40 bench.log; exit 1)

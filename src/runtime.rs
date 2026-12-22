@@ -230,6 +230,16 @@ fn arguments(plan: &Plan, help: &str, port: u16, vision: Option<&Path>, tight: b
         set("--fit", "off".into());
         set("--gpu-layers", "0".into());
     }
+    if plan.draft {
+        set("--spec-type", "draft-mtp".into());
+        set("--spec-draft-n-max", "3".into());
+    } else if has("--spec-ngram-mod-n-min") {
+        // Повторы уже написанного: правка файла идёт заметно быстрее,
+        // а обычный текст не замедляется.
+        set("--spec-type", "ngram-mod".into());
+        set("--spec-ngram-mod-n-min", "12".into());
+        set("--spec-ngram-mod-n-max", "32".into());
+    }
     match vision {
         Some(path) => {
             set("--mmproj", path.to_string_lossy().into_owned());
@@ -449,7 +459,15 @@ async fn supervise(
     let help = capabilities(&exe, notes.as_ref(), stop).await?;
     // Metal на Mac тоже считается видеокартой, это нужно только для разработки.
     let gpu = if engine::has_cuda(&exe) { vram } else if cfg!(target_os = "macos") { ram } else { 0. };
-    let plans = model.plans(ram, gpu, config.context);
+    let mut plans = model.plans(ram, gpu, config.context);
+    let on_gpu = plans[0].gpu;
+    let identity = format!("{} {} {on_gpu}", model.path.display(), model.gib);
+    if model.draft
+        && help.contains("draft-mtp")
+        && notes.as_ref().is_some_and(|n| n.draft(&identity))
+    {
+        plans.insert(0, Plan { draft: true, ..plans[0].clone() });
+    }
     let mut vision = projector::choose(&model.path, &config.mmproj);
     let launcher = Launcher {
         exe: &exe,
@@ -459,6 +477,12 @@ async fn supervise(
         stop,
         tight: model.tight(ram, gpu),
         notes: notes.as_ref(),
+    };
+    // Ускоритель не поместился: в следующий раз не тратим на него время.
+    let give_up = |plan: &Plan| {
+        if let Some(notes) = notes.as_ref().filter(|_| plan.draft) {
+            notes.give_up_draft(&identity);
+        }
     };
     let mut pending: Option<Request> = None;
     let mut index = 0;
@@ -475,6 +499,7 @@ async fn supervise(
             Launch::Failed(Cause::Architecture) => bail!(explain(Cause::Architecture, &model)),
             Launch::Failed(why) => {
                 last = why;
+                give_up(plan);
                 index += 1;
                 continue;
             }
@@ -487,11 +512,17 @@ async fn supervise(
         }));
         // Прочитанное одной моделью не подходит другой и при другом запуске.
         let place = format!("{:?} {} {plan:?} {vision:?}", model.path, model.gib);
-        let notes = notes.as_ref().map(|n| (n, place.as_str()));
-        if serve(&mut server, notes, &rx, &mut pending, out, stop).await? {
+        let desk = notes.as_ref().map(|notes| Desk {
+            notes,
+            place,
+            // Без ускорителя в файле модели сравнивать нечего.
+            timing: (model.draft && plan.gpu == on_gpu).then(|| (identity.as_str(), plan.draft)),
+        });
+        if serve(&mut server, desk.as_ref(), &rx, &mut pending, out, stop).await? {
             return Ok(());
         }
         last = cause(&tail(&server.log, server.offset));
+        give_up(plan);
         index += 1;
     }
     if let Some(notes) = &notes {
@@ -504,10 +535,17 @@ async fn supervise(
     bail!(explain(last, &model))
 }
 
+/// Что записывать в заметки, пока работает этот запуск.
+struct Desk<'a> {
+    notes: &'a Notes,
+    place: String,
+    timing: Option<(&'a str, bool)>,
+}
+
 /// Обслуживает запросы. true — работа закончена, false — сервер упал.
 async fn serve(
     server: &mut Server,
-    notes: Option<(&Notes, &str)>,
+    desk: Option<&Desk<'_>>,
     rx: &Receiver<Request>,
     pending: &mut Option<Request>,
     out: &Outbox,
@@ -533,9 +571,9 @@ async fn serve(
         let Some(request) = pending.as_ref() else {
             continue;
         };
-        let file = notes
+        let file = desk
             .filter(|_| request.warm)
-            .map(|(notes, place)| (notes, notes::name(place, &request.body)));
+            .map(|desk| (desk.notes, notes::name(&desk.place, &request.body)));
         if let Some((notes, file)) = &file
             && notes.has(file)
         {
@@ -598,6 +636,11 @@ async fn serve(
                 notes.keep(file);
             }
         }
+        if let (Some(desk), Ok(reply)) = (desk, &result)
+            && let Some((model, draft)) = desk.timing
+        {
+            desk.notes.timed(model, draft, reply.answer_tokens, reply.tokens_per_second);
+        }
         *pending = None;
         out.send(Event::Done(result));
     }
@@ -614,7 +657,7 @@ mod tests {
 
     #[test]
     fn arguments_leave_layer_placement_to_llama_cpp() {
-        let help = "--fit-target --cache-ram, --no-warmup\n--no-ui, --no-webui --ctx-checkpoints, --slot-save-path PATH";
+        let help = "--fit-target --cache-ram, --no-warmup\n--no-ui, --no-webui --ctx-checkpoints, --slot-save-path PATH --spec-ngram-mod-n-min N";
         let args = arguments(&plan(true), help, 1, Some(Path::new("m.gguf")), true, true);
         let pair = |a: &str, b: &str| args.windows(2).any(|p| p == [a, b]);
         assert!(pair("--fit", "on") && pair("--ubatch-size", "512") && pair("--mmproj", "m.gguf"));
@@ -623,7 +666,10 @@ mod tests {
         assert!(pair("--slot-save-path", notes::DIR));
         let cpu = arguments(&plan(false), "", 1, None, false, true);
         assert!(cpu.windows(2).any(|p| p == ["--gpu-layers", "0"]));
-        assert!(!cpu.contains(&"--slot-save-path".into()));
+        assert!(!cpu.contains(&"--slot-save-path".into()) && pair("--spec-type", "ngram-mod"));
+        assert!(!cpu.contains(&"--spec-type".into()));
+        let fast = arguments(&Plan { draft: true, ..plan(true) }, help, 1, None, false, true);
+        assert!(fast.windows(2).any(|p| p == ["--spec-type", "draft-mtp"]));
         assert!(cpu.contains(&"--no-mmproj".into()) && !cpu.contains(&"--cache-ram".into()));
     }
 
@@ -716,7 +762,8 @@ mod tests {
             let (text, reply) = done(&rx);
             let reply = reply.unwrap();
             println!("загрузка {loaded:.1} с, инструкции {:.1} с, ответ {text:?} {reply:?}", times[times.len() - 1]);
-            assert!(text.contains('4') && reply.cached_tokens > 1000);
+            // Самая маленькая модель может и ошибиться в сложении, важен только кэш.
+            assert!(!text.is_empty() && reply.cached_tokens > 1000);
         }
         assert!(times[1] < times[0] / 4., "{times:?}");
     }

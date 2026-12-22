@@ -12,6 +12,7 @@ use std::{io::Read, time::Duration};
 const EXA: &str = "https://mcp.exa.ai/mcp";
 /// Запасной, если первый не ответил.
 const PARALLEL: &str = "https://search.parallel.ai/mcp";
+const LIMIT: &str = "Бесплатный лимит поиска исчерпан. Попробуйте позже";
 const RESULTS: usize = 5;
 const SNIPPET: usize = 500;
 /// Сколько символов страницы отдаётся за один раз.
@@ -40,6 +41,7 @@ fn call(service: &str, tool: &str, arguments: Value) -> Result<String> {
         .send()
         .context("Нет связи с поиском. Проверьте интернет")?;
     let status = response.status();
+    ensure!(status.as_u16() != 429, LIMIT);
     ensure!(status.is_success(), "Поиск сейчас не отвечает (HTTP {})", status.as_u16());
     let mut body = String::new();
     response
@@ -57,7 +59,9 @@ fn unpack(body: &str) -> Result<String> {
         body.lines().filter_map(|l| l.strip_prefix("data:")).next_back().unwrap_or_default().trim()
     };
     let answer: Value = serde_json::from_str(data).context("Непонятный ответ поиска")?;
+    let limited = |text: &str| text.to_lowercase().contains("rate limit");
     if let Some(error) = answer["error"]["message"].as_str() {
+        ensure!(!limited(error), LIMIT);
         bail!("Поиск ответил ошибкой: {}", text::clip(error, 200))
     }
     let parts: Vec<_> = answer["result"]["content"]
@@ -68,6 +72,7 @@ fn unpack(body: &str) -> Result<String> {
         .collect();
     let text = parts.join("\n");
     if answer["result"]["isError"] == true {
+        ensure!(!limited(&text), LIMIT);
         ensure!(!text.contains("NOT_FOUND"), "Такой страницы нет");
         bail!("Не получилось: {}", text::clip(&text, 200))
     }
@@ -148,13 +153,17 @@ pub fn search(query: &str) -> Result<String> {
         "web_search_exa",
         json!({"query":query,"objective":query,"numResults":RESULTS}),
     )
-    .map(|answer| read_exa(&answer))
-    .unwrap_or_default();
-    let found = if first.is_empty() {
-        let request = json!({"objective":query,"search_queries":[query]});
-        read_parallel(&call(PARALLEL, "web_search", request)?)
-    } else {
-        first
+    .map(|answer| read_exa(&answer));
+    let found = match first {
+        Ok(found) if !found.is_empty() => found,
+        first => {
+            let request = json!({"objective":query,"search_queries":[query]});
+            match call(PARALLEL, "web_search", request) {
+                Ok(answer) => read_parallel(&answer),
+                // Причина основного сервиса важнее.
+                Err(second) => return Err(first.err().unwrap_or(second)),
+            }
+        }
     };
     Ok(if found.is_empty() {
         "Ничего не нашлось. Попробуй другой запрос.".into()
@@ -260,7 +269,9 @@ mod tests {
         assert_eq!(unpack(r#"{"result":{"content":[{"text":"а"},{"text":"б"}]}}"#).unwrap(), "а\nб");
         let missing = r#"{"result":{"content":[{"text":"Error: CRAWL_NOT_FOUND"}],"isError":true}}"#;
         assert_eq!(unpack(missing).unwrap_err().to_string(), "Такой страницы нет");
-        assert!(unpack(r#"{"error":{"message":"limit"}}"#).is_err());
+        assert!(unpack(r#"{"error":{"message":"oops"}}"#).is_err());
+        let limit = unpack(r#"{"error":{"message":"You've hit the free-tier rate limit"}}"#);
+        assert_eq!(limit.unwrap_err().to_string(), LIMIT);
         assert!(unpack("<html>").is_err() && unpack("").is_err());
     }
 
@@ -312,14 +323,24 @@ mod tests {
     #[test]
     #[ignore = "Needs the internet"]
     fn live_search_and_page() {
-        let found = search("официальный сайт игрового движка Unity документация").unwrap();
+        // Каждый сервис отдельно: запасной не должен скрывать поломку основного.
+        let query = "официальный сайт игрового движка Unity документация";
+        let request = json!({"query":query,"objective":query,"numResults":RESULTS});
+        let exa = call(EXA, "web_search_exa", request).map(|a| read_exa(&a).len());
+        let request = json!({"objective":query,"search_queries":[query]});
+        let parallel = call(PARALLEL, "web_search", request).map(|a| read_parallel(&a).len());
+        println!("Exa: {exa:?}\nParallel: {parallel:?}");
+        let limited = |r: &Result<usize>| r.as_ref().is_err_and(|e| e.to_string() == LIMIT);
+        if limited(&exa) || limited(&parallel) {
+            return println!("Общий адрес GitHub исчерпал лимит, проверять нечего");
+        }
+        assert!(exa.unwrap() > 0 && parallel.unwrap() > 0);
+        let found = search(query).unwrap();
         println!("{found}");
         assert!(found.contains("](https://") && found.lines().count() > 5);
         let page = page("https://ru.wikipedia.org/wiki/Unity_(игровой_движок)", 1).unwrap();
         println!("{}", text::clip(&page, 600));
         assert!(page.contains("Unity") && page.chars().count() > 2000);
-        let query = json!({"objective":"погода в Казани","search_queries":["погода Казань"]});
-        assert!(!read_parallel(&call(PARALLEL, "web_search", query).unwrap()).is_empty());
         assert!(super::page("https://habr.com/ru/net-takoy-stranicy-123/", 1).is_err());
     }
 }

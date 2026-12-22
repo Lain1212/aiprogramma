@@ -110,7 +110,7 @@ impl App {
         let send = ui.memory(|m| m.has_focus(id))
             && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
         let lines = self.input.lines().count().clamp(1, 9);
-        egui::ScrollArea::vertical().id_salt("input").max_height(200.).show(ui, |ui| {
+        theme::scroll("input", 200.).show(ui, |ui| {
             let edit = egui::TextEdit::multiline(&mut self.input)
                 .id(id)
                 .frame(false)

@@ -6,19 +6,29 @@ use crate::{
     runtime::Ready,
     storage::{Outcome, ToolCall, ToolResult},
 };
+use egui::vec2;
 use egui_kittest::{Harness, kittest::Queryable};
 
 fn shot(name: &str, size: [f32; 2], setup: impl FnOnce(&mut App)) {
-    click(name, size, "", 0, setup)
+    take(name, size, setup, |_| ())
 }
 
 /// Нажимает на надпись и снимает экран через `frames` кадров.
 fn click(name: &str, size: [f32; 2], label: &str, frames: usize, setup: impl FnOnce(&mut App)) {
+    take(name, size, setup, |harness| {
+        harness.get_by_label_contains(label).click();
+        harness.run_steps(frames);
+    });
+}
+
+type Screen<'a> = Harness<'a, Option<App>>;
+
+fn take(name: &str, size: [f32; 2], setup: impl FnOnce(&mut App), act: impl FnOnce(&mut Screen)) {
     let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let mut harness = Harness::builder()
         .with_size(size)
         // Нажатия в тестовом рендере попадают в цель только без масштаба.
-        .with_pixels_per_point(if label.is_empty() { 1.5 } else { 1. })
+        .with_pixels_per_point(1.)
         .with_step_dt(1. / 60.)
         .wgpu()
         .build_state(
@@ -34,10 +44,7 @@ fn click(name: &str, size: [f32; 2], label: &str, frames: usize, setup: impl FnO
     setup(&mut app);
     *harness.state_mut() = Some(app);
     harness.run_steps(6);
-    if !label.is_empty() {
-        harness.get_by_label_contains(label).click();
-        harness.run_steps(frames);
-    }
+    act(&mut harness);
     let image = harness.render().unwrap();
     if let Some(out) = std::env::var_os("PREVIEW_DIR") {
         image.save(Path::new(&out).join(format!("{name}.png"))).unwrap();
@@ -102,7 +109,7 @@ fn online(app: &mut App) {
     app.current = ChatThread::blank();
     let chat = &mut app.current;
     chat.push(message(Role::User, "Какая сейчас последняя версия Unity?"));
-    step(chat, "Ищу в интернете «последняя версия Unity LTS»", Outcome::Ok, r#"{"query":"последняя версия Unity LTS"}"#, "1. [Unity 6.7 LTS](https://unity.com/releases/editor/whats-new/6000.7.0) · 09.12.2026\n   Released on Dec 9, 2026. Поддерживается два года.\n\n2. [Поддержка версий Unity](https://unity.com/releases/unity-6/support)\n   Unity 6.0 LTS поддерживалась до октября 2026 года.");
+    step(chat, "Ищу в интернете «последняя версия Unity LTS»", Outcome::Ok, r#"{"query":"последняя версия Unity LTS"}"#, "1. [Unity 6.7 LTS](https://unity.com/releases/editor/whats-new/6000.7.0) · 09.12.2026\n   Released on Dec 9, 2026. Поддерживается два года.\n\n2. [Поддержка версий Unity](https://unity.com/releases/unity-6/support)\n   Unity 6.0 LTS поддерживалась до октября 2026 года.\n\n3. [Что нового в 6.7](https://docs.unity3d.com/6000.7/Documentation/Manual/WhatsNew.html) · 09.12.2026\n   Список изменений по сравнению с прошлой версией.\n\n4. [Unity Hub](https://unity.com/download)\n   Установка и обновление редактора.");
     let last = chat.messages.len() - 2;
     chat.messages[last].calls[0].name = "web_search".into();
     chat.push(message(Role::Assistant, "Последняя версия с долгой поддержкой — **Unity 6.7 LTS**, вышла 9 декабря 2026 года ([Unity](https://unity.com/releases/editor/whats-new/6000.7.0))."));
@@ -154,12 +161,24 @@ fn preview() {
         online(app);
         app.edit(0);
     });
-    shot("15-above", [1120., 500.], |app| {
+    let long = |app: &mut App| {
         for _ in 0..4 {
             fill(app);
         }
         app.update = update::Check::found();
-        app.heights.clear();
+        app.input = "Первая строка\nвторая\nтретья\nчетвёртая\nпятая\nшестая".into();
+    };
+    // Прокрутили вверх: кнопка «вниз» и действия под сообщением.
+    take("15-above", [1120., 640.], long, |harness| {
+        harness.event(egui::Event::PointerMoved(egui::pos2(900., 300.)));
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0., 5000.),
+            modifiers: Default::default(),
+        });
+        harness.run_steps(60);
+        harness.event(egui::Event::PointerMoved(egui::pos2(900., 90.)));
+        harness.run_steps(5);
     });
     shot("6-small", [660., 560.], |app| {
         fill(app);

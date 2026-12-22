@@ -65,7 +65,7 @@ impl Reader {
             } else {
                 Stroke::NONE
             },
-            valign: if code { Align::Min } else { Align::Center },
+            valign: Align::Center,
             ..Default::default()
         }
     }

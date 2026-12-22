@@ -70,13 +70,14 @@ def restore():
 
 
 mtp = lambda n: ["--spec-type", "draft-mtp", "--spec-draft-n-max", str(n)]
-run("обычный", [], speed)
-run("MTP 1", mtp(1), speed)
-run("MTP 3", mtp(3), speed)
-run("MTP 3, только уверенные", mtp(3) + ["--spec-draft-p-min", "0.8"], speed)
-run("повторы", ["--spec-type", "ngram-mod"], speed)
-run("повторы 24", ["--spec-type", "ngram-mod", "--spec-ngram-mod-n-min", "12", "--spec-ngram-mod-n-max", "32"], speed)
-run("MTP 3 и повторы", ["--spec-type", "ngram-mod,draft-mtp", "--spec-draft-n-max", "3"], speed)
+plain = ("обычный", [])
+draft = ("MTP 3", mtp(3))
+repeats = ("повторы", ["--spec-type", "ngram-mod", "--spec-ngram-mod-n-min", "12", "--spec-ngram-mod-n-max", "32"])
+order = [plain, draft, repeats, plain, draft, repeats]
+if "--reverse" in sys.argv:
+    order.reverse()
+for name, extra in order:
+    run(name, extra, speed)
 if "--state" in sys.argv:
     run("сохранение", mtp(3), save)
     run("после перезапуска", mtp(3), restore)

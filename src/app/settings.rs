@@ -32,7 +32,7 @@ impl App {
                 .corner_radius(10)
                 .inner_margin(12)
                 .show(ui, |ui| {
-                    ScrollArea::vertical().id_salt("memory").max_height(220.).show(ui, |ui| {
+                    theme::scroll("memory", 220.).show(ui, |ui| {
                         ui.add(
                             egui::TextEdit::multiline(&mut self.memory)
                                 .frame(false)

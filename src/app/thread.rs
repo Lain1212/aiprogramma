@@ -244,7 +244,7 @@ impl App {
         let title = result.title.clone();
         if online && result.outcome == Outcome::Ok {
             step(ui, icon::GLOBE, &title, theme::WEAK, |ui| {
-                ScrollArea::vertical().max_height(360.).show(ui, |ui| {
+                theme::scroll("page", 360.).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     super::markdown::show_quiet(ui, &content);
                 });
@@ -406,7 +406,7 @@ fn thoughts(ui: &mut Ui, message: &ChatMessage, busy: bool, open: bool) -> Optio
 
 fn code(ui: &mut Ui, title: &str, text: &str) {
     ui.label(theme::weak(title).size(12.));
-    ScrollArea::vertical().id_salt(title).max_height(260.).show(ui, |ui| {
+    theme::scroll(title, 260.).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new(text).monospace().size(12.5));
     });
@@ -433,7 +433,7 @@ fn ask(ui: &mut Ui, question: &Question, act: &mut Option<Act>) {
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
-                    ScrollArea::vertical().max_height(220.).show(ui, |ui| {
+                    theme::scroll("detail", 220.).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(RichText::new(&question.detail).monospace().size(12.5));
                     });
