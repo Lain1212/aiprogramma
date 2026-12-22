@@ -141,6 +141,12 @@ impl Agent {
         };
         let Some(mut crew) = self.crew.take() else { return };
         let total = crew.helpers.len();
+        // Пользователь дописал задачу: начатое помощник закончит, новое решит модель.
+        if self.addition.is_some() {
+            for helper in crew.helpers.iter_mut().filter(|h| h.stage == Stage::Waiting) {
+                helper.end(Stage::Failed, "Не начато: пользователь дополнил задачу.".into());
+            }
+        }
         let next = |h: &Helper| matches!(h.stage, Stage::Waiting | Stage::Working);
         let Some(at) = crew.helpers.iter().position(next) else {
             self.state = State::Working(Tool::helpers_title(total));
@@ -243,7 +249,7 @@ impl Agent {
 
     /// Следующее действие текущего помощника.
     fn errand(&mut self, chat: &mut ChatThread, env: &Env) {
-        let places = Places::new(&env.settings.workspace);
+        let places = Places::new(&env.settings.workspace, env.settings.picture_folder());
         while let Some(crew) = &mut self.crew
             && let Some(call) = crew.queue.front().cloned()
             && let Some(helper) = crew.helpers.iter_mut().find(|h| h.stage == Stage::Working)
@@ -322,7 +328,7 @@ fn brief(access: &Access, workspace: &str) -> String {
         text.push_str("- К фактам из интернета давай ссылку: [название](адрес).\n");
     }
     if access.mode != Mode::Chat {
-        let places = Places::new(workspace);
+        let places = Places::new(workspace, "");
         text.push_str(&format!(
             "- Рабочая папка {}. Относительные пути считаются от неё. К фактам из файлов пиши имя файла.\n",
             places.workspace.display()

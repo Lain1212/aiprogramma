@@ -33,8 +33,9 @@ pub struct Ready {
     pub ctx: usize,
     pub vision: bool,
     pub gpu: bool,
-    /// Не поместилась в видеопамять целиком и поэтому работает медленнее.
-    pub spills: bool,
+    /// Сколько процентов модели на видеокарте, если поместилась не вся.
+    /// Остальное считает процессор, и ответы медленнее.
+    pub spills: Option<u8>,
 }
 
 #[derive(Debug)]
@@ -279,6 +280,10 @@ fn arguments(
     if has("--no-warmup") {
         set("--no-warmup", String::new());
     }
+    // С этого уровня движок пишет, сколько памяти модель заняла на видеокарте.
+    if has("--log-verbosity") {
+        set("--log-verbosity", "4".into());
+    }
     for flag in ["--no-ui", "--no-webui"] {
         if has(flag) {
             set(flag, String::new());
@@ -302,6 +307,48 @@ fn tail(path: &Path, start: u64) -> String {
     let mut bytes = Vec::new();
     if f.seek(SeekFrom::Start(start.max(len.saturating_sub(16384)))).is_ok() {
         let _ = f.read_to_end(&mut bytes);
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Сколько процентов модели на видеокарте, если там не вся. Движок сам решает,
+/// что куда положить, и пишет итог в журнал.
+fn on_card(log: &str) -> Option<u8> {
+    // Слои на видеокарте, слоёв всего, МиБ на видеокарте, МиБ всего.
+    let mut loads: Vec<(u32, u32, f64, f64)> = Vec::new();
+    for line in log.lines() {
+        if let Some((_, rest)) = line.split_once("offloaded ")
+            && let Some((done, all)) =
+                rest.split_once(" layers to GPU").and_then(|(count, _)| count.split_once('/'))
+        {
+            loads.push((done.trim().parse().ok()?, all.trim().parse().ok()?, 0., 0.));
+        } else if let Some((name, size)) = line.split_once(" model buffer size =")
+            && let Some((_, _, card, total)) = loads.last_mut()
+        {
+            let size: f64 = size.trim().trim_end_matches("MiB").trim().parse().ok()?;
+            let name = name.split_whitespace().last().unwrap_or_default();
+            *total += size;
+            if !name.starts_with("CPU") && !name.ends_with("_Host") {
+                *card += size;
+            }
+        }
+    }
+    // Движок примеряет раскладку несколько раз, верна последняя. Рядом может
+    // грузиться и маленькая черновая модель, она не в счёт.
+    let largest = loads.iter().map(|l| l.3).fold(0., f64::max);
+    let (done, all, card, total) =
+        loads.into_iter().rev().find(|l| l.3 > 0. && l.3 >= largest * 0.9)?;
+    let part = card / total;
+    // Словарь остаётся в обычной памяти всегда и на скорость почти не влияет.
+    (done < all || part < 0.75).then_some((part * 100.).round() as u8)
+}
+
+fn whole(path: &Path, start: u64) -> String {
+    let mut bytes = Vec::new();
+    if let Ok(mut f) = File::open(path)
+        && f.seek(SeekFrom::Start(start)).is_ok()
+    {
+        let _ = f.take(8 * 1024 * 1024).read_to_end(&mut bytes);
     }
     String::from_utf8_lossy(&bytes).into_owned()
 }
@@ -534,7 +581,7 @@ async fn supervise(
             ctx: plan.ctx,
             vision: vision.is_some(),
             gpu: plan.gpu,
-            spills: plan.gpu && model.spills(gpu),
+            spills: if plan.gpu { on_card(&whole(&server.log, server.offset)) } else { None },
         }));
         // Прочитанное одной моделью не подходит другой и при другом запуске.
         let place = format!("{:?} {} {plan:?} {vision:?}", model.path, model.gib);
@@ -701,6 +748,28 @@ mod tests {
         let fast = arguments(&Plan { draft: true, ..plan(true) }, help, 1, None, false, true, None);
         assert!(fast.windows(2).any(|p| p == ["--spec-type", "draft-mtp"]));
         assert!(cpu.contains(&"--no-mmproj".into()) && !cpu.contains(&"--cache-ram".into()));
+    }
+
+    #[test]
+    fn the_part_on_the_card_is_read_from_the_log() {
+        let log = |done: u32, sizes: &[(&str, f64)]| {
+            let mut text = format!("0.01 I load_tensors: offloaded {done}/33 layers to GPU\n");
+            for (name, size) in sizes {
+                text += &format!("0.01 I load_tensors: {name:>12} model buffer size = {size:8.2} MiB\n");
+            }
+            text
+        };
+        // Целиком: в обычной памяти только словарь.
+        assert_eq!(on_card(&log(33, &[("CPU_Mapped", 700.), ("CUDA0", 5000.)])), None);
+        // Все слои на видеокарте, но эксперты большой модели остались в памяти.
+        let split = log(33, &[("CPU_Mapped", 8000.), ("CUDA_Host", 7000.), ("CUDA0", 10000.)]);
+        assert_eq!(on_card(&split), Some(40));
+        assert_eq!(on_card(&log(20, &[("CPU_Mapped", 2000.), ("CUDA0", 3000.)])), Some(60));
+        // Пробная раскладка не в счёт.
+        assert_eq!(on_card(&(split + &log(33, &[("CUDA0", 5000.)]))), None);
+        let draft = log(2, &[("CUDA0", 300.)]);
+        assert_eq!(on_card(&(log(20, &[("CPU_Mapped", 2000.), ("CUDA0", 3000.)]) + &draft)), Some(60));
+        assert_eq!(on_card("load_model: loading model"), None);
     }
 
     #[test]

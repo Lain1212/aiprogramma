@@ -9,6 +9,8 @@ use std::{
 pub struct Item {
     pub title: &'static str,
     pub about: &'static str,
+    /// Сколько видеопамяти нужно, чтобы поместиться целиком, ГиБ.
+    pub card: f64,
     folder: &'static str,
     /// Первым идёт файл самой модели.
     files: &'static [Asset<'static>],
@@ -18,6 +20,7 @@ pub const ITEMS: [Item; 3] = [
     Item {
         title: "Быстрая",
         about: "Qwen3.5 4B с ускорителем. Для ноутбуков и слабых видеокарт",
+        card: 5.,
         folder: "Qwen3.5-4B-MTP",
         files: &[
             Asset {
@@ -37,6 +40,7 @@ pub const ITEMS: [Item; 3] = [
     Item {
         title: "Универсальная",
         about: "Qwen3.5 9B с ускорителем. Для видеокарт от 8 ГБ",
+        card: 7.5,
         folder: "Qwen3.5-9B-MTP",
         files: &[
             Asset {
@@ -55,7 +59,8 @@ pub const ITEMS: [Item; 3] = [
     },
     Item {
         title: "Умная",
-        about: "Qwen4 35B. Нужно 32 ГБ оперативной памяти и видеокарта от 8 ГБ",
+        about: "Qwen4 35B, нужно 32 ГБ оперативной памяти. Целиком влезает только в видеокарту на 32 ГБ, на других часть считает процессор, и ответы заметно медленнее",
+        card: 27.,
         folder: "Qwen4-35B-A3B",
         files: &[
             Asset {
@@ -116,16 +121,11 @@ impl Item {
     }
 }
 
-/// Самая сильная модель, которая будет работать на этом компьютере без мучений.
+/// Самая сильная модель, которая поместится в видеокарту целиком. Та, что
+/// помещается частично, умнее, но процессор загружен полностью, а ждать дольше.
 pub fn recommended(pc: &ResourceSnapshot) -> usize {
     let vram = pc.vram_total_gib.unwrap_or(0.);
-    if vram >= 7.5 && pc.ram_total_gib + vram >= 38. {
-        2
-    } else if vram >= 7.5 {
-        1
-    } else {
-        0
-    }
+    ITEMS.iter().rposition(|item| item.card <= vram).unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -152,6 +152,8 @@ mod tests {
         assert_eq!(recommended(&pc(16., None)), 0);
         assert_eq!(recommended(&pc(64., Some(4.))), 0);
         assert_eq!(recommended(&pc(15.9, Some(8.))), 1);
-        assert_eq!(recommended(&pc(31.9, Some(8.))), 2);
+        assert_eq!(recommended(&pc(31.9, Some(12.))), 1);
+        assert_eq!(recommended(&pc(64., Some(24.))), 1);
+        assert_eq!(recommended(&pc(64., Some(31.9))), 2);
     }
 }

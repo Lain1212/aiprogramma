@@ -72,6 +72,9 @@ pub struct AppSettings {
     pub show_thinking: bool,
     /// Пусто — рабочий стол.
     pub workspace: String,
+    /// Папки для картинок: последняя — нынешняя, в остальных лежат старые.
+    /// Пустая строка — папка приложения.
+    pub pictures: Vec<String>,
     /// Пожелания пользователя ко всем ответам.
     pub wishes: String,
     pub tone: Tone,
@@ -111,6 +114,7 @@ impl Default for AppSettings {
             web: true,
             show_thinking: true,
             workspace: String::new(),
+            pictures: Vec::new(),
             wishes: String::new(),
             tone: Tone::Usual,
             depth: Level::Usual,
@@ -125,6 +129,18 @@ impl Default for AppSettings {
             flash: true,
             summon: false,
         }
+    }
+}
+
+impl AppSettings {
+    /// Выбранная папка для картинок. Пусто — папка приложения.
+    pub fn picture_folder(&self) -> &str {
+        self.pictures.last().map_or("", String::as_str)
+    }
+
+    pub fn keep_pictures_in(&mut self, folder: String) {
+        self.pictures.retain(|p| *p != folder);
+        self.pictures.push(folder);
     }
 }
 
@@ -182,6 +198,9 @@ pub struct ChatMessage {
     /// Имена файлов в папке картинок.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<String>,
+    /// Пользователь дописал это посреди работы: задача та же, что и раньше.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub added: bool,
     /// Сообщение приложения под ответом. Модель его не видит.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
@@ -203,6 +222,7 @@ impl ChatMessage {
             calls: Vec::new(),
             tool: None,
             images: Vec::new(),
+            added: false,
             notice: None,
             took: 0.,
             speed: 0.,
@@ -282,6 +302,8 @@ impl ChatThread {
 
 pub struct AppStore {
     root: PathBuf,
+    /// Папки для картинок, выбранные пользователем. Последняя — нынешняя.
+    pictures: Vec<PathBuf>,
 }
 
 impl AppStore {
@@ -291,7 +313,7 @@ impl AppStore {
                 format!("Нет доступа к {}. Переместите приложение в обычную папку.", root.display())
             })?;
         }
-        Ok(Self { root })
+        Ok(Self { root, pictures: Vec::new() })
     }
 
     pub fn load_settings(&self) -> AppSettings {
@@ -350,18 +372,44 @@ impl AppStore {
         Ok(())
     }
 
+    pub fn keep_pictures_in(&mut self, folders: &[String]) {
+        self.pictures = folders
+            .iter()
+            .map(|p| if p.is_empty() { self.root.join("images") } else { PathBuf::from(p) })
+            .collect();
+    }
+
+    pub fn picture_folder(&self) -> PathBuf {
+        self.pictures.last().cloned().unwrap_or_else(|| self.root.join("images"))
+    }
+
     pub fn save_image(&self, bytes: &[u8]) -> Result<String> {
         let ext = if bytes.starts_with(b"\x89PNG") { "png" } else { "jpg" };
-        let name = format!("{}.{ext}", Uuid::new_v4());
-        write_atomic(&self.root.join("images").join(&name), bytes)?;
+        let id = Uuid::new_v4().simple().to_string();
+        // Дата в начале: в папке картинки стоят по порядку.
+        let day = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
+        let name = format!("{day}_{}.{ext}", &id[..8]);
+        let folder = self.picture_folder();
+        let saved = fs::create_dir_all(&folder)
+            .map_err(Into::into)
+            .and_then(|()| write_atomic(&folder.join(&name), bytes));
+        // Выбранный диск могли отключить.
+        if saved.is_err() {
+            write_atomic(&self.root.join("images").join(&name), bytes)?;
+        }
         Ok(name)
     }
 
-    /// Имя приходит из JSON чата, поэтому допускается только своё имя файла.
+    /// Имя приходит из JSON чата, поэтому допускается только простое имя картинки.
     pub fn image_path(&self, name: &str) -> Option<PathBuf> {
-        let (id, ext) = name.split_once('.')?;
-        (Uuid::parse_str(id).is_ok() && matches!(ext, "png" | "jpg"))
-            .then(|| self.root.join("images").join(name))
+        let (stem, ext) = name.split_once('.')?;
+        let own = (16..64).contains(&stem.len())
+            && stem.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+        if !own || !matches!(ext, "png" | "jpg") {
+            return None;
+        }
+        let mut known = self.pictures.iter().rev().map(|p| p.join(name));
+        Some(known.find(|p| p.is_file()).unwrap_or_else(|| self.root.join("images").join(name)))
     }
 
     pub fn memory_path(&self) -> PathBuf {
@@ -455,9 +503,37 @@ mod tests {
         let s = store();
         let name = s.save_image(b"\x89PNG....").unwrap();
         assert!(s.image_path(&name).unwrap().is_file());
-        for bad in ["../settings.json", "a.png", r"..\x.png", "C:\\x.png"] {
+        for bad in ["../settings.json", "a.png", r"..\x.png", "C:\\x.png", "../../../../../../secret.png"] {
             assert!(s.image_path(bad).is_none(), "{bad}");
         }
+        // Имена из прошлых версий.
+        assert!(s.image_path(&format!("{}.jpg", Uuid::new_v4())).is_some());
+    }
+
+    #[test]
+    fn pictures_move_to_the_chosen_folder_and_old_ones_stay_found() {
+        let mut s = store();
+        let mut settings = AppSettings::default();
+        let old = s.save_image(b"\x89PNG....").unwrap();
+        let chosen = s.root.join("другой диск/Картинки");
+        settings.keep_pictures_in(chosen.to_string_lossy().into_owned());
+        s.keep_pictures_in(&settings.pictures);
+        let new = s.save_image(b"\x89PNG....").unwrap();
+        assert!(chosen.join(&new).is_file() && s.image_path(&new).unwrap().starts_with(&chosen));
+        assert!(s.image_path(&old).unwrap().is_file());
+        // Обратно в папку приложения, прежние картинки всё равно открываются.
+        settings.keep_pictures_in(String::new());
+        settings.keep_pictures_in(String::new());
+        assert_eq!((settings.pictures.len(), settings.picture_folder()), (2, ""));
+        s.keep_pictures_in(&settings.pictures);
+        assert_eq!(s.picture_folder(), s.root.join("images"));
+        assert!(s.image_path(&new).unwrap().is_file());
+        // Вместо папки оказался файл, как будто диск недоступен.
+        let gone = s.root.join("нет");
+        fs::write(&gone, b"").unwrap();
+        s.keep_pictures_in(&[gone.to_string_lossy().into_owned()]);
+        let kept = s.save_image(b"\x89PNG....").unwrap();
+        assert!(s.image_path(&kept).unwrap().starts_with(s.root.join("images")));
     }
 
     #[test]

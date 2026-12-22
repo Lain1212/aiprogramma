@@ -75,6 +75,9 @@ impl App {
                         Status::Failed(error) => {
                             ui.add(egui::Label::new(theme::weak(error)).truncate()).on_hover_text(error);
                         }
+                        Status::Ready(ready) if ready.spills.is_some() => {
+                            ui.label(theme::weak("часть считает процессор"));
+                        }
                         _ => (),
                     }
                 });
@@ -96,8 +99,12 @@ impl App {
                     let place = if ready.gpu { "на видеокарте" } else { "на процессоре" };
                     let sight = if ready.vision { "видит картинки" } else { "без зрения" };
                     ui.label(format!("Работает {place}, {sight}"));
-                    if ready.spills {
-                        let text = "Не поместилась в видеокарту целиком, часть считает процессор. Модель поменьше ответит быстрее.";
+                    if let Some(part) = ready.spills {
+                        let mut text = format!("На видеокарте {part}% модели, остальное считает процессор. Поэтому он загружен полностью, а видеокарта его ждёт.");
+                        let better = &catalog::ITEMS[catalog::recommended(&self.usage)];
+                        if self.model_size().is_some_and(|size| size > better.gigabytes()) {
+                            text.push_str(&format!(" «{}» поместится целиком и ответит быстрее.", better.title));
+                        }
                         // Меню растягивает строки по ширине, для абзаца это лишнее.
                         ui.vertical(|ui| ui.label(theme::weak(text)));
                     }

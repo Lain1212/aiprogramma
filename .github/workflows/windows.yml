@@ -92,13 +92,18 @@ jobs:
           Expand-Archive driver.zip driver
           $env:TEST_CUA_DRIVER = (Get-ChildItem driver -Recurse -Filter qwen-cua-driver.exe | Select-Object -First 1).FullName
           [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-          # На свежей Windows 11 всё загораживает предложение войти в учётную запись.
+          # На свежей Windows 11 всё загораживает предложение войти в учётную
+          # запись, а за ним открытый поиск. Живой человек закрыл бы их сам.
           Add-Type -Namespace Win -Name Api -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint id);'
-          $id = [uint32]0
-          $null = [Win.Api]::GetWindowThreadProcessId([Win.Api]::GetForegroundWindow(), [ref]$id)
-          $front = Get-Process -Id $id
-          "Впереди $($front.ProcessName)"
-          if ($env:RUNNER_ARCH -eq 'ARM64' -and $front.ProcessName -ne 'explorer') { Stop-Process $front -Force; Start-Sleep 5 }
+          foreach ($try in 1..5) {
+            $id = [uint32]0
+            $null = [Win.Api]::GetWindowThreadProcessId([Win.Api]::GetForegroundWindow(), [ref]$id)
+            $front = Get-Process -Id $id
+            "Впереди $($front.ProcessName)"
+            if ($front.ProcessName -notin 'WWAHost', 'SearchHost', 'SearchApp', 'StartMenuExperienceHost', 'ShellExperienceHost') { break }
+            Stop-Process $front -Force
+            Start-Sleep 3
+          }
           # Программа оконная, сам PowerShell её не ждёт.
           $test = Start-Process ./tests.exe 'native_notepad_saves_a_file --ignored --nocapture' -NoNewWindow -PassThru
           $null = $test.Handle

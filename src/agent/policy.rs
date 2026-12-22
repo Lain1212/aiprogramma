@@ -38,11 +38,13 @@ pub fn desktop() -> PathBuf {
 }
 
 impl Places {
-    pub fn new(workspace: &str) -> Self {
+    /// `pictures` — отдельная папка для картинок, если пользователь её выбрал.
+    pub fn new(workspace: &str, pictures: &str) -> Self {
         let chosen = Path::new(workspace.trim());
         let workspace =
             if chosen.is_absolute() && chosen.is_dir() { chosen.to_owned() } else { desktop() };
         let mut open = vec![workspace.clone(), desktop()];
+        open.extend(Some(PathBuf::from(pictures)).filter(|p| p.is_absolute()));
         for name in ["Documents", "Downloads", "Pictures", "Videos", "Music"] {
             open.push(home().join(name));
             if let Some(cloud) = std::env::var_os("OneDrive") {
@@ -323,9 +325,10 @@ mod tests {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir_all(dir.join("work/.ssh")).unwrap();
         std::fs::create_dir_all(dir.join("work2")).unwrap();
-        let mut places = Places::new(dir.join("work").to_str().unwrap());
-        places.system.push(dir.join("sys"));
         let at = |s: &str| dir.join(s);
+        let mut places = Places::new(at("work").to_str().unwrap(), at("Фото").to_str().unwrap());
+        places.system.push(dir.join("sys"));
+        assert_eq!(places.write(&at("Фото/кот.png")), Risk::Ask);
         assert_eq!(places.read(&at("work/a/b.txt")), Risk::Free);
         assert_eq!(places.read(&at("work2/b.txt")), Risk::Ask);
         for s in ["work/.ssh/config", "work/.env", "work/key.pem", "work/.ENV.local"] {

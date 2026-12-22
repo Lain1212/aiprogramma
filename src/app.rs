@@ -3,6 +3,7 @@
 mod composer;
 mod markdown;
 mod models;
+mod places;
 #[cfg(all(test, feature = "preview"))]
 mod preview;
 mod settings;
@@ -14,7 +15,7 @@ use crate::{
     agent::{Agent, Env},
     images,
     monitor::{ResourceMonitor, ResourceSnapshot},
-    paths, presence,
+    paths, platform, presence,
     runtime::{Event, Outbox},
     storage::{AppSettings, AppStore, ChatMessage, ChatThread, Role},
     update,
@@ -98,6 +99,7 @@ enum Kind {
     PickModel,
     PickFiles,
     PickFolder,
+    PickPictures,
     /// Чат сохраняют в файл.
     Export,
     /// Новая версия приложения.
@@ -123,8 +125,8 @@ pub struct App {
     tab: Tab,
     input: String,
     attached: Vec<String>,
-    /// Отправится само, когда помощник закончит текущую задачу.
-    queued: Option<ChatMessage>,
+    /// Диски и свободное место, пока открыто меню выбора папки.
+    drives: Vec<platform::Drive>,
     /// Сообщение приложения над полем ввода.
     notice: Option<String>,
     job: Option<Job>,
@@ -163,8 +165,9 @@ pub struct App {
 impl App {
     pub fn new(ctx: &egui::Context, data: PathBuf) -> Result<Self> {
         theme::install(ctx);
-        let store = AppStore::open(data)?;
+        let mut store = AppStore::open(data)?;
         let settings = store.load_settings();
+        store.keep_pictures_in(&settings.pictures);
         theme::apply(ctx, settings.look);
         ctx.set_zoom_factor(settings.zoom as f32 / 100.);
         let (chats, broken) = store.load_chats();
@@ -187,7 +190,7 @@ impl App {
             current: ChatThread::blank(),
             input: String::new(),
             attached: Vec::new(),
-            queued: None,
+            drives: Vec::new(),
             notice: (broken > 0).then(|| {
                 format!("Не прочитано чатов: {broken}. Файлы сохранены рядом с пометкой .broken")
             }),
@@ -308,7 +311,12 @@ impl App {
         }
         if !self.agent.idle() {
             if self.working_here() && self.editing.is_none() {
-                self.queue(text);
+                self.input.clear();
+                let images = std::mem::take(&mut self.attached);
+                self.with_agent(|a, chat, env| a.add(chat, env, &text, images));
+                self.heights.clear();
+                self.to_bottom = true;
+                self.dirty.get_or_insert_with(Instant::now);
             }
             return;
         }
@@ -322,6 +330,7 @@ impl App {
             && let Some(old) = self.current.messages.get_mut(editing.index)
         {
             message.images = std::mem::take(&mut old.images);
+            message.added = old.added;
             self.input = editing.draft;
             self.cut(editing.index);
             if editing.index == 0 {
@@ -333,20 +342,9 @@ impl App {
         self.begin();
     }
 
-    /// Помощник занят: сообщение подождёт, а уже ждущее дополнится.
-    fn queue(&mut self, text: String) {
-        self.input.clear();
-        let waiting = self.queued.get_or_insert_with(|| ChatMessage::new(Role::User, ""));
-        if !waiting.content.is_empty() && !text.is_empty() {
-            waiting.content.push('\n');
-        }
-        waiting.content.push_str(&text);
-        waiting.images.append(&mut self.attached);
-    }
-
     /// Возвращает ждущее сообщение в поле ввода.
     fn unqueue(&mut self) {
-        let Some(mut waiting) = self.queued.take() else { return };
+        let Some(mut waiting) = self.agent.addition.take() else { return };
         if !self.input.is_empty() && !waiting.content.is_empty() {
             waiting.content.push('\n');
         }
@@ -397,7 +395,6 @@ impl App {
 
     fn open_chat(&mut self, chat: ChatThread) {
         self.cancel_edit();
-        self.unqueue();
         self.park();
         self.current = chat;
         self.page = Page::Chat;
@@ -505,6 +502,9 @@ impl App {
             (Kind::PickFolder, Ok(Some(path))) => {
                 self.settings.workspace = path.to_string_lossy().into_owned()
             }
+            (Kind::PickPictures, Ok(Some(path))) => {
+                self.settings.keep_pictures_in(path.to_string_lossy().into_owned())
+            }
             (Kind::Vision, Ok(_)) => {
                 self.model_changed();
                 if self.agent.idle() && self.agent.host.running() {
@@ -589,7 +589,8 @@ impl App {
                     .set_title("Выберите модель")
                     .add_filter("Модель GGUF", &["gguf"])
                     .pick_file(),
-                Kind::PickFolder => dialog.set_title("Рабочая папка").pick_folder(),
+                Kind::PickFolder => dialog.set_title("Куда сохранять файлы").pick_folder(),
+                Kind::PickPictures => dialog.set_title("Куда сохранять картинки").pick_folder(),
                 _ => dialog.set_title("Прикрепить файл").pick_file(),
             })
         });
@@ -645,11 +646,15 @@ impl App {
         if self.with_agent(|a, chat, env| a.tick(chat, env)) == Some(true) {
             self.dirty.get_or_insert_with(Instant::now);
         }
-        if self.agent.idle()
-            && let Some(message) = self.queued.take()
-        {
-            self.current.push(message);
-            self.begin();
+        // Дописанное не успело войти в работу: это следующая задача.
+        if self.agent.idle() && self.agent.addition.is_some() {
+            if self.agent.stopped {
+                self.unqueue();
+            } else if let Some(message) = self.agent.addition.take() {
+                self.with_agent(|_, chat, _| chat.push(message));
+                self.with_agent(|a, chat, env| a.begin(chat, env));
+                self.heights.clear();
+            }
         }
         self.tell(ctx);
         // Масштаб меняется и сочетаниями Ctrl+«плюс» и Ctrl+«минус».
@@ -668,6 +673,7 @@ impl App {
             if self.settings.summon != self.saved.summon {
                 self.listen();
             }
+            self.store.keep_pictures_in(&self.settings.pictures);
             self.saved = self.settings.clone();
             self.report(|app| app.store.save_settings(&app.settings));
         }

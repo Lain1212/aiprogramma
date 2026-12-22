@@ -132,6 +132,7 @@ struct Key {
 struct Setup {
     access: Access,
     workspace: String,
+    pictures: String,
     tone: Tone,
     wishes: String,
 }
@@ -141,6 +142,7 @@ impl Setup {
         Self {
             access: Access::of(settings),
             workspace: settings.workspace.clone(),
+            pictures: settings.picture_folder().to_owned(),
             tone: settings.tone,
             wishes: settings.wishes.clone(),
         }
@@ -166,6 +168,11 @@ pub struct Agent {
     job: u64,
     cancel: Arc<AtomicBool>,
     pending_action: Option<DesktopAction>,
+    /// Пользователь дописал посреди работы. Войдёт в переписку на ближайшем
+    /// шаге, а если работа закончилась раньше, станет следующей задачей.
+    pub addition: Option<ChatMessage>,
+    /// Последнюю задачу остановил пользователь.
+    pub stopped: bool,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -189,6 +196,8 @@ impl Agent {
             job: 0,
             cancel: Arc::default(),
             pending_action: None,
+            addition: None,
+            stopped: false,
             wake,
         }
     }
@@ -211,12 +220,68 @@ impl Agent {
     /// Последнее сообщение чата — новая задача пользователя.
     pub fn begin(&mut self, chat: &mut ChatThread, env: &Env) {
         self.chat_id = chat.id.clone();
+        self.stopped = false;
         self.turn = Turn {
             id: uuid::Uuid::new_v4().to_string(),
             started: Some(Instant::now()),
             ..Turn::default()
         };
         self.generate(chat, env);
+    }
+
+    /// Пользователь дополняет или поправляет задачу посреди работы. Раздумья
+    /// прерываются сразу, а начатое действие и начатый ответ сперва закончатся.
+    pub fn add(&mut self, chat: &mut ChatThread, env: &Env, text: &str, mut images: Vec<String>) {
+        let waiting = self.addition.get_or_insert_with(|| ChatMessage::new(Role::User, ""));
+        if !waiting.content.is_empty() && !text.is_empty() {
+            waiting.content.push('\n');
+        }
+        waiting.content.push_str(text);
+        waiting.images.append(&mut images);
+        if self.crew.is_some() {
+            return;
+        }
+        match &self.state {
+            State::Waiting => {
+                self.heed(chat, env);
+            }
+            State::Thinking { .. } => self.interrupt(chat, env),
+            State::Asking(question) => {
+                let title = question.tool.title();
+                let why = "Пользователь не разрешил это действие и вместо ответа дописал задачу.";
+                self.record(chat, env, &title, Output::text(why.into()), true);
+                self.heed(chat, env);
+            }
+            State::Idle | State::Working(_) => (),
+        }
+    }
+
+    /// Прерывает раздумья ради правки. Начатый ответ пользователь уже читает,
+    /// его прерывает только вызов инструмента, который выполнять уже не надо.
+    fn interrupt(&mut self, chat: &mut ChatThread, env: &Env) {
+        let State::Thinking { tool, .. } = &self.state else { return };
+        let Some(last) = chat.messages.last() else { return };
+        if self.addition.is_none() || tool.is_none() && !last.content.is_empty() {
+            return;
+        }
+        self.host.cancel();
+        if last.is_blank() && last.thinking.is_empty() {
+            chat.messages.pop();
+        }
+        self.heed(chat, env);
+    }
+
+    /// Вносит правку в переписку, и модель продолжает задачу уже с ней.
+    fn heed(&mut self, chat: &mut ChatThread, env: &Env) -> bool {
+        let Some(mut message) = self.addition.take() else { return false };
+        self.skip_rest(chat, env, "Не выполнялось: пользователь дополнил задачу.");
+        message.added = true;
+        chat.push(message);
+        let Turn { id, granted, started, snapshot, target, window, .. } =
+            std::mem::take(&mut self.turn);
+        self.turn = Turn { id, granted, started, snapshot, target, window, ..Turn::default() };
+        self.generate(chat, env);
+        true
     }
 
     /// Обрабатывает накопившиеся события. true — переписка изменилась.
@@ -237,7 +302,10 @@ impl Agent {
                 Signal::Done(result) if self.crew.is_some() => {
                     self.helper_answered(chat, env, result)
                 }
-                Signal::Delta(delta) => self.append(chat, delta),
+                Signal::Delta(delta) => {
+                    self.append(chat, delta);
+                    self.interrupt(chat, env);
+                }
                 Signal::Done(result) => self.answered(chat, env, result),
                 Signal::Down(error) if !self.idle() => self.finish(chat, Some(error)),
                 Signal::Down(_) => (),
@@ -480,7 +548,10 @@ impl Agent {
 
     /// Следующий вызов из очереди, а когда они кончились — снова модель.
     fn next(&mut self, chat: &mut ChatThread, env: &Env) {
-        let places = Places::new(&env.settings.workspace);
+        if self.heed(chat, env) {
+            return;
+        }
+        let places = Places::new(&env.settings.workspace, env.settings.picture_folder());
         let vision = self.host.ready().is_some_and(|r| r.vision);
         let mode = env.settings.mode;
         while let Some(call) = self.turn.queue.front().cloned() {
@@ -663,7 +734,7 @@ impl Agent {
     fn observed(&mut self, env: &Env, action: &DesktopAction, seen: Observation) -> Output {
         let mut text = seen.text;
         if seen.files {
-            let example = Places::new(&env.settings.workspace).workspace.join("имя.txt");
+            let example = Places::new(&env.settings.workspace, "").workspace.join("имя.txt");
             text.push_str(&format!(
                 "\nЗдесь выбирают файл. Введи сразу полный путь через type_text с enter=true, например {}",
                 example.display()
@@ -775,6 +846,7 @@ impl Agent {
         if self.idle() {
             return;
         }
+        self.stopped = true;
         self.host.cancel();
         self.cancel.store(true, Ordering::Release);
         self.job += 1;
@@ -845,7 +917,7 @@ fn given(messages: &[ChatMessage], url: &str) -> bool {
 
 fn instructions(setup: &Setup, vision: bool, memory: &str) -> String {
     let Access { mode, web, windows, helpers } = setup.access;
-    let places = Places::new(&setup.workspace);
+    let places = Places::new(&setup.workspace, &setup.pictures);
     let mut text = String::from(
         "Ты помощник, который живёт на компьютере пользователя. Отвечай на языке пользователя, \
          просто и по делу. Если чего-то не знаешь или не смог сделать, скажи прямо.\n",
@@ -899,6 +971,12 @@ fn instructions(setup: &Setup, vision: bool, memory: &str) -> String {
             policy::desktop().display(),
             if windows { ", например open_app, type_text и press_key" } else { "" },
         ));
+        if !setup.pictures.is_empty() {
+            text.push_str(&format!(
+                "- Картинки сохраняй в {}, если пользователь не назвал другое место.\n",
+                setup.pictures
+            ));
+        }
         text.push_str(if windows {
             "- Окнами управляй, когда просят поработать именно в программе или иначе нельзя.\n\
              - open_app, click, type_text и press_key сами показывают, что получилось. Отдельный look \

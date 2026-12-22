@@ -119,7 +119,25 @@ pub fn run(script: &str, dir: &Path, seconds: u64, cancel: &AtomicBool) -> Resul
         None => (false, format!("Прервано: не завершилась за {} с", limit.as_secs())),
     };
     let body = if text.is_empty() { "(вывода нет)" } else { &text };
-    Ok(Output { failed: !ok, ..Output::text(format!("{head}\n{body}")) })
+    let note = if ok && opens(script) { WINDOW } else { "" };
+    Ok(Output { failed: !ok, ..Output::text(format!("{head}\n{body}{note}")) })
+}
+
+/// Иначе маленькая модель запускает программу и сразу говорит, что всё готово.
+const WINDOW: &str = "\n[Программа запущена, но что в её окне, отсюда не видно: там может быть вопрос или ошибка. Внутри окна ещё ничего не сделано и не сохранено. Если задача этого требует, доделай её и проверь результат.]";
+
+/// Команда открывает программу или файл в отдельном окне.
+fn opens(script: &str) -> bool {
+    let script = script.to_lowercase();
+    let hidden = script.contains("-wait") || script.contains("-nonewwindow");
+    let mut words = script.split(|c: char| !(c.is_alphanumeric() || "-_.".contains(c)));
+    !hidden
+        && words.any(|w| {
+            matches!(
+                w.trim_end_matches(".exe"),
+                "start-process" | "start" | "saps" | "invoke-item" | "ii" | "explorer" | "notepad"
+            )
+        })
 }
 
 #[cfg(test)]
@@ -137,6 +155,16 @@ mod tests {
         let text = c.text();
         assert!(text.starts_with("начало\n") && text.ends_with("конец"));
         assert!(text.contains("пропущено") && c.head.len() + c.tail.len() <= EDGE * 2);
+    }
+
+    #[test]
+    fn a_started_program_is_not_a_finished_task() {
+        for yes in ["Start-Process notepad 'a.txt'", "notepad.exe a.txt", "mkdir a; ii a"] {
+            assert!(opens(yes), "{yes}");
+        }
+        for no in ["Get-Process", "Start-Process setup -Wait", "Restart-Service a", "Write-Output 'start-up'"] {
+            assert!(!opens(no), "{no}");
+        }
     }
 
     #[test]

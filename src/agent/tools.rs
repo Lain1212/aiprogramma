@@ -706,7 +706,7 @@ mod tests {
     fn risk_levels() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir(&dir).unwrap();
-        let places = Places::new(dir.to_str().unwrap());
+        let places = Places::new(dir.to_str().unwrap(), "");
         let risk = |name: &str, args: Value| {
             parse(&call(name, args), &places.workspace, true).unwrap().risk(&places)
         };

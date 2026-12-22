@@ -1,6 +1,6 @@
 //! Поле ввода и переключатели под ним.
 use super::{App, Kind, theme};
-use crate::storage::Mode;
+use crate::{agent::State, storage::Mode};
 use egui::{Align, CornerRadius, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, RichText, Stroke, vec2};
 use egui_phosphor::regular as icon;
 
@@ -45,12 +45,17 @@ impl App {
                 }
             });
         }
-        if let Some(waiting) = &self.queued {
+        if let Some(waiting) = self.agent.addition.as_ref().filter(|_| self.working_here()) {
+            let when = match &self.agent.state {
+                _ if !self.agent.helpers().is_empty() => "Учту, когда помощник договорит",
+                State::Working(_) => "Учту сразу после этого действия",
+                _ => "Отвечу следующим",
+            };
             let line = waiting.content.split_whitespace().collect::<Vec<_>>().join(" ");
             let line = if line.is_empty() { "Картинка".to_owned() } else { crate::text::clip(&line, 90) };
             ui.horizontal(|ui| {
                 ui.label(RichText::new(icon::CLOCK).color(theme::c().weak));
-                ui.label(theme::weak(format!("Отправлю, когда закончит: «{line}»")));
+                ui.label(theme::weak(format!("{when}: «{line}»")));
                 if theme::quiet(ui, icon::X, "Вернуть в поле ввода").clicked() {
                     self.unqueue();
                 }
@@ -121,6 +126,11 @@ impl App {
         let send = ui.memory(|m| m.has_focus(id))
             && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
         let lines = self.input.lines().count().clamp(1, 9);
+        let hint = match &self.agent.state {
+            State::Asking(_) if self.working_here() => "Разрешите действие или напишите, как сделать иначе",
+            _ if self.working_here() => "Можно поправить или дополнить прямо сейчас",
+            _ => "Напишите сообщение",
+        };
         theme::scroll("input", 200.).show(ui, |ui| {
             let edit = egui::TextEdit::multiline(&mut self.input)
                 .id(id)
@@ -129,7 +139,7 @@ impl App {
                 .desired_rows(lines)
                 .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
                 .margin(Margin::ZERO)
-                .hint_text(RichText::new("Напишите сообщение").color(theme::c().weak));
+                .hint_text(RichText::new(hint).color(theme::c().weak));
             let response = ui.add(edit);
             // Пока человек печатает, модель успевает загрузиться.
             if response.changed() && self.agent.host.status == crate::host::Status::Off {
@@ -164,6 +174,9 @@ impl App {
                 }
             }
         });
+        if self.settings.mode != Mode::Chat {
+            self.place(ui, Kind::PickFolder, true);
+        }
         toggle(ui, &mut self.settings.think, icon::BRAIN, "Думать", "Рассуждать перед ответом. Дольше, но точнее");
         toggle(
             ui,
@@ -182,7 +195,7 @@ impl App {
                 if round(ui, icon::STOP, true, "Остановить (Esc)").clicked() {
                     self.halt("Остановлено");
                 }
-                if ready && round(ui, icon::ARROW_UP, true, "Отправить, когда закончит").clicked() {
+                if ready && round(ui, icon::ARROW_UP, true, "Дополнить задачу").clicked() {
                     self.send();
                 }
             } else {

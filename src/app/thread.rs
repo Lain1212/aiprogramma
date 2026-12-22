@@ -320,16 +320,15 @@ impl App {
             let texture = ui.ctx().load_texture(name, pixels, egui::TextureOptions::LINEAR);
             self.pictures.insert(name.to_owned(), texture);
         }
+        let mut opened = false;
         if let Some(texture) = self.pictures.get(name) {
             let image = egui::Image::new(texture)
                 .fit_to_exact_size(fit(texture.size_vec2(), max))
                 .corner_radius(CornerRadius::same(10));
-            let response = ui.add(image.sense(Sense::click())).on_hover_text("Открыть");
-            if response.clicked()
-                && let Some(path) = self.store.image_path(name)
-            {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(format!("file://{}", path.display())));
-            }
+            opened = ui.add(image.sense(Sense::click())).on_hover_text("Открыть").clicked();
+        }
+        if opened && let Some(path) = self.store.image_path(name) {
+            self.report(|_| platform::open_picture(&path));
         }
     }
 
@@ -536,6 +535,7 @@ fn ask(ui: &mut Ui, question: &Question, act: &mut Option<Act>) {
                 *act = Some(Act::Decide(Decision::Deny));
             }
         });
+        ui.label(theme::weak("Или напишите ниже, как сделать иначе").size(12.5));
     });
 }
 

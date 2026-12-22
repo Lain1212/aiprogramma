@@ -70,7 +70,7 @@ fn step(chat: &mut ChatThread, title: &str, outcome: Outcome, args: &str, text: 
 
 fn fill(app: &mut App) {
     app.settings.model_path = "Models/Qwen3.5-9B-Q4_K_M.gguf".into();
-    app.agent.host.status = Status::Ready(Ready { ctx: 16384, vision: true, gpu: true, spills: false });
+    app.agent.host.status = Status::Ready(Ready { ctx: 16384, vision: true, gpu: true, spills: None });
     for (title, days) in [("Почему тормозит Unity", 0), ("Рецепт борща", 1), ("Сортировка фотографий по папкам и датам", 20)] {
         let mut chat = ChatThread::blank();
         chat.push(message(Role::User, title));
@@ -180,7 +180,7 @@ fn preview() {
             "Найди возможности и требования CapCut для компьютера",
             "Найди возможности и требования Shotcut",
         ]);
-        app.queued = Some(message(Role::User, "И скажи, какая проще для новичка"));
+        app.agent.addition = Some(message(Role::User, "И скажи, какая проще для новичка"));
         app.input = "А ещё".into();
     });
     click("19-helpers-done", [1120., 780.], "Помощники", 20, |app| {
@@ -196,7 +196,7 @@ fn preview() {
     click("7-menu", [1120., 600.], "Q4_K_M", 20, |app| {
         fill(app);
         app.agent.host.status =
-            Status::Ready(Ready { ctx: 16384, vision: true, gpu: true, spills: true });
+            Status::Ready(Ready { ctx: 16384, vision: true, gpu: true, spills: Some(45) });
     });
     click("8-mode", [1120., 600.], "Спрашивать", 20, fill);
     click("9-steps", [1120., 860.], "powershell ./", 20, fill);

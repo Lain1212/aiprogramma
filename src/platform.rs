@@ -4,9 +4,17 @@ use anyhow::{Context, Result};
 use std::{
     fs::{File, Metadata, OpenOptions},
     io,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command},
 };
+
+/// Диск, на который можно сохранять.
+#[derive(Clone, Debug)]
+pub struct Drive {
+    pub root: PathBuf,
+    /// Свободно байт.
+    pub free: u64,
+}
 
 /// Дочерний процесс вместе со всеми потомками. При уничтожении (и при падении
 /// приложения) Windows закрывает всё дерево.
@@ -33,8 +41,12 @@ mod imp {
         process::CommandExt,
     };
     use windows_sys::Win32::{
-        Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW},
-        System::{JobObjects::*, Threading::CREATE_NO_WINDOW},
+        Storage::FileSystem::{
+            GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, MOVEFILE_WRITE_THROUGH,
+            MoveFileExW,
+        },
+        System::{JobObjects::*, Registry::*, Threading::CREATE_NO_WINDOW},
+        UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
     };
 
     impl Process {
@@ -103,10 +115,13 @@ mod imp {
         options.share_mode(1)
     }
 
+    fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
+        text.encode_wide().chain([0]).collect()
+    }
+
     /// В отличие от fs::rename никогда не заменяет существующий файл.
     pub fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
-        let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
-        let (from, to) = (wide(from), wide(to));
+        let (from, to) = (wide(from.as_os_str()), wide(to.as_os_str()));
         // SAFETY: строки завершены нулём и живут до конца вызова.
         if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
             return Err(io::Error::last_os_error());
@@ -137,6 +152,76 @@ mod imp {
         let app = if path.is_dir() { "explorer.exe" } else { r"System32\notepad.exe" };
         Command::new(Path::new(&root).join(app)).arg(path).spawn()?;
         Ok(())
+    }
+
+    /// Открывает картинку в «Фото», а если их удалили, в программе по умолчанию.
+    pub fn open_picture(path: &Path) -> Result<()> {
+        let mut size = 0;
+        // SAFETY: строки завершены нулём, нужен только размер значения.
+        let photos = unsafe {
+            RegGetValueW(
+                HKEY_CLASSES_ROOT,
+                wide("ms-photos".as_ref()).as_ptr(),
+                wide("URL Protocol".as_ref()).as_ptr(),
+                RRF_RT_ANY,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut size,
+            )
+        } == 0;
+        if photos && let Some(text) = path.to_str() {
+            let mut link = String::from("ms-photos:viewer?fileName=");
+            for byte in text.bytes() {
+                match byte {
+                    b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
+                        link.push(byte as char)
+                    }
+                    _ => link.push_str(&format!("%{byte:02X}")),
+                }
+            }
+            if start(link.as_ref()) {
+                return Ok(());
+            }
+        }
+        anyhow::ensure!(start(path.as_os_str()), "Не удалось открыть {}", path.display());
+        Ok(())
+    }
+
+    fn start(what: &std::ffi::OsStr) -> bool {
+        let (what, open) = (wide(what), wide("open".as_ref()));
+        let none = std::ptr::null();
+        // SAFETY: строки завершены нулём и живут до конца вызова.
+        let code = unsafe {
+            ShellExecuteW(std::ptr::null_mut(), open.as_ptr(), what.as_ptr(), none, none, SW_SHOWNORMAL)
+        };
+        // Всё, что не больше 32, — код ошибки.
+        code as usize > 32
+    }
+
+    /// Постоянные диски. Флешки и сетевые папки выбирают через «Другая папка».
+    pub fn drives() -> Vec<Drive> {
+        const FIXED: u32 = 3;
+        // SAFETY: функция без параметров.
+        let mask = unsafe { GetLogicalDrives() };
+        (0..26)
+            .filter(|i| mask & (1 << i) != 0)
+            .filter_map(|i| {
+                let root = format!("{}:\\", (b'A' + i) as char);
+                let name = wide(root.as_ref());
+                let mut free = 0;
+                // SAFETY: строка завершена нулём, размер пишется в свою переменную.
+                let ready = unsafe {
+                    GetDriveTypeW(name.as_ptr()) == FIXED
+                        && GetDiskFreeSpaceExW(
+                            name.as_ptr(),
+                            &mut free,
+                            std::ptr::null_mut(),
+                            std::ptr::null_mut(),
+                        ) != 0
+                };
+                ready.then(|| Drive { root: root.into(), free })
+            })
+            .collect()
     }
 }
 
@@ -177,6 +262,12 @@ mod imp {
     pub fn open_path(path: &Path) -> Result<()> {
         Command::new("open").arg(path).spawn().context("open")?;
         Ok(())
+    }
+    pub fn open_picture(path: &Path) -> Result<()> {
+        open_path(path)
+    }
+    pub fn drives() -> Vec<Drive> {
+        Vec::new()
     }
 }
 

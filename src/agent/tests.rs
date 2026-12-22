@@ -21,7 +21,7 @@ impl Bench {
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let store = AppStore::open(dir.join("data")).unwrap();
         let mut agent = Agent::new(Arc::new(|| ()));
-        let ready = Ready { ctx: 16384, vision: true, gpu: true, spills: false };
+        let ready = Ready { ctx: 16384, vision: true, gpu: true, spills: None };
         let (host, out, asked) = Host::fake(ready);
         agent.host = host;
         let settings = AppSettings {
@@ -261,6 +261,103 @@ fn stop_is_immediate_and_late_events_are_ignored() {
     assert_eq!(b.chat.messages[3].content, "Ответ");
 }
 
+/// Последнее, что в запросе сказал пользователь, и сколько в нём сообщений.
+fn asked_last(body: &Value) -> (String, usize) {
+    let messages = body["messages"].as_array().unwrap();
+    let last = messages.iter().rfind(|m| m["role"] == "user").unwrap();
+    (last["content"].to_string(), messages.len())
+}
+
+#[test]
+fn a_correction_interrupts_thinking_at_once() {
+    let mut b = Bench::new(Mode::Auto);
+    b.say("Сделай страницу");
+    b.out.send(Event::Delta(Delta::Thinking("Пусть будет красная".into())));
+    b.tick();
+    b.with(|a, c, e| a.add(c, e, "синюю", Vec::new()));
+    let (text, count) = asked_last(&(b.asked)().expect("новый запрос"));
+    // Два сообщения подряд уходят одним, чужой ответ между ними не нужен.
+    assert!(text.contains("Сделай страницу") && text.contains("синюю"), "{text}");
+    assert!(text.contains("продолжай") && count == 2);
+    // Хвост прерванных раздумий ничего не портит.
+    b.out.send(Event::Delta(Delta::Text("красная".into())));
+    b.out.send(Event::Done(Err(Failure::Stopped)));
+    b.reply("Готово, синяя");
+    assert!(b.agent.idle() && b.agent.addition.is_none());
+    let said: Vec<_> = b.chat.messages.iter().map(|m| m.content.as_str()).collect();
+    assert_eq!(said, ["Сделай страницу", "", "синюю", "Готово, синяя"]);
+    assert!(b.chat.messages[2].added && !b.chat.messages[1].thinking.is_empty());
+}
+
+#[test]
+fn a_correction_cancels_the_rest_of_the_plan() {
+    let mut b = Bench::new(Mode::Auto);
+    b.say("Создай три файла");
+    b.plan(&[
+        ("write_file", json!({"path":"a.txt","content":"1"})),
+        ("write_file", json!({"path":"b.txt","content":"2"})),
+        ("write_file", json!({"path":"c.txt","content":"3"})),
+    ]);
+    b.with(|a, c, e| a.add(c, e, "хватит одного", Vec::new()));
+    b.with(|a, c, e| a.add(c, e, "и назови его главным", Vec::new()));
+    // Начатое действие закончится, остальные уже не нужны.
+    assert!((b.asked)().is_none() && b.agent.addition.is_some());
+    let body = b.next_request();
+    let (text, _) = asked_last(&body);
+    assert!(text.contains("хватит одного\\nи назови его главным"), "{text}");
+    let outcomes: Vec<_> = b.results().into_iter().map(|(o, _)| o).collect();
+    assert_eq!(outcomes, [Outcome::Ok, Outcome::Denied, Outcome::Denied]);
+    assert!(b.dir.join("work/a.txt").is_file() && !b.dir.join("work/b.txt").exists());
+    // Каждый вызов в запросе получил свой результат.
+    let roles = |role: &str| {
+        body["messages"].as_array().unwrap().iter().filter(|m| m["role"] == role).count()
+    };
+    assert_eq!((roles("tool"), roles("user")), (3, 2));
+}
+
+#[test]
+fn a_correction_answers_the_question_instead_of_a_button() {
+    let mut b = Bench::new(Mode::Ask);
+    b.say("Запиши список");
+    b.call("write_file", json!({"path":"a.txt","content":"1"}));
+    assert!(matches!(b.agent.state, State::Asking(_)));
+    b.with(|a, c, e| a.add(c, e, "не туда, а в b.txt", Vec::new()));
+    let (text, _) = asked_last(&(b.asked)().expect("новый запрос"));
+    assert!(text.contains("не туда"));
+    assert_eq!(b.results()[0].0, Outcome::Denied);
+    assert!(!b.dir.join("work/a.txt").exists());
+    // Разрешения это не даёт.
+    b.call("write_file", json!({"path":"b.txt","content":"1"}));
+    assert!(matches!(b.agent.state, State::Asking(_)) && !b.dir.join("work/b.txt").exists());
+}
+
+#[test]
+fn a_started_answer_is_finished_before_the_correction() {
+    let mut b = Bench::new(Mode::Auto);
+    b.say("Расскажи о чае");
+    b.out.send(Event::Delta(Delta::Text("Чай бывает".into())));
+    b.tick();
+    b.with(|a, c, e| a.add(c, e, "а кофе?", Vec::new()));
+    assert!((b.asked)().is_none());
+    b.reply(" разный.");
+    // Дальше приложение начнёт с этого новую задачу.
+    assert!(b.agent.idle() && !b.agent.stopped);
+    assert_eq!(b.agent.addition.take().unwrap().content, "а кофе?");
+    assert_eq!(b.chat.messages[1].content, "Чай бывает разный.");
+    // А вот вызов, начатый после вступления, выполнять уже незачем.
+    b.say("Создай файл");
+    b.out.send(Event::Delta(Delta::Text("Сейчас создам.".into())));
+    b.tick();
+    b.with(|a, c, e| a.add(c, e, "не надо", Vec::new()));
+    assert!((b.asked)().is_none());
+    b.out.send(Event::Delta(Delta::Tool("write_file".into())));
+    b.tick();
+    let (text, _) = asked_last(&(b.asked)().expect("новый запрос"));
+    assert!(text.contains("не надо") && b.results().is_empty());
+    b.with(|a, c, _| a.stop(c, "Остановлено"));
+    assert!(b.agent.stopped);
+}
+
 #[test]
 fn loops_and_nonsense_end_with_a_notice() {
     let mut b = Bench::new(Mode::Auto);
@@ -337,7 +434,7 @@ fn overflow_shrinks_the_history_and_retries() {
 #[test]
 fn instructions_are_read_ahead_without_touching_the_chat() {
     let mut b = Bench::new(Mode::Ask);
-    b.out.send(Event::Ready(Ready { ctx: 16384, vision: true, gpu: true, spills: false }));
+    b.out.send(Event::Ready(Ready { ctx: 16384, vision: true, gpu: true, spills: None }));
     b.tick();
     let warm = (b.asked)().expect("прогрев");
     let body = b.say("Привет");
@@ -445,6 +542,22 @@ fn helpers_read_in_turn_and_only_conclusions_return() {
 }
 
 #[test]
+fn a_correction_waits_for_one_helper_but_not_for_all() {
+    let mut b = Bench::new(Mode::Auto);
+    b.say("Сравни чай и кофе");
+    b.call("ask_helpers", json!({"tasks":["Узнай о чае","Узнай о кофе"]}));
+    (b.asked)().expect("первый помощник");
+    b.with(|a, c, e| a.add(c, e, "кофе не нужен", Vec::new()));
+    assert!((b.asked)().is_none());
+    b.reply("Чай хороший.");
+    let body = (b.asked)().expect("снова главный");
+    let (text, _) = asked_last(&body);
+    assert!(text.contains("кофе не нужен") && b.agent.helpers().is_empty());
+    let (_, report) = b.results().remove(0);
+    assert!(report.contains("Чай хороший") && report.contains("Не начато"), "{report}");
+}
+
+#[test]
 fn a_helper_cannot_work_forever() {
     let mut b = bench(Mode::Auto, |s| s.helpers = 1);
     b.say("Разберись");
@@ -493,7 +606,7 @@ fn a_restarted_engine_goes_on_with_the_helper() {
     b.out.send(Event::Done(Err(Failure::Other("Не хватило памяти".into()))));
     b.tick();
     assert!(matches!(b.agent.state, State::Waiting) && (b.asked)().is_none());
-    b.out.send(Event::Ready(Ready { ctx: 8192, vision: false, gpu: true, spills: false }));
+    b.out.send(Event::Ready(Ready { ctx: 8192, vision: false, gpu: true, spills: None }));
     b.tick();
     assert!((b.asked)().expect("второй помощник").to_string().contains("Второе"));
     b.reply("Готово.");

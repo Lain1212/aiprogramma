@@ -175,6 +175,10 @@ pub fn inspect(name: &str) -> Result<Model> {
 }
 
 const GIB: f64 = 1073741824.;
+/// Видеопамять сверх самой модели: запас системе и рабочие буферы.
+const RESERVE: f64 = 1.5;
+/// Модуль зрения вместе с его буферами.
+const SIGHT: f64 = 1.3;
 
 #[derive(Default)]
 struct Meta {
@@ -223,11 +227,6 @@ impl Model {
         self.gib > (ram + (vram - 1.).max(0.)) * 0.8
     }
 
-    /// Не помещается в видеопамять целиком, часть слоёв считает процессор.
-    pub fn spills(&self, vram: f64) -> bool {
-        self.gib + 1.5 > vram
-    }
-
     fn context(&self, ram: f64, vram: f64, wanted: usize) -> usize {
         if wanted > 0 {
             return wanted.clamp(2048, self.trained_context.max(2048));
@@ -249,10 +248,15 @@ impl Model {
     pub fn plans(&self, ram: f64, vram: f64, wanted: usize) -> Vec<Plan> {
         let ctx = self.context(ram, vram, wanted);
         let less = (ctx / 2).max(4096).min(ctx);
+        // Зрение занимает больше гигабайта. Если из-за него модель перестаёт
+        // помещаться целиком, картинки пусть читает процессор: они нужны редко,
+        // а отвечает модель постоянно.
+        let need = self.gib + self.kv_bytes * ctx as f64 / GIB + RESERVE;
+        let vision_on_gpu = need + SIGHT <= vram || need > vram;
         let cpu = |ctx| Plan { ctx, gpu: false, margin: 0, batch: 256, vision_on_gpu: false, draft: false };
         let mut plans = if vram > 0. {
             vec![
-                Plan { ctx, gpu: true, margin: 1024, batch: 512, vision_on_gpu: true, draft: false },
+                Plan { ctx, gpu: true, margin: 1024, batch: 512, vision_on_gpu, draft: false },
                 Plan { ctx: less, gpu: true, margin: 2560, batch: 256, vision_on_gpu: false, draft: false },
             ]
         } else {
@@ -288,6 +292,13 @@ mod tests {
         assert_eq!((plans[1].ctx, plans[1].vision_on_gpu), (8192, false));
         assert!(!plans[2].gpu && plans[2].ctx >= 4096);
         assert!(moe35().plans(11., 0., 0).iter().all(|p| !p.gpu));
+    }
+
+    #[test]
+    fn vision_leaves_the_card_only_to_let_the_whole_model_in() {
+        let m = Model { gib: 5.5, trained_context: 131072, kv_bytes: 20000., ..Default::default() };
+        let sees = |vram| m.plans(20., vram, 16384)[0].vision_on_gpu;
+        assert!(sees(11.) && !sees(7.5) && sees(5.));
     }
 
     #[test]

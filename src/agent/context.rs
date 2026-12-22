@@ -37,8 +37,12 @@ fn today(message: &ChatMessage) -> String {
     format!("[Сегодня {}, {name}]", day.format("%d.%m.%Y"))
 }
 
-fn last_user(messages: &[ChatMessage]) -> usize {
-    messages.iter().rposition(|m| m.role == Role::User).unwrap_or(0)
+/// Маленькая модель иначе начинает задачу заново или бросает её.
+const ADDED: &str = "[Пользователь дописал это, пока ты работал. Учти и продолжай с того места, где остановился. Сделанное не повторяй.]";
+
+/// С какого сообщения началась текущая задача. Правки посреди работы — её часть.
+fn task(messages: &[ChatMessage]) -> usize {
+    messages.iter().rposition(|m| m.role == Role::User && !m.added).unwrap_or(0)
 }
 
 /// Номера, начиная с которых содержимое ещё показывается. Сдвигаются пачками,
@@ -51,7 +55,7 @@ fn recent(indexes: Vec<usize>, keep: usize) -> usize {
 impl Window {
     /// Освобождает место. false — сжимать больше нечего.
     fn squeeze(&mut self, messages: &[ChatMessage]) -> bool {
-        let current = last_user(messages);
+        let current = task(messages);
         let results: Vec<_> = (self.start..messages.len())
             .filter(|i| messages[*i].role == Role::Tool)
             .collect();
@@ -106,7 +110,7 @@ impl Window {
         load: &mut dyn FnMut(&str) -> Option<String>,
     ) -> Vec<Value> {
         let all = &chat.messages;
-        let current = last_user(all);
+        let current = task(all);
         let of = |f: &dyn Fn(&ChatMessage) -> bool| {
             (self.start..all.len()).filter(|i| f(&all[*i])).collect::<Vec<_>>()
         };
@@ -124,13 +128,16 @@ impl Window {
         let mut known = HashSet::new();
         let mut date = String::new();
         for (i, m) in all.iter().enumerate().skip(self.start) {
-            if i > current && i < self.steps {
+            if i > current && i < self.steps && m.role != Role::User {
                 continue;
             }
             match m.role {
                 Role::User => {
                     close(&mut out, &mut open);
                     let mut text = crate::text::clip_middle(&m.content, longest);
+                    if m.added {
+                        text = format!("{ADDED}\n\n{text}");
+                    }
                     if i == self.start && i > 0 {
                         text = format!("{}\n\n{text}", forgotten(&all[..i]));
                     }
@@ -391,6 +398,36 @@ mod tests {
         let small = show(&chat, w);
         let text = serde_json::to_string(&small).unwrap();
         assert!(text.contains("Шаг 1 — готово") && text.contains("коротко"));
+        assert_paired(&small);
+    }
+
+    #[test]
+    fn a_correction_belongs_to_the_task() {
+        let mut chat = ChatThread::blank();
+        chat.push(user("Прошлое"));
+        chat.push(answer("Ответ"));
+        chat.push(user("Главная задача"));
+        for i in 0..6 {
+            step(&mut chat, i, false, &"вывод ".repeat(200));
+        }
+        let mut before = show(&chat, chat.window);
+        chat.push(user("в синем цвете"));
+        chat.messages.last_mut().unwrap().added = true;
+        // Прочитанное не меняется, поэтому перечитывать его не нужно.
+        let now = show(&chat, chat.window);
+        assert_eq!(now[..before.len()], before[..]);
+        before = now;
+        step(&mut chat, 6, false, "коротко");
+        assert_eq!(show(&chat, chat.window)[..before.len()], before[..]);
+        step(&mut chat, 7, false, "коротко");
+        // Когда места нет, остаются и задача, и правка, и список сделанного.
+        let mut w = chat.window;
+        w.fit(&chat, 1_700);
+        let small = show(&chat, w);
+        let text = serde_json::to_string(&small).unwrap();
+        for part in ["Главная задача", "в синем цвете", "Шаг 1 — готово"] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
         assert_paired(&small);
     }
 

@@ -463,6 +463,7 @@ fn settle(
     let started = Instant::now();
     let mut attempt = 0;
     let mut above = now.surface["owned_surfaces"].clone();
+    let mut last_seen = now.elements.clone();
     loop {
         attempt += 1;
         driver.wait(PAUSE);
@@ -506,7 +507,12 @@ fn settle(
                 continue;
             }
         }
-        if late || effect(now, &after, action).0 || after.image != now.image {
+        // Текст ещё печатается: в поле видна только его часть.
+        let growing = matches!(action, TypeText { .. })
+            && std::mem::replace(&mut last_seen, after.elements.clone()) != after.elements
+            && started.elapsed() < PATIENCE * 2;
+        let done = effect(now, &after, action).0 || after.image != now.image;
+        if done || late && !growing {
             return Ok(Outcome::Same(after));
         }
     }

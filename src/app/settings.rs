@@ -272,21 +272,16 @@ impl App {
             theme::switch(ui, &mut s.windows, "Управлять окнами программ", "Нажимать кнопки и печатать в других программах. Без этого модель читает меньше инструкций и начинает отвечать быстрее");
             theme::switch(ui, &mut s.web, "Искать в интернете", "Запрос уходит поисковому сервису, остальной разговор остаётся здесь");
         });
-        section(ui, "Рабочая папка", "Здесь помощник ищет и создаёт файлы, если вы не назвали другое место.", |ui| {
-            let shown = if self.settings.workspace.is_empty() {
-                format!("{} (рабочий стол)", crate::agent::policy::desktop().display())
-            } else {
-                self.settings.workspace.clone()
-            };
-            ui.label(theme::weak(shown));
-            ui.horizontal(|ui| {
-                if ui.button("Изменить").clicked() {
-                    self.pick(ui.ctx(), Kind::PickFolder);
-                }
-                if !self.settings.workspace.is_empty() && ui.button("Рабочий стол").clicked() {
-                    self.settings.workspace.clear();
-                }
-            });
+        section(ui, "Куда сохранять", "Любой диск и любая папка. В чате можно назвать и другое место.", |ui| {
+            for (name, about, kind) in [
+                ("Файлы", "Здесь помощник создаёт и ищет файлы", Kind::PickFolder),
+                ("Картинки", "Снимки экрана, картинки из чатов и те, что сделает модель. Картинки из чата удаляются вместе с ним", Kind::PickPictures),
+            ] {
+                ui.label(name);
+                ui.label(theme::weak(about));
+                self.place(ui, kind, false);
+                ui.add_space(8.);
+            }
         });
     }
 
