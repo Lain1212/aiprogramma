@@ -145,11 +145,18 @@ pub fn run(script: &str, dir: &Path, seconds: u64, cancel: &AtomicBool) -> Resul
         None => (false, format!("Прервано: не завершилась за {} с", limit.as_secs())),
     };
     let body = if text.is_empty() { "(вывода нет)" } else { &text };
-    let note = if ok && opens(script) { WINDOW } else { "" };
-    Ok(Output { failed: !ok, ..Output::text(format!("{head}\n{body}{note}")) })
+    let note = match ok && opens(script) {
+        true if script.to_lowercase().contains("http") => SITE,
+        true => WINDOW,
+        false => "",
+    };
+    let settled = ok && (text.is_empty() || !note.is_empty());
+    Ok(Output { failed: !ok, settled, ..Output::text(format!("{head}\n{body}{note}")) })
 }
 
-const WINDOW: &str = "\n[Программа запущена, но что в её окне, отсюда не видно: там может быть вопрос или ошибка. Внутри окна ещё ничего не сделано и не сохранено. Если задача этого требует, доделай её и проверь результат.]";
+const SITE: &str = "\n[Адрес передан браузеру, страница открывается. Если просили только открыть её, всё сделано: сразу ответь, ничего не проверяй.]";
+
+const WINDOW: &str = "\n[Программа запущена. Если просили только открыть её, всё сделано: сразу ответь, ничего не проверяй. В её окне ещё ничего не сделано и не сохранено, там может быть вопрос. Если задача этого требует, продолжай через look.]";
 
 fn opens(script: &str) -> bool {
     let script = script.to_lowercase();
@@ -198,6 +205,14 @@ mod tests {
         let text = format!("C:\\a.txt\n{}:1: корзина\nC:\\b.txt", own.display());
         assert_eq!(without_own(&text), "C:\\a.txt\nC:\\b.txt");
         assert_eq!(without_own("a\n\nb"), "a\n\nb");
+    }
+
+    #[test]
+    fn an_opened_site_needs_no_checking() {
+        for text in [SITE, WINDOW] {
+            assert!(text.contains("всё сделано") && !text.contains("проверь"), "{text}");
+        }
+        assert!(WINDOW.contains("ничего не сделано и не сохранено") && !SITE.contains("look"));
     }
 
     #[test]

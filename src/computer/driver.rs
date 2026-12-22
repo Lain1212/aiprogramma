@@ -73,7 +73,8 @@ impl Driver {
         let start = if desktop.is_dir() { desktop.as_path() } else { bin };
         let job = new_job()?;
         let mut child = Command::new(exe)
-            .args(["mcp", "--direct"])
+            // Свой указатель драйвера двоился бы с указателем помощника.
+            .args(["mcp", "--direct", "--no-overlay"])
             .current_dir(start)
             .env("HOME", &home)
             .env("CUA_DRIVER_RS_HOME", &home)

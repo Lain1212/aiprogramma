@@ -39,9 +39,10 @@ use tools::{Access, Tool};
 use watch::Advice;
 
 const MAX_STEPS: usize = 100;
-const STEP_THOUGHTS: usize = 400;
+const STEP_THOUGHTS: usize = 200;
 const DOUBT_THOUGHTS: usize = 500;
 const LEAST_THOUGHTS: usize = 150;
+const LEAST_STEP: usize = 60;
 const SLOW_PACE: f32 = 8.;
 const FAILED: &str = "Не выполнялось: предыдущий шаг не удался.";
 const PRIVATE: &str = "Это служебная папка приложения: переписка, настройки, журнал. Ответа на задачу там нет, а всё важное из разговора у тебя уже есть";
@@ -54,9 +55,15 @@ pub struct Output {
     pub image: Option<Vec<u8>>,
     pub failed: bool,
     pub observation: bool,
+    /// Действие подтверждено, разбирать в ответе нечего.
+    pub settled: bool,
 }
 
 impl Output {
+    pub fn done(text: String) -> Self {
+        Self { settled: true, ..Self::text(text) }
+    }
+
     pub fn text(text: String) -> Self {
         Self { text, ..Self::default() }
     }
@@ -157,6 +164,8 @@ struct Turn {
     last: bool,
     doubt: bool,
     smooth: bool,
+    skipped: bool,
+    proven: bool,
     thinking: Option<Instant>,
     started: Option<Instant>,
 }
@@ -455,9 +464,9 @@ impl Agent {
         } else if settings.think {
             let answer = body["max_tokens"].as_u64().unwrap_or(0) as usize;
             let (budget, step) = match settings.depth {
-                Level::Low => ((answer / 2).min(600), 200),
+                Level::Low => ((answer / 2).min(600), STEP_THOUGHTS / 2),
                 Level::Usual => (answer / 2, STEP_THOUGHTS),
-                Level::High => (answer * 3 / 4, STEP_THOUGHTS * 4),
+                Level::High => (answer * 3 / 4, STEP_THOUGHTS * 8),
             };
             let budget = if self.turn.smooth { budget.min(step) } else { budget };
             let bearable = self.bearable(settings.depth, ready).unwrap_or(budget);
@@ -473,12 +482,15 @@ impl Agent {
         let pace = pace.or(slow.then_some(SLOW_PACE))?;
         let seconds = match (depth, self.turn.steps) {
             (Level::High, _) => return None,
+            (Level::Low, _) if self.turn.smooth => 3.,
+            (Level::Usual, _) if self.turn.smooth => 5.,
             (Level::Low, 0..=1) => 15.,
             (Level::Low, _) => 8.,
             (Level::Usual, 0..=1) => 60.,
             (Level::Usual, _) => 20.,
         };
-        Some(((pace * seconds) as usize).max(LEAST_THOUGHTS))
+        let least = if self.turn.smooth { LEAST_STEP } else { LEAST_THOUGHTS };
+        Some(((pace * seconds) as usize).max(least))
     }
 
     fn body(
@@ -578,6 +590,7 @@ impl Agent {
             last.calls = reply.calls.clone();
             self.turn.queue = reply.calls.into();
             self.turn.halt = None;
+            self.turn.skipped = false;
             return self.next(chat, env);
         }
         last.took = self.turn.started.map_or(0., |start| start.elapsed().as_secs_f32());
@@ -668,6 +681,7 @@ impl Agent {
                 _ => false,
             };
             if let Some(why) = self.turn.halt.filter(|_| acts) {
+                self.turn.skipped = true;
                 self.record(chat, env, &tool.title(), Output::text(why.into()), true);
                 continue;
             }
@@ -891,7 +905,7 @@ impl Agent {
             self.turn.target = seen.target;
         }
         let observation = seen.full || image.is_some();
-        Output { text, image, failed: false, observation }
+        Output { text, image, observation, ..Output::default() }
     }
 
     fn completed(&mut self, chat: &mut ChatThread, env: &Env, mut output: Output) {
@@ -916,7 +930,9 @@ impl Agent {
             }
         } else {
             self.turn.errors.clear();
+            self.turn.smooth |= output.settled && !self.turn.skipped;
         }
+        self.reassure(&mut output);
         if let Some(call) = self.turn.queue.front() {
             let key = format!("{}\0{}\0{said}", call.name, call.arguments);
             let count = self.turn.repeats.entry(key).or_default();
@@ -947,6 +963,21 @@ impl Agent {
             return self.finish(chat, stuck);
         }
         self.next(chat, env);
+    }
+
+    /// Осмотр сразу после подтверждённого действия — лишняя проверка, долго думать над ней незачем.
+    fn reassure(&mut self, output: &mut Output) {
+        let checks = self.turn.queue.front().is_some_and(|call| {
+            let page = call.name == "browser" && call.arguments.contains("\"look\"");
+            page || ["look", "list_windows"].contains(&call.name.as_str())
+        });
+        if checks && self.turn.proven && !output.failed {
+            self.turn.smooth = true;
+            output.text.push_str(
+                "\n[Прошлое действие уже подтверждено. Если задача выполнена, сразу ответь. Если нет, делай следующий шаг.]",
+            );
+        }
+        self.turn.proven = self.turn.smooth && !checks;
     }
 
     fn advise(&mut self, chat: &ChatThread, said: &str, output: &mut Output) {

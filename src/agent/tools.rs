@@ -667,7 +667,7 @@ impl Tool {
             Self::Delete { path } => files::delete(path),
             Self::Remember { note } => {
                 crate::storage::remember(memory, note)?;
-                Ok(Output::text("Записано в память".into()))
+                Ok(Output::done("Записано в память".into()))
             }
             Self::Open { name } => open(name, cancel),
             Self::Search { query } => web::search(query).map(Output::text),
@@ -677,7 +677,7 @@ impl Tool {
                 anyhow::ensure!(!cancel.load(Ordering::Acquire), "Остановлено");
                 webbrowser::open(&video.url).context("Не удалось открыть браузер")?;
                 let title = video.title.replace('[', "(").replace(']', ")");
-                Ok(Output::text(format!(
+                Ok(Output::done(format!(
                     "Открыто в браузере пользователя, играть начнёт само: [{title}]({})",
                     video.url
                 )))
@@ -697,7 +697,7 @@ fn open(name: &str, cancel: &AtomicBool) -> Result<Output> {
     let quoted = name.replace(['\'', '‘', '’', '‚', '‛'], "''");
     let script = format!(
         "$n='{quoted}'\n$a=@(Get-StartApps | Where-Object {{ $_.Name.IndexOf($n,[StringComparison]::OrdinalIgnoreCase) -ge 0 }} | Sort-Object {{ $_.Name.Length }})\n\
-         if(!$a){{ Write-Output \"Программа не найдена в меню Пуск\"; cmd /c exit 1 }} else {{ Start-Process ('shell:AppsFolder\\'+$a[0].AppID); Write-Output ('Открыта: '+$a[0].Name+'. Окно покажет look') }}"
+         if(!$a){{ Write-Output \"Программа не найдена в меню Пуск\"; cmd /c exit 1 }} else {{ Start-Process ('shell:AppsFolder\\'+$a[0].AppID); Write-Output ('Открыта: '+$a[0].Name) }}"
     );
     shell::run(&script, &crate::paths::home(), 30, cancel)
 }

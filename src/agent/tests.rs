@@ -974,6 +974,46 @@ fn a_restarted_engine_goes_on_with_the_helper() {
 }
 
 #[test]
+fn a_confirmed_action_is_not_checked_for_a_minute() {
+    let mut b = bench(Mode::Auto, |s| s.think = true);
+    let (computer, asked, done) = Computer::fake();
+    b.agent.computer = computer;
+    let budget = |body: Value| body["thinking_budget_tokens"].as_u64().unwrap();
+    b.say("Создай заметку");
+    b.agent.speed = 30.;
+    b.call("list_files", json!({"path":"."}));
+    assert_eq!(budget(b.next_request()), 600);
+    b.call("write_file", json!({"path":"a.txt","content":"1"}));
+    assert_eq!(budget(b.next_request()), 150);
+    let look = |b: &mut Bench| {
+        b.call("list_windows", json!({}));
+        asked.try_recv().unwrap();
+        done.send(computer::Event::Done(Observation {
+            target: String::new(),
+            element_labels: Vec::new(),
+            text: "окно".into(),
+            image: None,
+            verified: true,
+            snapshot_id: None,
+            window: None,
+            full: true,
+            moved: false,
+            files: false,
+        }))
+        .unwrap();
+        let budget = budget(b.next_request());
+        (budget, b.results().pop().unwrap().1.contains("уже подтверждено"))
+    };
+    assert_eq!(look(&mut b), (150, true));
+    assert!(!look(&mut b).1);
+    b.agent.speed = 5.;
+    b.call("write_file", json!({"path":"b.txt","content":"1"}));
+    assert_eq!(budget(b.next_request()), LEAST_STEP as u64);
+    let system = instructions(&b.with(|_, _, env| Setup::of(env)), true, "");
+    assert!(!system.contains("чего не проверил") && system.contains("Не перепроверяй"));
+}
+
+#[test]
 fn a_slow_computer_thinks_shorter() {
     let mut b = bench(Mode::Auto, |s| s.think = true);
     let free = b.say("Привет")["thinking_budget_tokens"].as_u64().unwrap();

@@ -133,7 +133,7 @@ pub fn write(path: &Path, content: &str) -> Result<Output> {
             .with_context(|| format!("Не удалось создать {}", parent.display()))?;
     }
     write_atomic(path, content.as_bytes())?;
-    Ok(Output::text(format!(
+    Ok(Output::done(format!(
         "{} {} · строк: {}",
         if existed { "Перезаписан" } else { "Создан" },
         path.display(),
@@ -160,7 +160,7 @@ pub fn edit(path: &Path, old: &str, new: &str, all: bool) -> Result<Output> {
     );
     ensure!(old != new, "Новый текст совпадает со старым");
     write_atomic(path, &encode(&text.replace(&old, &new), encoding, bom)?)?;
-    Ok(Output::text(format!("Изменён {} · замен: {found}", path.display())))
+    Ok(Output::done(format!("Изменён {} · замен: {found}", path.display())))
 }
 
 fn size(bytes: u64) -> String {
@@ -269,14 +269,14 @@ pub fn relocate(from: &Path, to: &Path) -> Result<Output> {
         fs::copy(from, &to).context("Не удалось скопировать файл")?;
         fs::remove_file(from).context("Файл скопирован, но исходный удалить не удалось")?;
     }
-    Ok(Output::text(format!("Перемещено в {}", to.display())))
+    Ok(Output::done(format!("Перемещено в {}", to.display())))
 }
 
 pub fn delete(path: &Path) -> Result<Output> {
     ensure!(path.symlink_metadata().is_ok(), "Нет {}", path.display());
     ensure!(path.parent().is_some_and(|p| p.parent().is_some()), "Корневые папки удалять нельзя");
     trash::delete(path).map_err(|e| anyhow::anyhow!("Не удалось отправить в корзину: {e}"))?;
-    Ok(Output::text(format!("{} в корзине", path.display())))
+    Ok(Output::done(format!("{} в корзине", path.display())))
 }
 
 #[cfg(test)]
