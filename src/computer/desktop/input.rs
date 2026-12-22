@@ -160,6 +160,8 @@ fn recheck_pixels(before: &Snapshot, now: &Snapshot, points: &[(u32, u32)]) -> R
 
 /// Отправляет ввод, а если драйвер отказался до отправки, пробует другой способ.
 /// `front` — настоящее нажатие в переднем окне, иначе ввод без переключения.
+/// Сочетание без переключения не отправляется никогда: многие программы не
+/// видят в нём Ctrl и печатают букву.
 fn deliver(driver: &mut dyn Rpc, tool: &str, mut args: Value, front: bool) -> Result<Value> {
     let modes = if front { ["foreground", "background"] } else { ["background", "foreground"] };
     args["delivery_mode"] = json!(modes[0]);
@@ -167,8 +169,27 @@ fn deliver(driver: &mut dyn Rpc, tool: &str, mut args: Value, front: bool) -> Re
     if !first.as_ref().is_err_and(|e| e.is::<NotSent>()) {
         return first;
     }
+    ensure!(
+        args["modifiers"].is_null(),
+        "Сочетание не нажато: Windows не вывела окно вперёд. Выбери тот же пункт в меню окна через click или попроси пользователя щёлкнуть по окну"
+    );
     args["delivery_mode"] = json!(modes[1]);
     driver.call(tool, args)
+}
+
+/// Фоновые нажатия многие программы не слышат, а клавиатура и так одна. Меню
+/// у окна без переключения часто не раскрывается. Уже открытому меню в своём
+/// окошке переключение, наоборот, мешает: оно закроется.
+fn needs_front(action: &DesktopAction, now: &Snapshot) -> bool {
+    let role = |e: &Value, role: &str| e["role"] == role;
+    match action {
+        PressKey { .. } | TypeText { element_index: None, .. } => true,
+        Click { element_index: Some(i), .. } if !action.advanced() => {
+            now.element(*i).is_some_and(|e| role(e, "MenuItem"))
+                && now.elements.iter().any(|e| role(e, "MenuBar"))
+        }
+        _ => action.advanced(),
+    }
 }
 
 fn dispatch(
@@ -178,9 +199,7 @@ fn dispatch(
     action: &DesktopAction,
 ) -> Result<Value> {
     let mut args = now.window.args();
-    // Фоновые нажатия многие программы не слышат, а клавиатура и так одна.
-    let front = action.advanced()
-        || matches!(action, PressKey { .. } | TypeText { element_index: None, .. });
+    let front = needs_front(action, now);
     let tool = match action {
         Click {
             element_index,
@@ -228,16 +247,10 @@ fn dispatch(
             );
             if let Some(i) = *element_index {
                 recheck_element(before, now, i, &mut args)?;
-                let role = now
-                    .element(i)
-                    .and_then(|e| e["role"].as_str())
-                    .unwrap_or("");
                 ensure!(
-                    matches!(
-                        role,
-                        "Edit" | "Document" | "ComboBox" | "Spinner" | "TextBox" | "DataItem"
-                    ),
-                    "Элемент {i} с ролью {role} не является полем ввода. Вызови look и найди Edit"
+                    now.element(i).is_some_and(state::is_field),
+                    "В элемент {i} печатать нельзя. Поля ввода в этом окне: {:?}. Вызови look и выбери одно из них",
+                    now.fields()
                 );
             }
             let mut key = args.clone();
@@ -534,7 +547,7 @@ impl Desktop {
                 "Изменилось активное окно приложения. Сначала перепроверь цель"
             );
         }
-        if (typing || action.advanced())
+        if (typing || needs_front(action, &now))
             && self.front != Some(id)
             && now.window.focus(driver).is_ok()
         {

@@ -111,6 +111,14 @@ impl Window {
     }
 }
 
+/// В такой элемент можно печатать.
+pub(super) fn is_field(element: &Value) -> bool {
+    matches!(
+        element["role"].as_str(),
+        Some("Edit" | "Document" | "ComboBox" | "Spinner" | "TextBox" | "DataItem")
+    )
+}
+
 pub(super) fn windows(driver: &mut dyn Rpc) -> Result<Vec<Window>> {
     let mut result = driver.call("list_windows", json!({}))?;
     serde_json::from_value(result["structuredContent"]["windows"].take())
@@ -449,6 +457,12 @@ impl Snapshot {
 
     pub fn element(&self, index: u32) -> Option<&Value> {
         self.elements.iter().find(|e| e["element_index"] == index)
+    }
+
+    /// Номера доступных полей ввода.
+    pub fn fields(&self) -> Vec<u32> {
+        let open = self.elements.iter().filter(|e| is_field(e) && e["enabled"] != false);
+        open.filter_map(|e| u32::try_from(e["element_index"].as_u64()?).ok()).collect()
     }
 
     pub fn allows_auto(&self, action: &DesktopAction) -> bool {

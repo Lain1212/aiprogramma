@@ -210,7 +210,7 @@ impl App {
                 (Level::High, "Долго"),
             ]);
         });
-        section(ui, "Фантазия", "Для файлов и команд лучше «Точно», для историй и идей «Смело».", |ui| {
+        section(ui, "Фантазия", "«Точно» отвечает предсказуемее, «Смело» чаще удивляет: подходит для историй и идей.", |ui| {
             pills(ui, &mut self.settings.fantasy, &[
                 (Level::Low, "Точно"),
                 (Level::Usual, "Обычно"),
@@ -316,7 +316,10 @@ impl App {
                 ("Ctrl+Alt+F8", "остановить управление окнами из любой программы"),
             ] {
                 ui.horizontal(|ui| {
-                    ui.add_sized([110., 20.], egui::Label::new(RichText::new(keys).size(13.5)).halign(egui::Align::Min));
+                    ui.allocate_ui_with_layout(vec2(110., 20.), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.set_min_width(110.);
+                        ui.label(RichText::new(keys).size(13.5));
+                    });
                     ui.label(theme::weak(what));
                 });
             }

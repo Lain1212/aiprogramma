@@ -3,6 +3,7 @@
 pub mod context;
 mod crew;
 mod files;
+mod names;
 pub mod policy;
 mod shell;
 pub mod tools;
@@ -431,7 +432,7 @@ impl Agent {
         if !matches!(self.state, State::Thinking { .. }) {
             return;
         }
-        let reply = match result {
+        let mut reply = match result {
             Ok(reply) => reply,
             Err(Failure::Overflow { prompt, .. }) if self.turn.overflow < 4 => {
                 self.turn.overflow += 1;
@@ -447,6 +448,11 @@ impl Agent {
             Err(Failure::Other(error)) => return self.finish(chat, Some(error)),
         };
         self.learn(&reply);
+        for call in &mut reply.calls {
+            if let Some(fixed) = names::restore(&chat.messages, &call.arguments) {
+                call.arguments = fixed;
+            }
+        }
         let Some(last) = chat.messages.last_mut() else { return };
         last.content.truncate(last.content.trim_end().len());
         if !reply.calls.is_empty() {

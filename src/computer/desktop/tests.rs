@@ -111,7 +111,7 @@ impl Rpc for TestDriver {
 #[test]
 fn refused_input_is_sent_the_other_way_only_once() {
     for (refuses, op, order) in [
-        ("foreground", json!({"op":"press_key","key":"ctrl+s"}), ["foreground", "background"]),
+        ("foreground", json!({"op":"press_key","key":"f5"}), ["foreground", "background"]),
         ("background", json!({"op":"click","element_index":13}), ["background", "foreground"]),
     ] {
         let mut driver = TestDriver::new("");
@@ -129,6 +129,47 @@ fn refused_input_is_sent_the_other_way_only_once() {
             .collect();
         assert_eq!(modes, order);
     }
+}
+
+#[test]
+fn a_shortcut_never_turns_into_a_letter() {
+    let mut driver = TestDriver::new("");
+    driver.refuses = "foreground";
+    let mut desktop = driver.inspect();
+    let press = action(json!({"op":"press_key","key":"ctrl+s","window_id":87,
+        "snapshot_id":desktop.last.as_ref().unwrap().id}));
+    let error = desktop.run(&mut driver, &press).unwrap_err().to_string();
+    assert!(error.contains("не нажато"), "{error}");
+    assert_eq!(driver.calls.iter().filter(|(name, _)| name == "press_key").count(), 1);
+}
+
+#[test]
+fn a_menu_opens_with_a_real_click() {
+    let mut driver = TestDriver::new("");
+    for state in &mut driver.states {
+        let elements = state["elements"].as_array_mut().unwrap();
+        elements.push(json!({"element_index":14,"role":"MenuBar","label":"Application"}));
+        elements.push(json!({"element_index":15,"role":"MenuItem","label":"Файл"}));
+    }
+    let mut desktop = driver.inspect();
+    let click = action(json!({"op":"click","element_index":15,"window_id":87,
+        "snapshot_id":desktop.last.as_ref().unwrap().id}));
+    desktop.run(&mut driver, &click).unwrap();
+    let sent = driver.calls.iter().find(|(name, _)| name == "click").unwrap();
+    assert_eq!(sent.1["delivery_mode"], "foreground");
+    assert!(driver.calls.iter().any(|(name, _)| name == "bring_to_front"));
+}
+
+#[test]
+fn text_goes_to_the_only_field() {
+    let mut driver = TestDriver::new("чай");
+    let mut desktop = driver.inspect();
+    let mut cmd = action(json!({"op":"type_text","window_id":87,"text":"чай","element_index":13}));
+    cmd.bind_observation(desktop.last.as_ref().map(|s| s.id.as_str()));
+    desktop.prelook(&mut driver, &mut cmd).unwrap();
+    assert!(desktop.run(&mut driver, &cmd).unwrap().verified);
+    let sent = driver.calls.iter().find(|(name, _)| name == "type_text").unwrap();
+    assert_eq!(sent.1["element_index"], 12);
 }
 
 #[test]

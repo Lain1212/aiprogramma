@@ -391,9 +391,22 @@ mod tests {
         ensure!(saved.moved && saved.window == Some(id), "окно сохранения не закрылось");
         let text = std::fs::read_to_string(&file)?;
         ensure!(text.trim_start_matches('\u{feff}') == "СИСЮЛИ", "в файле {text:?}");
+        // То же окно сохранения, но через меню.
+        let mut choose = |seen: &Observation, item: &str| -> Result<Observation> {
+            let named = |label: &str| label.to_lowercase().starts_with(item);
+            let found = seen.element_labels.iter().find(|(_, label)| named(label));
+            let (index, _) = found.with_context(|| format!("не видно {item}"))?;
+            step(json!({"op":"click","window_id":seen.window,"snapshot_id":seen.snapshot_id,
+                "element_index":index}))
+        };
+        let menu = choose(&saved, "menuitem \"file")?;
+        let again = choose(&menu, "menuitem \"save as")?;
+        ensure!(again.files, "окно сохранения не открылось из меню");
+        let back = step(json!({"op":"press_key","window_id":again.window,"key":"escape"}))?;
+        ensure!(back.window == Some(id), "окно сохранения не закрылось");
         let closed = step(json!({"op":"press_key","window_id":id,"key":"alt+f4"}))?;
         ensure!(closed.moved, "Блокнот не закрылся");
-        println!("ИТОГ: пять действий за {total:.1} с");
+        println!("ИТОГ: восемь действий за {total:.1} с");
         Ok(())
     }
 }

@@ -566,6 +566,16 @@ impl Desktop {
     }
 
     fn prelook(&mut self, driver: &mut dyn Rpc, action: &mut DesktopAction) -> Result<()> {
+        if let (Some(last), DesktopAction::TypeText { window_id, element_index: Some(i), .. }) =
+            (&self.last, &mut *action)
+            && last.window.id == *window_id
+        {
+            // Модель указала на подпись рядом, а поле ввода в окне одно.
+            let aside = last.element(*i).is_some_and(|e| !state::is_field(e));
+            if let (true, [field]) = (aside, last.fields().as_slice()) {
+                *i = *field;
+            }
+        }
         let Some(id) = action.keyboard() else { return Ok(()) };
         if self.last.as_ref().is_none_or(|s| s.window.id != id) {
             let window = state::resolve(driver, Some(id))?;
