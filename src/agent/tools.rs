@@ -68,6 +68,7 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
     let s = |about: &str| json!({"type":"string","description":about});
     let n = |about: &str| json!({"type":"integer","description":about});
     let b = |about: &str| json!({"type":"boolean","description":about});
+    let int = || json!({"type":"integer"});
     let mut all = vec![function(
         "remember",
         "Запомнить факт о пользователе или его просьбу на будущее. Только важное и надолго",
@@ -113,9 +114,9 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
     if mode == Mode::Chat {
         return all;
     }
-    let window = "window_id. Если не указан, берётся текущее окно";
-    let element = "Номер элемента из последнего показа окна. Надёжнее координат";
-    let front = "true, только если обычный клик не сработал";
+    let window = "Если нужно не текущее окно";
+    let element = "Номер из последнего показа окна";
+    let front = "true, если обычный клик не сработал";
     let shell = if cfg!(windows) { "PowerShell" } else { "sh" };
     all.extend([
         function(
@@ -190,9 +191,9 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
         ),
         function(
             "click",
-            "Нажать мышью в окне и показать, что изменилось. Нужен element_index или точка x, y",
+            "Нажать мышью в окне и показать, что изменилось. Нужен element_index, а если его нет, точка на картинке",
             json!({"window_id":n(window),"element_index":n(element),
-                "x":n("Пиксель последней картинки окна"),"y":n("Пиксель последней картинки окна"),
+                "x":n("Пиксель последней картинки окна"),"y":int(),
                 "count":n("2 для двойного клика"),
                 "button":{"type":"string","enum":["left","right","middle"]},"foreground":b(front)}),
             &[],
@@ -220,7 +221,7 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
         function(
             "drag",
             "Перетащить мышью между двумя точками последней картинки окна",
-            json!({"window_id":n(window),"from_x":n("x"),"from_y":n("y"),"to_x":n("x"),"to_y":n("y")}),
+            json!({"window_id":n(window),"from_x":int(),"from_y":int(),"to_x":int(),"to_y":int()}),
             &["from_x", "from_y", "to_x", "to_y"],
         ),
     ]);
