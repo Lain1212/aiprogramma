@@ -45,7 +45,7 @@ mod imp {
             GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, MOVEFILE_WRITE_THROUGH,
             MoveFileExW,
         },
-        System::{JobObjects::*, Registry::*, Threading::CREATE_NO_WINDOW},
+        System::{JobObjects::*, Threading::CREATE_NO_WINDOW},
         UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
     };
 
@@ -156,19 +156,10 @@ mod imp {
 
     /// Открывает картинку в «Фото», а если их удалили, в программе по умолчанию.
     pub fn open_picture(path: &Path) -> Result<()> {
-        let mut size = 0;
-        // SAFETY: строки завершены нулём, нужен только размер значения.
-        let photos = unsafe {
-            RegGetValueW(
-                HKEY_CLASSES_ROOT,
-                wide("ms-photos".as_ref()).as_ptr(),
-                wide("URL Protocol".as_ref()).as_ptr(),
-                RRF_RT_ANY,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut size,
-            )
-        } == 0;
+        // Без «Фото» Windows на такую ссылку предложила бы поискать программу.
+        let photos = std::env::var_os("LOCALAPPDATA").is_some_and(|dir| {
+            Path::new(&dir).join(r"Packages\Microsoft.Windows.Photos_8wekyb3d8bbwe").is_dir()
+        });
         if photos && let Some(text) = path.to_str() {
             let mut link = String::from("ms-photos:viewer?fileName=");
             for byte in text.bytes() {
@@ -289,4 +280,27 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     result.with_context(|| format!("Не удалось записать {}", path.display()))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_system_drive_is_listed_with_free_space() {
+        let drives = drives();
+        let system = std::env::var("SystemDrive").unwrap() + "\\";
+        assert!(drives.iter().any(|d| d.root == Path::new(&system) && d.free > 0), "{drives:?}");
+    }
+
+    /// Что открылось, проверяет `windows.yml`: заголовок окна «Фото» — имя файла.
+    #[test]
+    #[ignore = "открывает настоящее окно"]
+    fn live_picture_opens() {
+        let dir = std::env::temp_dir().join("Мои картинки & снимки #1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("снимок 100%.png");
+        image::RgbaImage::from_pixel(400, 300, image::Rgba([255, 140, 0, 255])).save(&path).unwrap();
+        open_picture(&path).unwrap();
+    }
 }

@@ -2,6 +2,7 @@
 use super::{App, theme};
 use crate::{
     agent::{Decision, Helper, Question, Stage, State, tools},
+    platform,
     storage::{ChatMessage, Mode, Outcome, Role, ToolCall},
 };
 use egui::{
