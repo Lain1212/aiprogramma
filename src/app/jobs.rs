@@ -2,7 +2,7 @@ use super::App;
 use crate::{
     paths,
     plugins::Order,
-    runtime::{Event, Outbox},
+    progress::{Part, Progress},
     update,
 };
 use anyhow::Result;
@@ -20,7 +20,7 @@ pub(super) struct Job {
     pub label: String,
     pub part: Option<f32>,
     pub stop: Arc<AtomicBool>,
-    pub progress: Receiver<Event>,
+    pub progress: Receiver<Part>,
     pub result: Receiver<Result<Option<PathBuf>>>,
 }
 
@@ -46,7 +46,7 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         kind: Kind,
-        work: impl FnOnce(&Outbox, &AtomicBool) -> Result<Option<PathBuf>> + Send + 'static,
+        work: impl FnOnce(&Progress, &AtomicBool) -> Result<Option<PathBuf>> + Send + 'static,
     ) {
         if self.job.is_some() {
             self.notice = Some("Сначала закончится то, что уже скачивается или открыто".into());
@@ -54,7 +54,7 @@ impl App {
         }
         let stop = Arc::<AtomicBool>::default();
         let (flag, wake) = (stop.clone(), ctx.clone());
-        let (out, progress) = Outbox::new({
+        let (out, progress) = Progress::channel({
             let ctx = ctx.clone();
             move || ctx.request_repaint()
         });
@@ -68,8 +68,8 @@ impl App {
 
     pub(super) fn poll_job(&mut self, ctx: &egui::Context) {
         let Some(job) = &mut self.job else { return };
-        while let Ok(Event::Progress(label, part)) = job.progress.try_recv() {
-            (job.label, job.part) = (label, part);
+        while let Ok(part) = job.progress.try_recv() {
+            (job.label, job.part) = part;
         }
         let result = match job.result.try_recv() {
             Ok(result) => result,

@@ -469,7 +469,7 @@ mod tests {
     fn live_voice() {
         let dir = std::env::temp_dir().join("Голос тест");
         let stop = std::sync::atomic::AtomicBool::new(false);
-        let (out, _progress) = crate::runtime::Outbox::new(|| ());
+        let (out, _progress) = crate::progress::Progress::channel(|| ());
         let start = Instant::now();
         install(&dir, &out, &stop).unwrap();
         println!("ИТОГ установка {:.1} с", start.elapsed().as_secs_f32());

@@ -1,5 +1,5 @@
 use super::{CATALOG, FILES, Offer, Plugin, Skill, load, matter, scan};
-use crate::{runtime::Outbox, text::clip};
+use crate::{progress::Progress, text::clip};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{
@@ -86,7 +86,7 @@ impl Order {
         }
     }
 
-    pub fn install(&self, root: &Path, out: &Outbox, stop: &AtomicBool) -> Result<PathBuf> {
+    pub fn install(&self, root: &Path, out: &Progress, stop: &AtomicBool) -> Result<PathBuf> {
         let archive = self.download(out, stop)?;
         self.place(root, Cursor::new(archive))
     }
@@ -99,7 +99,7 @@ impl Order {
         format!("{page}/tree/{}/{}", self.reference, self.path).trim_end_matches('/').to_owned()
     }
 
-    fn download(&self, out: &Outbox, stop: &AtomicBool) -> Result<Vec<u8>> {
+    fn download(&self, out: &Progress, stop: &AtomicBool) -> Result<Vec<u8>> {
         let reference = if self.reference.is_empty() { "HEAD" } else { &self.reference };
         let mut response = reqwest::blocking::Client::builder()
             .user_agent("LocalPC-Agent")
@@ -126,7 +126,7 @@ impl Order {
             ensure!(bytes.len() <= DOWNLOAD, "Репозиторий слишком большой: больше 80 МБ");
             if bytes.len() - shown >= 200_000 {
                 shown = bytes.len();
-                out.progress(format!("{:.1} МБ", shown as f64 / 1e6), None);
+                out.tell(format!("{:.1} МБ", shown as f64 / 1e6), None);
             }
         }
     }
@@ -567,7 +567,7 @@ mod tests {
     #[ignore = "Downloads a plugin from GitHub"]
     fn live_plugin() {
         let temp = Temp::new();
-        let (out, events) = Outbox::new(|| ());
+        let (out, events) = Progress::channel(|| ());
         let place = Order::offer(0).install(&temp.0, &out, &AtomicBool::new(false)).unwrap();
         let plugin = load(&place).unwrap();
         println!("{plugin:?}\nсообщений о ходе загрузки: {}", events.try_iter().count());

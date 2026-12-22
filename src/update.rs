@@ -1,7 +1,7 @@
 use crate::{
     download::{self, Asset},
     paths,
-    runtime::Outbox,
+    progress::Progress,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -125,7 +125,7 @@ fn previous() -> PathBuf {
     dir().join("previous.exe")
 }
 
-pub fn download(release: &Release, out: &Outbox, stop: &AtomicBool) -> Result<PathBuf> {
+pub fn download(release: &Release, out: &Progress, stop: &AtomicBool) -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
     ensure!(
         exe.parent() == Some(paths::root()),
@@ -140,7 +140,7 @@ pub fn download(release: &Release, out: &Outbox, stop: &AtomicBool) -> Result<Pa
     let asset =
         Asset { name: &name, url: &release.url, bytes: release.bytes, sha256: &release.sha256 };
     download::fetch(&asset, &dir(), stop, |n| {
-        out.progress(
+        out.tell(
             format!("{} из {} МБ", n / 1_000_000, release.bytes / 1_000_000),
             Some(n as f32 / release.bytes as f32),
         )
@@ -231,7 +231,7 @@ mod tests {
     fn live_update_replaces_the_running_program() {
         let release = newer().unwrap().expect("тесты не могут совпасть с релизом");
         println!("{release:?}");
-        let (out, events) = Outbox::new(|| ());
+        let (out, events) = Progress::channel(|| ());
         let new = download(&release, &out, &AtomicBool::new(false)).unwrap();
         println!("сообщений о ходе загрузки: {}", events.try_iter().count());
         let exe = std::env::current_exe().unwrap();

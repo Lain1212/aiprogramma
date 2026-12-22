@@ -2,7 +2,7 @@ use crate::{
     download::{self, Asset},
     model::{header, number, skip},
     paths,
-    runtime::Outbox,
+    progress::Progress,
 };
 use anyhow::{Result, ensure};
 use std::{
@@ -176,9 +176,9 @@ pub fn downloadable(model: &Path) -> Option<&'static Asset<'static>> {
     compatible(&first, family, false).unwrap_or(false).then_some(&family.projector)
 }
 
-pub fn install(asset: &Asset, out: &Outbox, stop: &AtomicBool) -> Result<PathBuf> {
+pub fn install(asset: &Asset, out: &Progress, stop: &AtomicBool) -> Result<PathBuf> {
     download::fetch(asset, &vision_dir(), stop, |n| {
-        out.progress(
+        out.tell(
             format!("{} из {} МБ", n / 1_000_000, asset.bytes / 1_000_000),
             Some(n as f32 / asset.bytes as f32),
         )

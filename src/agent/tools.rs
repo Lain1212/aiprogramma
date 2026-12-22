@@ -1,5 +1,6 @@
 use super::{
     Output, files,
+    kinds::{HELPERS, SKILL},
     policy::{self, Places, Risk},
     shell,
 };
@@ -60,10 +61,6 @@ pub enum Tool {
     Desktop(DesktopAction),
     Browse(browser::Request),
 }
-
-pub const HELPERS: &str = "ask_helpers";
-pub const SKILL: &str = "use_skill";
-pub const INPUTS: [&str; 6] = ["click", "type_text", "press_key", "scroll", "drag", "browser"];
 
 fn function(name: &str, about: &str, fields: Value, required: &[&str]) -> Value {
     json!({"type":"function","function":{"name":name,"description":about,
@@ -841,6 +838,8 @@ mod tests {
         }];
         for schema in schemas(&access(Mode::Auto, true), &skills) {
             let f = &schema["function"];
+            let name = f["name"].as_str().unwrap();
+            assert_eq!(super::super::kinds::of(name).name, name, "нет в kinds.rs");
             let mut args = json!({});
             for key in f["parameters"]["required"].as_array().unwrap() {
                 let field = &f["parameters"]["properties"][key.as_str().unwrap()];

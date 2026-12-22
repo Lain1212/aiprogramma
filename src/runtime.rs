@@ -3,7 +3,9 @@ use crate::{
     engine, model,
     model::{Model, Plan},
     monitor::ResourceMonitor,
-    paths, platform, projector,
+    paths, platform,
+    progress::Progress,
+    projector,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -61,6 +63,10 @@ impl Outbox {
     }
     pub fn progress(&self, label: impl Into<String>, part: Option<f32>) {
         self.send(Event::Progress(label.into(), part));
+    }
+    fn loading(&self) -> Progress {
+        let out = self.clone();
+        Progress::new(move |label, part| out.progress(label, part))
     }
 }
 
@@ -518,7 +524,7 @@ async fn supervise(
     let free = ResourceMonitor::new().sample();
     let ram = free.ram_total_gib - free.ram_used_gib;
     let vram = free.vram_total_gib.unwrap_or(0.) - free.vram_used_gib.unwrap_or(0.);
-    let exe = engine::prepare(&config.server, vram >= 1.8, out, stop)?;
+    let exe = engine::prepare(&config.server, vram >= 1.8, &out.loading(), stop)?;
     let notes = Notes::open(&exe);
     let help = capabilities(&exe, notes.as_ref(), stop).await?;
     let gpu = if engine::has_cuda(&exe) { vram } else if cfg!(target_os = "macos") { ram } else { 0. };

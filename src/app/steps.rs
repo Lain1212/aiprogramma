@@ -1,6 +1,10 @@
-use super::{App, diff::Diff, theme, thread::Act};
+use super::{App, diff, theme, thread::Act};
 use crate::{
-    agent::{Decision, Helper, Question, Stage, tools},
+    agent::{
+        Decision, Helper, Question, Stage,
+        kinds::{self, Mark, Shape},
+    },
+    diff::Diff,
     storage::{ChatMessage, Outcome, Role, ToolCall},
 };
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui, vec2};
@@ -82,7 +86,7 @@ impl App {
     }
 
     fn change_of(&mut self, index: usize) -> Option<Rc<Diff>> {
-        let call = self.call_of(index).filter(|c| ["edit_file", "write_file"].contains(&c.name.as_str()))?;
+        let call = self.call_of(index).filter(|c| kinds::of(&c.name).shape == Shape::Change)?;
         let id = call.id.clone();
         if let Some(diff) = self.diffs.get(&id) {
             return Some(diff.clone());
@@ -102,14 +106,14 @@ impl App {
         let message = &self.current.messages[index];
         let Some(result) = &message.tool else { return };
         let call = self.call_of(index);
-        let name = call.map_or("", |c| c.name.as_str());
+        let kind = kinds::of(call.map_or("", |c| &c.name));
         let fine = result.outcome == Outcome::Ok;
         let (mark, color) = match result.outcome {
-            Outcome::Ok => (mark(name), theme::c().weak),
+            Outcome::Ok => (picture(kind.mark), theme::c().weak),
             Outcome::Failed => (icon::WARNING, theme::c().warn),
             Outcome::Denied => (icon::PROHIBIT, theme::c().weak),
         };
-        let readable = fine && ["web_search", "open_page", tools::HELPERS, tools::SKILL].contains(&name);
+        let readable = fine && kind.shape == Shape::Text;
         let arguments = call.map(|c| pretty(&c.arguments)).unwrap_or_default();
         let images = message.images.clone();
         let content = message.content.clone();
@@ -118,7 +122,7 @@ impl App {
             theme::caption(ui, RichText::new(mark).color(color).size(15.));
             theme::caption(ui, theme::weak(title).size(14.));
             if let Some(diff) = diff.as_ref().filter(|_| fine) {
-                diff.counts(ui);
+                diff::counts(ui, diff);
             }
         };
         theme::unfold(ui, "step", false, header, |ui| {
@@ -131,7 +135,7 @@ impl App {
                     return;
                 }
                 match &diff {
-                    Some(diff) => diff.show(ui),
+                    Some(diff) => diff::show(ui, diff),
                     None if arguments.is_empty() => (),
                     None => code(ui, "Запрос", &arguments),
                 }
@@ -146,25 +150,25 @@ impl App {
     }
 }
 
-fn mark(tool: &str) -> &'static str {
-    match tool {
-        "run_command" => icon::TERMINAL_WINDOW,
-        "read_file" => icon::FILE_TEXT,
-        "write_file" => icon::FILE_PLUS,
-        "edit_file" => icon::PENCIL_SIMPLE_LINE,
-        "list_files" => icon::MAGNIFYING_GLASS,
-        "move_path" => icon::FOLDER_OPEN,
-        "delete_path" => icon::TRASH,
-        "remember" => icon::BOOKMARK_SIMPLE,
-        "web_search" | "open_page" | "open_site" | "browser" => icon::GLOBE,
-        "play_video" => icon::PLAY_CIRCLE,
-        "look" | "list_windows" => icon::EYE,
-        "click" | "drag" | "scroll" => icon::CURSOR_CLICK,
-        "type_text" | "press_key" => icon::KEYBOARD,
-        "open_app" | "window" | "focus_window" => icon::APP_WINDOW,
-        tools::HELPERS => icon::USERS_THREE,
-        tools::SKILL => icon::PUZZLE_PIECE,
-        _ => icon::CHECK,
+fn picture(mark: Mark) -> &'static str {
+    match mark {
+        Mark::Terminal => icon::TERMINAL_WINDOW,
+        Mark::File => icon::FILE_TEXT,
+        Mark::Create => icon::FILE_PLUS,
+        Mark::Edit => icon::PENCIL_SIMPLE_LINE,
+        Mark::Search => icon::MAGNIFYING_GLASS,
+        Mark::Folder => icon::FOLDER_OPEN,
+        Mark::Trash => icon::TRASH,
+        Mark::Memory => icon::BOOKMARK_SIMPLE,
+        Mark::Globe => icon::GLOBE,
+        Mark::Play => icon::PLAY_CIRCLE,
+        Mark::Eye => icon::EYE,
+        Mark::Pointer => icon::CURSOR_CLICK,
+        Mark::Keyboard => icon::KEYBOARD,
+        Mark::Window => icon::APP_WINDOW,
+        Mark::Helpers => icon::USERS_THREE,
+        Mark::Skill => icon::PUZZLE_PIECE,
+        Mark::Other => icon::CHECK,
     }
 }
 
@@ -258,7 +262,7 @@ pub(super) fn ask(ui: &mut Ui, question: &Question, act: &mut Option<Act>) {
         }
         if let Some((about, old, new)) = question.change() {
             ui.label(theme::weak(about));
-            framed(ui, |ui| Diff::new(old, new).show(ui));
+            framed(ui, |ui| diff::show(ui, &Diff::new(old, new)));
         } else if !question.detail.contains(&question.title) {
             ui.label(&question.title);
         }

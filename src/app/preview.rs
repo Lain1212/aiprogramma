@@ -2,7 +2,8 @@ use super::*;
 use crate::{
     agent::State,
     host::Status,
-    runtime::{Outbox, Ready},
+    progress::Progress,
+    runtime::Ready,
     storage::{Look, Outcome, ToolCall, ToolResult},
 };
 use egui::vec2;
@@ -193,7 +194,7 @@ fn preview() {
         app.page = Page::Models;
         app.usage.ram_total_gib = 16.;
         app.usage.vram_total_gib = Some(8.);
-        let (_, progress) = Outbox::new(|| ());
+        let (_, progress) = Progress::channel(|| ());
         let (tx, result) = mpsc::channel();
         std::mem::forget(tx);
         app.job = Some(Job {
@@ -321,7 +322,7 @@ fn preview() {
         app.current = ChatThread::blank();
         app.current.push(message(Role::User, "Где чай дешевле?"));
         step(&mut app.current, "Помощники · 2", Outcome::Ok, "{}", "**1. Цена чая в a.txt**\n\nЧай стоит 100 рублей (a.txt).\n\n**2. Цена чая в b.txt**\n\nЧай стоит 90 рублей (b.txt).");
-        app.current.messages[1].calls[0].name = crate::agent::tools::HELPERS.into();
+        app.current.messages[1].calls[0].name = crate::agent::kinds::HELPERS.into();
         let mut answer = message(Role::Assistant, "Дешевле в **b.txt**: 90 рублей против 100.");
         (answer.took, answer.speed) = (14.2, 41.);
         app.current.push(answer);

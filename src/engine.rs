@@ -1,7 +1,7 @@
 use crate::{
     download::{self, Asset},
     paths,
-    runtime::Outbox,
+    progress::Progress,
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -79,7 +79,7 @@ fn find_in(root: &Path) -> Vec<PathBuf> {
     found
 }
 
-pub fn prepare(configured: &str, gpu: bool, out: &Outbox, stop: &AtomicBool) -> Result<PathBuf> {
+pub fn prepare(configured: &str, gpu: bool, out: &Progress, stop: &AtomicBool) -> Result<PathBuf> {
     let chosen = Path::new(configured.trim().trim_matches('"'));
     if valid(chosen) {
         return Ok(std::path::absolute(chosen)?);
@@ -92,7 +92,7 @@ pub fn prepare(configured: &str, gpu: bool, out: &Outbox, stop: &AtomicBool) -> 
     }
     for old in paths::old_runtimes() {
         if let Some(exe) = find_in(&old).into_iter().find(|p| suits(p)) {
-            out.progress("Переношу движок в папку приложения", None);
+            out.tell("Переношу движок в папку приложения", None);
             if let Ok(exe) = adopt(&exe, &runtime, gpu) {
                 return Ok(exe);
             }
@@ -152,7 +152,7 @@ fn adopt(exe: &Path, runtime: &Path, gpu: bool) -> Result<PathBuf> {
     staging.publish(runtime, gpu)
 }
 
-fn download(runtime: &Path, gpu: bool, out: &Outbox, stop: &AtomicBool) -> Result<PathBuf> {
+fn download(runtime: &Path, gpu: bool, out: &Progress, stop: &AtomicBool) -> Result<PathBuf> {
     let assets = if gpu { CUDA } else { CPU };
     let total: u64 = assets.iter().map(|a| a.bytes).sum();
     let mut done = 0;
@@ -160,14 +160,14 @@ fn download(runtime: &Path, gpu: bool, out: &Outbox, stop: &AtomicBool) -> Resul
     for asset in assets {
         archives.push(download::fetch(asset, runtime, stop, |n| {
             let n = done + n;
-            out.progress(
+            out.tell(
                 format!("Скачиваю движок · {} из {} МБ", n / 1_000_000, total / 1_000_000),
                 Some(n as f32 / total as f32),
             )
         })?);
         done += asset.bytes;
     }
-    out.progress("Распаковываю движок", None);
+    out.tell("Распаковываю движок", None);
     let staging = Staging::new(runtime)?;
     for zip in &archives {
         extract(zip, &staging.0, |_| true).context("Не удалось распаковать движок")?;

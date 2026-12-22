@@ -1,4 +1,4 @@
-use crate::{download, download::Asset, monitor::ResourceSnapshot, paths, runtime::Outbox};
+use crate::{download, download::Asset, monitor::ResourceSnapshot, paths, progress::Progress};
 use anyhow::{Context, Result};
 use std::{
     path::PathBuf,
@@ -98,7 +98,7 @@ impl Item {
             .all(|f| std::fs::metadata(dir.join(f.name)).is_ok_and(|m| m.len() == f.bytes))
     }
 
-    pub fn install(&self, out: &Outbox, stop: &AtomicBool) -> Result<PathBuf> {
+    pub fn install(&self, out: &Progress, stop: &AtomicBool) -> Result<PathBuf> {
         let dir = paths::models().join(self.folder);
         std::fs::create_dir_all(&dir).with_context(|| format!("Нет доступа к {}", dir.display()))?;
         let total: u64 = self.files.iter().map(|f| f.bytes).sum();
@@ -106,7 +106,7 @@ impl Item {
         for file in self.files {
             download::fetch(file, &dir, stop, |n| {
                 let n = done + n;
-                out.progress(
+                out.tell(
                     format!("{:.1} из {:.1} ГБ", n as f64 / 1e9, total as f64 / 1e9),
                     Some((n as f64 / total as f64) as f32),
                 )

@@ -1,0 +1,452 @@
+use super::{
+    Agent, Decision, Env, Output, Question, State, context,
+    kinds::{self, Nature},
+    policy::{self, Places, Risk},
+    taught,
+    tools::{self, Tool},
+    watch::Advice,
+};
+use crate::{
+    browser,
+    computer::{self, Approval, Consent, DesktopAction, Observation},
+    pointer,
+    storage::{ChatMessage, ChatThread, Mode, Outcome, Role, ToolResult},
+};
+use anyhow::{Result, ensure};
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    thread,
+};
+
+const FAILED: &str = "Не выполнялось: предыдущий шаг не удался.";
+pub(super) const PRIVATE: &str = "Это служебная папка приложения: переписка, настройки, журнал. Ответа на задачу там нет, а всё важное из разговора у тебя уже есть";
+pub(super) const LOGINS: &str = "Профиль браузера закрыт: в нём пароли и входы пользователя. Не читай его, не копируй и не запускай браузер заново";
+const ROBOT: &str = "Проверку «я не робот» проходит только пользователь. Попроси его сделать это в окне браузера и остановись";
+
+/// Действия: спросить разрешение, выполнить и рассказать модели, что вышло.
+impl Agent {
+    pub(super) fn next(&mut self, chat: &mut ChatThread, env: &Env) {
+        if self.heed(chat, env) {
+            return;
+        }
+        let places = Places::new(env.workspace(), env.settings.picture_folder());
+        let vision = self.host.ready().is_some_and(|r| r.vision);
+        let mode = env.settings.mode;
+        while let Some(call) = self.turn.queue.front().cloned() {
+            let parsed = tools::parse(&call, &places.workspace, vision)
+                .and_then(|tool| permitted(&tool, env, chat).map(|()| tool));
+            let tool = match parsed {
+                Ok(tool) => tool,
+                Err(e) => {
+                    self.turn.halt = Some(FAILED);
+                    self.turn.bad += 1;
+                    let output = Output { failed: true, ..Output::text(format!("{e:#}")) };
+                    self.record(chat, env, kinds::of(&call.name).label, output, false);
+                    if self.turn.bad >= 5 {
+                        let note = "Модель несколько раз ошиблась в вызове инструмента. Попробуйте сформулировать задачу иначе или выбрать модель сильнее.";
+                        return self.finish(chat, Some(note.into()));
+                    }
+                    continue;
+                }
+            };
+            let acts = match &tool {
+                Tool::Desktop(action) => !action.read_only(),
+                Tool::Browse(request) => request.action.touches(),
+                _ => false,
+            };
+            if let Some(why) = self.turn.halt.filter(|_| acts) {
+                self.turn.skipped = true;
+                self.record(chat, env, &tool.title(), Output::text(why.into()), true);
+                continue;
+            }
+            let risk = match &tool {
+                Tool::Page { url, .. } if given(&chat.messages, url) => Risk::Free,
+                Tool::Site { url }
+                | Tool::Browse(browser::Request { action: browser::Action::Open { url }, .. })
+                    if !browser::local(url) && given(&chat.messages, url) =>
+                {
+                    Risk::Free
+                }
+                tool => tool.risk(&places),
+            };
+            let ask = match risk {
+                Risk::Danger(why) => Some(Some(why)),
+                Risk::Ask if mode != Mode::Auto && !self.turn.granted => Some(None),
+                _ => None,
+            };
+            return match (ask, tool) {
+                (Some(None), Tool::Desktop(action)) => {
+                    self.control(chat, env, action, Approval::Check)
+                }
+                (Some(danger), tool) => self.ask(tool, danger, false),
+                (None, tool) => self.run(chat, env, tool),
+            };
+        }
+        self.generate(chat, env);
+    }
+
+    fn ask(&mut self, tool: Tool, danger: Option<&'static str>, window: bool) {
+        pointer::think(false);
+        self.state = State::Asking(Question {
+            title: tool.title(),
+            detail: tool.detail(),
+            danger,
+            window,
+            replaces: matches!(&tool, Tool::Write { path, .. } if path.exists()),
+            tool,
+        });
+    }
+
+    pub fn decide(&mut self, chat: &mut ChatThread, env: &Env, decision: Decision) {
+        let State::Asking(question) = std::mem::take(&mut self.state) else { return };
+        match (decision, question.tool) {
+            (Decision::Deny, tool) => {
+                let output = Output::text("Пользователь отклонил это действие.".into());
+                self.record(chat, env, &tool.title(), output, true);
+                self.skip_rest(chat, env, "Не выполнялось.");
+                self.finish(chat, None);
+            }
+            (Decision::More, Tool::Desktop(action)) if question.window => {
+                self.control(chat, env, action, Approval::GrantWindow)
+            }
+            (Decision::More, Tool::Browse(request)) if question.window => {
+                self.turn.sites.extend(request.aim.as_ref().map(|aim| aim.site.clone()));
+                self.browse(chat, env, request);
+            }
+            (decision, tool) => {
+                if decision == Decision::More && question.danger.is_none() {
+                    self.turn.granted = true;
+                }
+                self.run(chat, env, tool)
+            }
+        }
+    }
+
+    fn run(&mut self, chat: &mut ChatThread, env: &Env, tool: Tool) {
+        if let Tool::Desktop(action) = tool {
+            let input = action.needs_confirmation() || action.advanced();
+            let approval = if input { Approval::Once } else { Approval::Ordinary };
+            return self.control(chat, env, action, approval);
+        }
+        if let Tool::Browse(request) = tool {
+            return self.browse(chat, env, request);
+        }
+        self.turn.smooth = false;
+        if let Tool::Helpers { tasks } = &tool {
+            return self.gather(chat, env, tasks);
+        }
+        if let Tool::Skill { name } = &tool {
+            self.state = State::Working(tool.title());
+            return self.completed(chat, env, taught(env.skills, name));
+        }
+        if matches!(tool, Tool::Open { .. }) {
+            self.turn.window = None;
+            self.turn.halt = Some("Не выполнялось. Программа открывается, вызови look.");
+        }
+        if matches!(tool, Tool::Site { .. }) {
+            self.turn.window = None;
+        }
+        self.state = State::Working(tool.title());
+        let vision = self.host.ready().is_some_and(|r| r.vision);
+        self.launch(env, tool, vision);
+    }
+
+    fn launch(&mut self, env: &Env, tool: Tool, vision: bool) {
+        self.job += 1;
+        self.cancel = Arc::default();
+        let (tx, job, cancel, wake) =
+            (self.tx.clone(), self.job, self.cancel.clone(), self.wake.clone());
+        let memory = env.store.memory_path();
+        thread::spawn(move || {
+            let work = std::panic::AssertUnwindSafe(|| tool.run(&memory, vision, &cancel));
+            let result = std::panic::catch_unwind(work)
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Внутренняя ошибка инструмента")));
+            let _ = tx.send((job, result));
+            wake();
+        });
+    }
+
+    fn control(
+        &mut self,
+        chat: &mut ChatThread,
+        env: &Env,
+        mut action: DesktopAction,
+        approval: Approval,
+    ) {
+        if let Err(e) = action.aim(self.turn.window) {
+            self.state = State::Working(Tool::Desktop(action).title());
+            let output = Output { failed: true, ..Output::text(format!("{e:#}")) };
+            return self.completed(chat, env, output);
+        }
+        action.bind_observation(self.turn.snapshot.as_deref());
+        if self.turn.target.starts_with("soffice.bin") {
+            action.prefer_foreground_for_calc();
+        }
+        self.state = State::Working(Tool::Desktop(action.clone()).title());
+        self.pending_action = Some(action.clone());
+        let request = computer::Request { action, approval, task: self.turn.id.clone() };
+        if let Err(e) = self.computer.submit(request, self.wake.clone()) {
+            let output = Output { failed: true, ..Output::text(format!("{e:#}")) };
+            self.completed(chat, env, output);
+        }
+    }
+
+    pub(super) fn desktop(&mut self, chat: &mut ChatThread, env: &Env, event: computer::Event) {
+        if !matches!(self.state, State::Working(_)) {
+            return;
+        }
+        let Some(action) = self.pending_action.take() else { return };
+        match event {
+            computer::Event::NeedsConsent(consent) => {
+                self.ask(Tool::Desktop(action), None, consent == Consent::OfferWindow)
+            }
+            computer::Event::Failed(e) => {
+                self.turn.snapshot = None;
+                let output = Output { failed: true, ..Output::text(e) };
+                self.completed(chat, env, output);
+            }
+            computer::Event::Done(seen) => {
+                let output = self.observed(env, &action, seen);
+                self.completed(chat, env, output);
+            }
+        }
+    }
+
+    fn browse(&mut self, chat: &mut ChatThread, env: &Env, request: browser::Request) {
+        self.state = State::Working(Tool::Browse(request.clone()).title());
+        self.visit = Some(request.clone());
+        if let Err(e) = self.browser.submit(request, self.wake.clone()) {
+            let output = Output { failed: true, ..Output::text(format!("{e:#}")) };
+            self.completed(chat, env, output);
+        }
+    }
+
+    pub(super) fn visited(&mut self, chat: &mut ChatThread, env: &Env, event: browser::Event) {
+        if !matches!(self.state, State::Working(_)) {
+            return;
+        }
+        let Some(request) = self.visit.take() else { return };
+        let output = match event {
+            browser::Event::Aimed(aim) if aim.robot => {
+                Output { failed: true, ..Output::text(ROBOT.into()) }
+            }
+            browser::Event::Aimed(aim) => {
+                let trusted = env.settings.mode == Mode::Auto
+                    || self.turn.granted
+                    || self.turn.sites.contains(&aim.site);
+                let risk = policy::touch(&request.action, &aim);
+                let request = browser::Request { aim: Some(aim), ..request };
+                return match risk {
+                    Risk::Danger(why) => self.ask(Tool::Browse(request), Some(why), false),
+                    Risk::Ask if !trusted => self.ask(Tool::Browse(request), None, true),
+                    _ => self.browse(chat, env, request),
+                };
+            }
+            browser::Event::Failed(e) => {
+                let observation = e.contains("<page>");
+                Output { failed: true, observation, ..Output::text(e) }
+            }
+            browser::Event::Done(seen) => {
+                self.turn.smooth = seen.changed;
+                if seen.moved {
+                    self.turn.halt = Some("Не выполнялось. Сначала посмотри, что стало со страницей.");
+                }
+                Output { observation: seen.full, ..Output::text(seen.text) }
+            }
+        };
+        self.completed(chat, env, output);
+    }
+
+    fn observed(&mut self, env: &Env, action: &DesktopAction, seen: Observation) -> Output {
+        let mut text = seen.text;
+        if seen.files {
+            let example = Places::new(env.workspace(), "").workspace.join("имя.txt");
+            text.push_str(&format!(
+                "\nЗдесь выбирают файл. Введи сразу полный путь через type_text с enter=true, например {}",
+                example.display()
+            ));
+        }
+        if seen.moved || action.leads_elsewhere() {
+            self.turn.halt = Some("Не выполнялось. Сначала посмотри, что стало с окном.");
+        } else if !seen.verified && matches!(action, DesktopAction::TypeText { .. }) {
+            self.turn.halt = Some("Не выполнялось. Сначала проверь, появился ли текст.");
+        }
+        self.turn.smooth = seen.verified;
+        let whole_screen = matches!(action, DesktopAction::Screenshot { window_id: None });
+        let image = seen.image.and_then(|bytes| {
+            // По точкам снимка окна модель кликает, его размер менять нельзя.
+            if whole_screen { crate::images::shrink(&bytes).ok() } else { Some(bytes) }
+        });
+        if seen.window.is_some() || !action.read_only() {
+            self.turn.snapshot = seen.snapshot_id;
+            self.turn.window = seen.window;
+            self.turn.target = seen.target;
+        }
+        let observation = seen.full || image.is_some();
+        Output { text, image, observation, ..Output::default() }
+    }
+
+    pub(super) fn completed(&mut self, chat: &mut ChatThread, env: &Env, mut output: Output) {
+        let title = match &self.state {
+            State::Working(title) => title.clone(),
+            _ => String::new(),
+        };
+        let said = output.text.clone();
+        let mut stuck = None;
+        if output.failed {
+            self.turn.halt = Some(FAILED);
+            self.turn.smooth = false;
+            let count = self.turn.errors.entry(said.clone()).or_default();
+            *count += 1;
+            if *count >= 8 {
+                let error = crate::text::clip(&said, 200);
+                stuck = Some(format!("Мешает одна и та же ошибка: {error}"));
+            } else if *count >= 3 {
+                output.text.push_str(
+                    "\n[Эта ошибка повторяется. Такой способ сейчас не работает: сделай иначе или объясни пользователю, что мешает]",
+                );
+            }
+        } else {
+            self.turn.errors.clear();
+            self.turn.smooth |= output.settled && !self.turn.skipped;
+        }
+        self.reassure(&mut output);
+        if let Some(call) = self.turn.queue.front() {
+            let key = format!("{}\0{}\0{said}", call.name, call.arguments);
+            let count = self.turn.repeats.entry(key).or_default();
+            *count += 1;
+            match *count {
+                3 | 4 => output.text.push_str(
+                    "\n[Этот вызов уже давал тот же результат. Попробуй другой способ или спроси пользователя]",
+                ),
+                5.. => {
+                    self.record(chat, env, &title, output, false);
+                    self.skip_rest(chat, env, "Не выполнялось.");
+                    let note = "Модель повторяет одно и то же действие. Уточните задачу.";
+                    return self.finish(chat, Some(note.into()));
+                }
+                _ => (),
+            }
+        }
+        if !output.failed {
+            self.turn.bad = 0;
+        }
+        self.advise(chat, &said, &mut output);
+        self.record(chat, env, &title, output, false);
+        if self.turn.last {
+            self.skip_rest(chat, env, "Не выполнялось.");
+        }
+        if stuck.is_some() {
+            self.skip_rest(chat, env, "Не выполнялось.");
+            return self.finish(chat, stuck);
+        }
+        self.next(chat, env);
+    }
+
+    /// Осмотр сразу после подтверждённого действия — лишняя проверка, долго думать над ней незачем.
+    fn reassure(&mut self, output: &mut Output) {
+        let checks = self.turn.queue.front().is_some_and(|call| {
+            let page = call.name == kinds::BROWSER && call.arguments.contains("\"look\"");
+            page || kinds::of(&call.name).nature == Nature::Checks
+        });
+        if checks && self.turn.proven && !output.failed {
+            self.turn.smooth = true;
+            output.text.push_str(
+                "\n[Прошлое действие уже подтверждено. Если задача выполнена, сразу ответь. Если нет, делай следующий шаг.]",
+            );
+        }
+        self.turn.proven = self.turn.smooth && !checks;
+    }
+
+    fn advise(&mut self, chat: &ChatThread, said: &str, output: &mut Output) {
+        let Some(call) = self.turn.queue.front().filter(|_| !output.failed) else { return };
+        let changed = match kinds::of(&call.name).nature {
+            Nature::Looks | Nature::Checks => false,
+            Nature::Inputs => self.turn.smooth,
+            Nature::Changes => true,
+        };
+        let advice = self.turn.watch.step(call, said, changed);
+        if advice == Advice::Go {
+            return;
+        }
+        let goal = context::goal(&chat.messages);
+        self.turn.doubt = true;
+        output.text.push_str(&match advice {
+            Advice::Check => format!(
+                "\n[Уже много шагов подряд ты только смотришь. Задача пользователя: {goal}. Если ответ уже есть, дай его. Если этот способ к нему не ведёт, выбери другой.]"
+            ),
+            Advice::Warn => format!(
+                "\n[Нового в результатах нет уже несколько шагов. Не повторяй этот способ с другими словами. Задача пользователя: {goal}. Реши, чего именно не хватает, и сделай иначе или скажи, что мешает.]"
+            ),
+            _ => {
+                self.turn.last = true;
+                format!(
+                    "\n[Инструменты отключены: последние шаги не приближают к цели. Задача пользователя: {goal}. Напиши ему, что получилось, что нет и почему, и предложи, как продолжить. Не говори «готово», если это не так.]"
+                )
+            }
+        });
+    }
+
+    pub(super) fn record(&mut self, chat: &mut ChatThread, env: &Env, title: &str, out: Output, denied: bool) {
+        let Some(call) = self.turn.queue.pop_front() else { return };
+        let mut message = ChatMessage::new(Role::Tool, out.text);
+        let vision = self.host.ready().is_some_and(|r| r.vision);
+        if let Some(bytes) = out.image.filter(|_| vision)
+            && let Ok(name) = env.store.save_image(&bytes)
+        {
+            message.images.push(name);
+        }
+        message.tool = Some(ToolResult {
+            call_id: call.id,
+            title: title.to_owned(),
+            outcome: match (denied, out.failed) {
+                (true, _) => Outcome::Denied,
+                (_, true) => Outcome::Failed,
+                _ => Outcome::Ok,
+            },
+            observation: out.observation,
+        });
+        chat.push(message);
+    }
+
+    pub(super) fn skip_rest(&mut self, chat: &mut ChatThread, env: &Env, why: &str) {
+        while let Some(call) = self.turn.queue.front().cloned() {
+            self.record(chat, env, kinds::of(&call.name).label, Output::text(why.into()), true);
+        }
+    }
+}
+
+pub(super) fn given(messages: &[ChatMessage], url: &str) -> bool {
+    let retold = |m: &ChatMessage| {
+        let id = m.tool.as_ref().map(|t| &t.call_id);
+        let mut calls = messages.iter().flat_map(|m| &m.calls);
+        id.is_some() && calls.any(|c| c.name == kinds::HELPERS && Some(&c.id) == id)
+    };
+    let sources = messages.iter().filter(|m| matches!(m.role, Role::User | Role::Tool));
+    sources.rev().any(|m| crate::web::mentioned(url, &m.content) && !retold(m))
+}
+
+/// Что выключено в настройках и куда модели нельзя, решается здесь, а не в самих инструментах.
+fn permitted(tool: &Tool, env: &Env, chat: &ChatThread) -> Result<()> {
+    let settings = env.settings;
+    let looks = matches!(tool, Tool::Search { .. } | Tool::Page { .. });
+    let online = looks || matches!(tool, Tool::Play { .. });
+    ensure!(settings.web || !online, "Поиск в интернете выключен пользователем");
+    let talk = looks
+        || matches!(tool, Tool::Remember { .. } | Tool::Helpers { .. } | Tool::Skill { .. });
+    ensure!(settings.mode != Mode::Chat || talk, "Доступ к компьютеру выключен пользователем");
+    let window = matches!(tool, Tool::Desktop(_) | Tool::Open { .. } | Tool::Window { .. });
+    ensure!(settings.windows || !window, "Управление окнами выключено в настройках");
+    let page = matches!(tool, Tool::Browse(_));
+    ensure!(settings.browser || !page, "Браузер выключен в настройках");
+    let helpers = matches!(tool, Tool::Helpers { .. });
+    ensure!(settings.helpers > 0 || !helpers, "Помощники выключены в настройках");
+    ensure!(!tool.pries() || policy::invited(&chat.messages), PRIVATE);
+    let instead = if settings.browser {
+        "Страницы, где нужен вход, открывай через browser"
+    } else {
+        "Открой страницу в обычном браузере через open_site и работай в его окне через look, click и type_text"
+    };
+    ensure!(!tool.logins(), "{LOGINS}. {instead}");
+    Ok(())
+}

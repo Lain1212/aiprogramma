@@ -3,7 +3,7 @@ use crate::{
     download::{self, Asset},
     engine::extract,
     paths, platform,
-    runtime::Outbox,
+    progress::Progress,
 };
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::blocking::{Client, multipart};
@@ -66,7 +66,7 @@ fn suits() -> bool {
     false
 }
 
-pub fn install(dir: &Path, out: &Outbox, stop: &AtomicBool) -> Result<PathBuf> {
+pub fn install(dir: &Path, out: &Progress, stop: &AtomicBool) -> Result<PathBuf> {
     ensure!(suits(), "Для голоса нужен процессор с AVX2, это почти все с 2014 года. У этого его нет");
     let total: u64 = ASSETS.iter().map(|a| a.bytes).sum();
     let mut done = 0;
@@ -74,7 +74,7 @@ pub fn install(dir: &Path, out: &Outbox, stop: &AtomicBool) -> Result<PathBuf> {
         download::fetch(asset, dir, stop, |n| {
             let n = done + n;
             let label = format!("{} из {} МБ", n / 1_000_000, total / 1_000_000);
-            out.progress(label, Some(n as f32 / total as f32))
+            out.tell(label, Some(n as f32 / total as f32))
         })?;
         done += asset.bytes;
     }

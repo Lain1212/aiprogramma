@@ -132,7 +132,7 @@ pub struct App {
     link: String,
     brand: Option<egui::TextureHandle>,
     pictures: HashMap<String, egui::TextureHandle>,
-    diffs: HashMap<String, Rc<diff::Diff>>,
+    diffs: HashMap<String, Rc<crate::diff::Diff>>,
     heights: HashMap<usize, (f32, f32)>,
     missing_vision: Option<&'static crate::download::Asset<'static>>,
     v_down: bool,

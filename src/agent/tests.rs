@@ -1,12 +1,14 @@
-use super::*;
+use super::{
+    talk::{LEAST_STEP, STEP_THOUGHTS},
+    *,
+};
 use crate::{
-    runtime::{Event, Outbox},
-    storage::Tone,
+    chat::{Delta, Failure, Finish, Reply},
+    runtime::{Event, Outbox, Ready},
+    storage::{Level, Outcome, Tone, ToolResult},
 };
-use std::{
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use serde_json::Value;
+use std::{path::PathBuf, thread, time::Duration};
 
 struct Bench {
     agent: Agent,
@@ -751,7 +753,7 @@ fn a_skill_is_offered_and_read_without_a_question() {
     let system = body["messages"][0]["content"].as_str().unwrap();
     assert!(system.contains("- pdf: Умеет pdf\n") && system.contains("кроме навыков из use_skill"));
     let tools = body["tools"].as_array().unwrap();
-    let tool = tools.iter().find(|t| t["function"]["name"] == tools::SKILL).unwrap();
+    let tool = tools.iter().find(|t| t["function"]["name"] == kinds::SKILL).unwrap();
     let names = &tool["function"]["parameters"]["properties"]["name"]["enum"];
     assert_eq!(*names, json!(["чистый-код", "pdf"]));
     b.call("use_skill", json!({"name":"/Чистый-код"}));
