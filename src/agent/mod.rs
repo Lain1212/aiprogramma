@@ -9,6 +9,7 @@ pub mod tools;
 mod watch;
 
 use crate::{
+    browser::{self, Browser},
     chat::{Delta, Failure, Finish, Reply},
     computer::{self, Approval, Computer, Consent, DesktopAction, Observation},
     host::{Host, Signal},
@@ -24,7 +25,7 @@ use policy::{Places, Risk};
 use prompt::{Key, Setup, instructions};
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -43,7 +44,8 @@ const LEAST_THOUGHTS: usize = 150;
 const SLOW_PACE: f32 = 8.;
 const FAILED: &str = "Не выполнялось: предыдущий шаг не удался.";
 const PRIVATE: &str = "Это служебная папка приложения: переписка, настройки, журнал. Ответа на задачу там нет, а всё важное из разговора у тебя уже есть";
-const LOGINS: &str = "Профиль браузера закрыт: в нём пароли и входы пользователя. Не читай его, не копируй и не запускай браузер заново. Открой страницу в обычном браузере через Start-Process 'адрес' и работай в его окне через look, click и type_text";
+const LOGINS: &str = "Профиль браузера закрыт: в нём пароли и входы пользователя. Не читай его, не копируй и не запускай браузер заново";
+const ROBOT: &str = "Проверку «я не робот» проходит только пользователь. Попроси его сделать это в окне браузера и остановись";
 
 #[derive(Debug, Default)]
 pub struct Output {
@@ -134,6 +136,7 @@ impl<'a> Env<'a> {
 struct Turn {
     id: String,
     granted: bool,
+    sites: HashSet<String>,
     steps: usize,
     bad: usize,
     blank: bool,
@@ -159,6 +162,7 @@ pub struct Agent {
     pub chat_id: String,
     pub speed: f32,
     computer: Computer,
+    browser: Browser,
     turn: Turn,
     crew: Option<crew::Crew>,
     ratio: f32,
@@ -170,6 +174,7 @@ pub struct Agent {
     job: u64,
     cancel: Arc<AtomicBool>,
     pending_action: Option<DesktopAction>,
+    visit: Option<browser::Request>,
     pub addition: Option<ChatMessage>,
     pub stopped: bool,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -184,6 +189,7 @@ impl Agent {
             chat_id: String::new(),
             speed: 0.,
             computer: Computer::default(),
+            browser: Browser::new(crate::paths::browser()),
             turn: Turn::default(),
             crew: None,
             ratio: 2.2,
@@ -195,6 +201,7 @@ impl Agent {
             job: 0,
             cancel: Arc::default(),
             pending_action: None,
+            visit: None,
             addition: None,
             stopped: false,
             wake,
@@ -285,9 +292,10 @@ impl Agent {
         self.skip_rest(chat, env, "Не выполнялось: пользователь дополнил задачу.");
         message.added = true;
         chat.push(message);
-        let Turn { id, granted, started, snapshot, target, window, .. } =
+        let Turn { id, granted, sites, started, snapshot, target, window, .. } =
             std::mem::take(&mut self.turn);
-        self.turn = Turn { id, granted, started, snapshot, target, window, ..Turn::default() };
+        self.turn =
+            Turn { id, granted, sites, started, snapshot, target, window, ..Turn::default() };
         self.generate(chat, env);
         true
     }
@@ -339,6 +347,10 @@ impl Agent {
         while let Some(event) = self.computer.poll() {
             changed = true;
             self.desktop(chat, env, event);
+        }
+        while let Some(event) = self.browser.poll() {
+            changed = true;
+            self.visited(chat, env, event);
         }
         if self.idle() {
             self.warm(env);
@@ -606,6 +618,10 @@ impl Agent {
                     "Управление окнами выключено в настройках"
                 );
                 anyhow::ensure!(
+                    env.settings.browser || !matches!(tool, Tool::Browse(_)),
+                    "Браузер выключен в настройках"
+                );
+                anyhow::ensure!(
                     env.settings.helpers > 0 || !matches!(tool, Tool::Helpers { .. }),
                     "Помощники выключены в настройках"
                 );
@@ -613,7 +629,15 @@ impl Agent {
                     !tool.pries() || policy::invited(&chat.messages),
                     PRIVATE
                 );
-                anyhow::ensure!(!tool.logins(), LOGINS);
+                anyhow::ensure!(
+                    !tool.logins(),
+                    "{LOGINS}. {}",
+                    if env.settings.browser {
+                        "Страницы, где нужен вход, открывай через browser"
+                    } else {
+                        "Открой страницу в обычном браузере через Start-Process 'адрес' и работай в его окне через look, click и type_text"
+                    }
+                );
                 Ok(tool)
             });
             let tool = match parsed {
@@ -630,14 +654,22 @@ impl Agent {
                     continue;
                 }
             };
-            if let (Tool::Desktop(action), Some(why)) = (&tool, self.turn.halt)
-                && !action.read_only()
-            {
+            let acts = match &tool {
+                Tool::Desktop(action) => !action.read_only(),
+                Tool::Browse(request) => request.action.touches(),
+                _ => false,
+            };
+            if let Some(why) = self.turn.halt.filter(|_| acts) {
                 self.record(chat, env, &tool.title(), Output::text(why.into()), true);
                 continue;
             }
             let risk = match &tool {
                 Tool::Page { url, .. } if given(&chat.messages, url) => Risk::Free,
+                Tool::Browse(browser::Request { action: browser::Action::Open { url }, .. })
+                    if !browser::local(url) && given(&chat.messages, url) =>
+                {
+                    Risk::Free
+                }
                 tool => tool.risk(&places),
             };
             let ask = match risk {
@@ -679,6 +711,10 @@ impl Agent {
             (Decision::More, Tool::Desktop(action)) if question.window => {
                 self.control(chat, env, action, Approval::GrantWindow)
             }
+            (Decision::More, Tool::Browse(request)) if question.window => {
+                self.turn.sites.extend(request.aim.as_ref().map(|aim| aim.site.clone()));
+                self.browse(chat, env, request);
+            }
             (decision, tool) => {
                 if decision == Decision::More && question.danger.is_none() {
                     self.turn.granted = true;
@@ -693,6 +729,9 @@ impl Agent {
             let input = action.needs_confirmation() || action.advanced();
             let approval = if input { Approval::Once } else { Approval::Ordinary };
             return self.control(chat, env, action, approval);
+        }
+        if let Tool::Browse(request) = tool {
+            return self.browse(chat, env, request);
         }
         self.turn.smooth = false;
         if let Tool::Helpers { tasks } = &tool {
@@ -770,6 +809,51 @@ impl Agent {
                 self.completed(chat, env, output);
             }
         }
+    }
+
+    fn browse(&mut self, chat: &mut ChatThread, env: &Env, request: browser::Request) {
+        self.state = State::Working(Tool::Browse(request.clone()).title());
+        self.visit = Some(request.clone());
+        if let Err(e) = self.browser.submit(request, self.wake.clone()) {
+            let output = Output { failed: true, ..Output::text(format!("{e:#}")) };
+            self.completed(chat, env, output);
+        }
+    }
+
+    fn visited(&mut self, chat: &mut ChatThread, env: &Env, event: browser::Event) {
+        if !matches!(self.state, State::Working(_)) {
+            return;
+        }
+        let Some(request) = self.visit.take() else { return };
+        let output = match event {
+            browser::Event::Aimed(aim) if aim.robot => {
+                Output { failed: true, ..Output::text(ROBOT.into()) }
+            }
+            browser::Event::Aimed(aim) => {
+                let trusted = env.settings.mode == Mode::Auto
+                    || self.turn.granted
+                    || self.turn.sites.contains(&aim.site);
+                let risk = policy::touch(&request.action, &aim);
+                let request = browser::Request { aim: Some(aim), ..request };
+                return match risk {
+                    Risk::Danger(why) => self.ask(Tool::Browse(request), Some(why), false),
+                    Risk::Ask if !trusted => self.ask(Tool::Browse(request), None, true),
+                    _ => self.browse(chat, env, request),
+                };
+            }
+            browser::Event::Failed(e) => {
+                let observation = e.contains("<page>");
+                Output { failed: true, observation, ..Output::text(e) }
+            }
+            browser::Event::Done(seen) => {
+                self.turn.smooth = seen.changed;
+                if seen.moved {
+                    self.turn.halt = Some("Не выполнялось. Сначала посмотри, что стало со страницей.");
+                }
+                Output { observation: seen.full, ..Output::text(seen.text) }
+            }
+        };
+        self.completed(chat, env, output);
     }
 
     fn observed(&mut self, env: &Env, action: &DesktopAction, seen: Observation) -> Output {
@@ -943,7 +1027,9 @@ impl Agent {
         self.turn = Turn::default();
         self.crew = None;
         self.pending_action = None;
+        self.visit = None;
         self.computer.stop();
+        self.browser.cancel();
         let blank = chat.messages.last().is_some_and(|m| {
             m.role == Role::Assistant && m.is_blank() && m.thinking.is_empty()
         });

@@ -65,6 +65,7 @@ pub struct AppSettings {
     pub depth: Level,
     pub fantasy: Level,
     pub windows: bool,
+    pub browser: bool,
     pub helpers: usize,
     pub gentle: bool,
     pub preload: bool,
@@ -96,6 +97,7 @@ impl Default for AppSettings {
             depth: Level::Usual,
             fantasy: Level::Usual,
             windows: true,
+            browser: true,
             helpers: 3,
             gentle: false,
             preload: true,
@@ -515,7 +517,7 @@ mod tests {
         assert_eq!(settings.model_path, r"D:\m.gguf");
         assert_eq!((settings.context, settings.auto_stop_minutes), (0, 30));
         assert!(settings.web && settings.show_thinking && !settings.think);
-        assert!(settings.windows && settings.preload && !settings.gentle);
+        assert!(settings.windows && settings.browser && settings.preload && !settings.gentle);
         assert_eq!((settings.helpers, settings.zoom), (3, 100));
         assert!(!chats[0].pinned && chats[0].messages[0].took == 0.);
     }

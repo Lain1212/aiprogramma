@@ -1,0 +1,23 @@
+<!doctype html><meta charset="utf-8"><title>Заявка</title>
+<div id="page">
+<h1>Заявка на чай</h1>
+<form id="form">
+  <p><label>Имя <input name="name" value="Старое имя"></label>
+  <p><label>Сорт <select name="sort"><option value="">Выберите</option><option>Зелёный</option><option>Чёрный</option><option>Белый</option></select></label>
+  <p>Упаковка: <label><input type="radio" name="box" value="пакет" checked> Пакет</label> <label><input type="radio" name="box" value="банка"> Банка</label>
+  <p><label>Дата <input type="date" name="day"></label>
+  <p><label>Пожелания <textarea name="wish"></textarea></label>
+  <p><button>Сохранить</button> <button type="button" disabled>Распечатать</button>
+</form>
+<p id="result"></p>
+</div>
+<script>
+  form.onsubmit = event => {
+    event.preventDefault();
+    const said = [...new FormData(form).values()].join(', ');
+    setTimeout(async () => {
+      result.textContent = 'Сохраняю…';
+      result.textContent = await (await fetch('/slow?' + encodeURIComponent(said))).text();
+    }, 100);
+  };
+</script>

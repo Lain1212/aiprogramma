@@ -62,6 +62,9 @@ pub fn runtime() -> PathBuf {
 pub fn plugins() -> PathBuf {
     root().join("Plugins")
 }
+pub fn browser() -> PathBuf {
+    root().join("Browser")
+}
 pub fn log() -> PathBuf {
     data().join("llama-server.log")
 }

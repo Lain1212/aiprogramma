@@ -561,6 +561,167 @@ fn invented_addresses_need_permission() {
     assert!(known("https://example.com/a") && !known("https://example.com/b"));
 }
 
+type Answer = Box<dyn Fn(&browser::Job, browser::Event)>;
+
+fn surfing(mode: Mode) -> (Bench, Receiver<browser::Job>, Answer) {
+    let mut b = Bench::new(mode);
+    let (browser, asked, answer) = Browser::fake();
+    b.agent.browser = browser;
+    (b, asked, Box::new(answer))
+}
+
+fn aim(label: &str) -> Box<browser::Aim> {
+    Box::new(browser::Aim {
+        kind: browser::Kind::Button,
+        site: "tea.ru".into(),
+        label: label.into(),
+        ..browser::Aim::default()
+    })
+}
+
+fn page(text: &str, moved: bool) -> browser::Event {
+    let text = text.to_owned();
+    browser::Event::Done(browser::Seen { text, full: moved, changed: true, moved })
+}
+
+#[test]
+fn a_site_is_trusted_once_for_the_task() {
+    let (mut b, asked, answer) = surfing(Mode::Ask);
+    b.say("Положи чай с tea.ru в корзину");
+    b.call("browser", json!({"do":"open","text":"tea.ru"}));
+    answer(&asked.try_recv().unwrap(), page("[5] кнопка «В корзину»", true));
+    b.next_request();
+    let click = json!({"do":"click","n":5});
+    b.call("browser", click.clone());
+    let job = asked.try_recv().unwrap();
+    assert!(job.request.aim.is_none());
+    answer(&job, browser::Event::Aimed(aim("В корзину")));
+    b.tick();
+    let State::Asking(q) = &b.agent.state else { panic!("{:?}", b.agent.state) };
+    assert!(q.window && q.danger.is_none() && q.title.contains("В корзину") && q.detail.contains("tea.ru"));
+    assert!(asked.try_recv().is_err());
+    b.with(|a, c, e| a.decide(c, e, Decision::More));
+    let job = asked.try_recv().unwrap();
+    assert_eq!(job.request.aim, Some(aim("В корзину")));
+    answer(&job, page("На странице изменилось: Корзина (1)", false));
+    b.next_request();
+    b.call("browser", click.clone());
+    answer(&asked.try_recv().unwrap(), browser::Event::Aimed(aim("В корзину")));
+    b.tick();
+    let job = asked.try_recv().unwrap();
+    assert!(job.request.aim.is_some());
+    answer(&job, page("На странице изменилось: Корзина (2)", false));
+    b.next_request();
+    b.call("browser", click.clone());
+    let elsewhere = Box::new(browser::Aim { site: "other.ru".into(), ..*aim("Далее") });
+    answer(&asked.try_recv().unwrap(), browser::Event::Aimed(elsewhere));
+    b.tick();
+    assert!(matches!(&b.agent.state, State::Asking(q) if q.detail.contains("other.ru")));
+}
+
+#[test]
+fn paying_and_home_addresses_are_asked_even_in_auto_mode() {
+    let (mut b, asked, answer) = surfing(Mode::Auto);
+    b.say("Закажи чай на http://192.168.0.5/");
+    b.call("browser", json!({"do":"open","text":"http://192.168.0.5/"}));
+    assert!(matches!(&b.agent.state, State::Asking(q) if q.danger.is_some() && !q.window));
+    b.with(|a, c, e| a.decide(c, e, Decision::Once));
+    answer(&asked.try_recv().unwrap(), page("[1] кнопка «Оформить заказ»", true));
+    b.next_request();
+    b.call("browser", json!({"do":"click","n":1}));
+    answer(&asked.try_recv().unwrap(), browser::Event::Aimed(aim("Оформить заказ")));
+    b.tick();
+    assert!(matches!(&b.agent.state, State::Asking(q) if q.danger.is_some()));
+    b.with(|a, c, e| a.decide(c, e, Decision::Deny));
+    assert!(b.agent.idle() && asked.try_recv().is_err());
+    b.say("Тогда просто открой каталог");
+    b.call("browser", json!({"do":"click","n":2}));
+    answer(&asked.try_recv().unwrap(), browser::Event::Aimed(aim("Каталог")));
+    b.tick();
+    assert!(asked.try_recv().unwrap().request.aim.is_some());
+}
+
+#[test]
+fn a_plan_stops_when_the_page_changes_and_a_robot_check_is_left_to_the_user() {
+    let (mut b, asked, answer) = surfing(Mode::Auto);
+    b.say("Поищи чай на tea.ru");
+    b.plan(&[
+        ("browser", json!({"do":"open","text":"tea.ru"})),
+        ("browser", json!({"do":"type","n":4,"text":"чай","enter":true})),
+    ]);
+    answer(&asked.try_recv().unwrap(), page("[9] поле «Поиск»", true));
+    b.next_request();
+    assert!(asked.try_recv().is_err());
+    assert_eq!(b.results()[1].0, Outcome::Denied);
+    b.call("browser", json!({"do":"click","n":9}));
+    let robot = Box::new(browser::Aim { robot: true, ..*aim("Я не робот") });
+    answer(&asked.try_recv().unwrap(), browser::Event::Aimed(robot));
+    b.next_request();
+    assert!(asked.try_recv().is_err());
+    let (outcome, text) = b.results().pop().unwrap();
+    assert!(outcome == Outcome::Failed && text.contains("только пользователь"), "{text}");
+    b.call("browser", json!({"do":"look"}));
+    let job = asked.try_recv().unwrap();
+    b.with(|a, c, _| a.stop(c, "Остановлено"));
+    answer(&job, page("поздно", true));
+    b.tick();
+    assert!(b.agent.idle() && !b.results().iter().any(|(_, text)| text == "поздно"));
+}
+
+#[test]
+fn the_browser_belongs_to_the_main_model_and_can_be_switched_off() {
+    let named = |body: &Value| body["tools"].to_string().contains("\"browser\"");
+    let system = |body: &Value| body["messages"][0]["content"].as_str().unwrap().to_owned();
+    let mut b = bench(Mode::Auto, |s| s.web = true);
+    let body = b.say("Привет");
+    assert!(named(&body) && system(&body).contains("через browser"));
+    assert!(!system(&body).contains("Start-Process 'адрес'"));
+    b.call("ask_helpers", json!({"tasks":["Узнай цену чая"]}));
+    let body = b.next_request();
+    assert!(!named(&body), "{body}");
+    b.call("browser", json!({"do":"look"}));
+    assert!(b.next_request()["messages"].to_string().contains("только ищет"));
+    let mut b = bench(Mode::Auto, |s| s.browser = false);
+    let body = b.say("Привет");
+    assert!(!named(&body) && system(&body).contains("Start-Process 'адрес'"));
+    b.call("browser", json!({"do":"look"}));
+    b.next_request();
+    assert!(b.results()[0].1.contains("выключен в настройках"));
+    let mut b = bench(Mode::Chat, |_| ());
+    assert!(!named(&b.say("Привет")));
+    b.call("browser", json!({"do":"look"}));
+    b.next_request();
+    assert_eq!(b.results()[0].0, Outcome::Failed);
+}
+
+#[test]
+fn the_profile_of_the_own_browser_is_closed() {
+    let mut b = Bench::new(Mode::Auto);
+    let profile = crate::paths::browser();
+    b.say("Покажи куки");
+    b.call("run_command", json!({"command":format!("Copy-Item '{}' copy -Recurse", profile.display())}));
+    b.next_request();
+    b.call("read_file", json!({"path":profile.join("Default/Preferences")}));
+    b.next_request();
+    for (outcome, text) in b.results() {
+        assert!(outcome == Outcome::Failed && text.contains("пароли и входы"), "{text}");
+        assert!(text.contains("через browser"), "{text}");
+    }
+}
+
+fn weight(browser: bool) -> (i64, i64) {
+    let mut b = bench(Mode::Auto, |s| (s.web, s.browser) = (true, browser));
+    let body = b.say("Привет");
+    let system = body["messages"][0]["content"].as_str().unwrap().chars().count();
+    (system as i64, body["tools"].to_string().chars().count() as i64)
+}
+
+#[test]
+fn the_browser_takes_little_room_in_the_prompt() {
+    let ((system, tools), (bare, few)) = (weight(true), weight(false));
+    assert!(system < bare + 300 && tools < few + 1000, "{} {}", system - bare, tools - few);
+}
+
 fn bench(mode: Mode, change: impl FnOnce(&mut AppSettings)) -> Bench {
     let mut b = Bench::new(mode);
     change(&mut b.settings);
@@ -995,43 +1156,46 @@ fn real_server_runs_helpers_in_turn() {
     assert_eq!(outcome, Outcome::Ok);
 }
 
-#[test]
-#[ignore = "Interactive Windows. Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
-fn window_task_with_a_real_model() {
+fn real(mode: Mode) -> Bench {
     let get = |k: &str| std::env::var(k).unwrap();
-    let mut b = Bench::new(Mode::Auto);
+    let mut b = Bench::new(mode);
     b.agent.host = Host::new(Arc::new(|| ()));
     b.settings.model_path = get("TEST_GGUF");
     b.settings.llama_server_path = get("TEST_SERVER");
     b.settings.mmproj = get("TEST_MMPROJ");
     b.settings.context = 16384;
     b.agent.host.start(config(&b.settings));
-    let mut missed = Vec::new();
+    b
+}
+
+fn skipped(kind: &str) -> bool {
     let only = std::env::var("TEST_TASK").unwrap_or_default();
-    for (kind, name, task) in [
-        ("files", "СИСЮЛИ", "Создай в рабочей папке папку СИСЮЛИ, открой блокнот, напиши в нём СИСЮЛИ и сохрани как файл СИСЮЛИ.txt в эту папку."),
-        ("window", "ОКНО", "Поработай именно в окне Блокнота, без файловых инструментов: открой его, напечатай ОКНО и сохрани через Ctrl+S как ОКНО.txt в рабочую папку."),
-    ] {
-        if !only.is_empty() && only != kind {
-            continue;
-        }
-        b.chat = ChatThread::blank();
-        b.chat.push(ChatMessage::new(Role::User, task));
-        while b.agent.host.ready().is_none() {
-            b.tick();
+    !only.is_empty() && only != kind
+}
+
+impl Bench {
+    fn perform(&mut self, task: &str) -> String {
+        self.chat = ChatThread::blank();
+        self.chat.push(ChatMessage::new(Role::User, task));
+        while self.agent.host.ready().is_none() {
+            self.tick();
             thread::sleep(Duration::from_millis(5));
         }
         let start = Instant::now();
-        b.with(|a, c, e| a.begin(c, e));
-        while !b.agent.idle() && start.elapsed().as_secs() < 900 {
-            b.tick();
+        self.with(|a, c, e| a.begin(c, e));
+        while !self.agent.idle() && start.elapsed().as_secs() < 900 {
+            self.tick();
+            if let State::Asking(q) = &self.agent.state {
+                println!("     ? {} · {:?}", q.title, q.danger);
+                self.with(|a, c, e| a.decide(c, e, Decision::Once));
+            }
             thread::sleep(Duration::from_millis(5));
         }
         let total = start.elapsed().as_secs_f32();
-        b.with(|a, c, _| a.stop(c, "Слишком долго"));
-        let from = b.chat.messages[0].created_at;
+        self.with(|a, c, _| a.stop(c, "Слишком долго"));
+        let from = self.chat.messages[0].created_at;
         let (mut answers, mut pictures) = (0, 0);
-        for m in &b.chat.messages[1..] {
+        for m in &self.chat.messages[1..] {
             let at = (m.created_at - from).num_seconds();
             pictures += m.images.len();
             match &m.tool {
@@ -1043,13 +1207,53 @@ fn window_task_with_a_real_model() {
                 }
             }
         }
+        format!("за {total:.0} с, ответов модели {answers}, картинок {pictures}")
+    }
+}
+
+#[test]
+#[ignore = "Interactive Windows. Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
+fn window_task_with_a_real_model() {
+    let mut missed = Vec::new();
+    for (kind, name, task) in [
+        ("files", "СИСЮЛИ", "Создай в рабочей папке папку СИСЮЛИ, открой блокнот, напиши в нём СИСЮЛИ и сохрани как файл СИСЮЛИ.txt в эту папку."),
+        ("window", "ОКНО", "Поработай именно в окне Блокнота, без файловых инструментов: открой его, напечатай ОКНО и сохрани через Ctrl+S как ОКНО.txt в рабочую папку."),
+    ] {
+        if skipped(kind) {
+            continue;
+        }
+        let mut b = real(Mode::Auto);
+        let spent = b.perform(task);
         let file = b.dir.join("work").join(if name == "ОКНО" { "ОКНО.txt" } else { "СИСЮЛИ/СИСЮЛИ.txt" });
         let text = std::fs::read_to_string(&file).unwrap_or_default();
         let done = text.trim_start_matches('\u{feff}').trim() == name;
-        println!("ИТОГ {name}: {} за {total:.0} с, ответов модели {answers}, картинок {pictures}\n", if done { "сделано" } else { "НЕ сделано" });
+        println!("ИТОГ {name}: {} {spent}\n", if done { "сделано" } else { "НЕ сделано" });
         if !done {
             missed.push(name);
         }
     }
     assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+#[ignore = "Interactive Windows. Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
+fn browser_task_with_a_real_model() {
+    if skipped("browser") {
+        return;
+    }
+    let shop = browser::fixture::Site::open();
+    let mut b = real(Mode::Auto);
+    b.agent.browser = Browser::new(b.dir.join("Browser"));
+    let task = format!(
+        "Зайди в мой магазин {}, положи в корзину одну пачку молочного улуна на 100 г и скажи, сколько она стоит.",
+        shop.address
+    );
+    let spent = b.perform(&task);
+    let cart = shop.cart.lock().unwrap().clone();
+    let answer = b.chat.messages.last().unwrap().content.clone();
+    let done = cart == ["oolong-100"] && answer.contains("640");
+    println!("ИТОГ корзина {cart:?}: {} {spent}", if done { "сделано" } else { "НЕ сделано" });
+    let ((system, tools), (bare, few)) = (weight(true), weight(false));
+    println!("Браузер добавил знаков: в инструкции {}, в инструменты {}. Знаков на токен {:.2}", system - bare, tools - few, b.agent.ratio);
+    assert!(done, "{answer}");
 }

@@ -4,6 +4,7 @@ use super::{
     shell,
 };
 use crate::{
+    browser::{self, Action, Kind, Press},
     computer::{Button, DesktopAction, Direction},
     plugins::Skill,
     storage::{AppSettings, Mode, ToolCall},
@@ -22,6 +23,7 @@ pub struct Access {
     pub mode: Mode,
     pub web: bool,
     pub windows: bool,
+    pub browser: bool,
     pub helpers: usize,
 }
 
@@ -31,6 +33,7 @@ impl Access {
             mode: settings.mode,
             web: settings.web,
             windows: settings.windows,
+            browser: settings.browser,
             helpers: settings.helpers,
         }
     }
@@ -52,11 +55,12 @@ pub enum Tool {
     Helpers { tasks: Vec<String> },
     Skill { name: String },
     Desktop(DesktopAction),
+    Browse(browser::Request),
 }
 
 pub const HELPERS: &str = "ask_helpers";
 pub const SKILL: &str = "use_skill";
-pub const INPUTS: [&str; 5] = ["click", "type_text", "press_key", "scroll", "drag"];
+pub const INPUTS: [&str; 6] = ["click", "type_text", "press_key", "scroll", "drag", "browser"];
 
 fn function(name: &str, about: &str, fields: Value, required: &[&str]) -> Value {
     json!({"type":"function","function":{"name":name,"description":about,
@@ -64,7 +68,7 @@ fn function(name: &str, about: &str, fields: Value, required: &[&str]) -> Value 
 }
 
 pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
-    let Access { mode, web, windows, helpers } = *access;
+    let Access { mode, web, windows, browser, helpers } = *access;
     let s = |about: &str| json!({"type":"string","description":about});
     let n = |about: &str| json!({"type":"integer","description":about});
     let b = |about: &str| json!({"type":"boolean","description":about});
@@ -165,6 +169,21 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
             &["path"],
         ),
     ]);
+    if browser {
+        all.push(function(
+            "browser",
+            "Браузер, где пользователь вошёл на свои сайты: корзина, почта, кабинеты, формы. \
+             Каждое действие само показывает страницу или что на ней изменилось",
+            json!({"do":{"type":"string",
+                    "enum":["look","open","click","type","key","scroll","back","tab"],
+                    "description":"look — показать страницу заново, scroll — её следующая часть"},
+                "n":n("click и type — номер из [скобок] на странице, tab — номер вкладки"),
+                "text":s("open — адрес, type — что ввести или выбрать, key — клавиша, \
+                    look — что найти на странице, scroll — up, чтобы вернуться"),
+                "then_enter":b("Для type: true — потом нажать Enter")}),
+            &["do"],
+        ));
+    }
     if !windows {
         return all;
     }
@@ -238,7 +257,7 @@ impl<'de> Deserialize<'de> for Num {
             Value::Null => return Ok(Self(None)),
             Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f.round() as i64)),
             Value::String(s) if s.trim().is_empty() => return Ok(Self(None)),
-            Value::String(s) => s.trim().parse().ok(),
+            Value::String(s) => s.trim_matches(['[', ']', ' ']).parse().ok(),
             _ => None,
         };
         n.map(|n| Self(Some(n))).ok_or_else(|| serde::de::Error::custom("нужно целое число"))
@@ -302,6 +321,7 @@ struct Args {
     count: Num,
     button: Option<Button>,
     foreground: bool,
+    #[serde(alias = "then_enter")]
     enter: bool,
     picture: bool,
     screen: bool,
@@ -317,6 +337,9 @@ struct Args {
     url: String,
     part: Num,
     tasks: Tasks,
+    #[serde(rename = "do")]
+    act: String,
+    n: Num,
 }
 
 fn known_app(name: &str) -> Option<&'static str> {
@@ -336,6 +359,29 @@ fn known_app(name: &str) -> Option<&'static str> {
         "libreoffice calc" | "libreoffice_calc" => "libreoffice_calc",
         "libreoffice writer" | "libreoffice_writer" => "libreoffice_writer",
         _ => return None,
+    })
+}
+
+fn browse(a: Args) -> Result<Action> {
+    let n = if a.n.0.is_some() { a.n } else { a.element_index };
+    let texts = [&a.text, &a.url, &a.key, &a.find];
+    let text = texts.into_iter().find(|text| !text.trim().is_empty()).cloned().unwrap_or_default();
+    Ok(match a.act.trim() {
+        "look" => Action::Look { find: text },
+        "open" => Action::Open { url: browser::address(&text)? },
+        "click" => {
+            let n = n.get("n")?;
+            Action::Click { n: n.ok_or_else(|| anyhow!("Укажи n: номер из [скобок] на странице"))? }
+        }
+        "type" | "select" => Action::Type { n: n.get("n")?, text: a.text, enter: a.enter },
+        "key" => Action::Key(Press::parse(&text)?),
+        "scroll" => Action::Scroll { up: ["up", "вверх"].contains(&text.trim()) },
+        "back" => Action::Back,
+        "tab" => Action::Tab { n: n.get("n")? },
+        "" => anyhow::bail!("Не хватает поля do"),
+        other => anyhow::bail!(
+            "Действия {other} нет. Есть look, open, click, type, key, scroll, back и tab"
+        ),
     })
 }
 
@@ -455,6 +501,7 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
             duration_ms: None,
             foreground: true,
         }),
+        "browser" => Tool::Browse(browser::Request { action: browse(a)?, aim: None }),
         other => anyhow::bail!("Нет инструмента {other}"),
     })
 }
@@ -481,9 +528,11 @@ impl Tool {
     }
 
     pub fn logins(&self) -> bool {
-        let closed = |path: &Path| policy::logins(&path.to_string_lossy());
+        let closed = |path: &Path| policy::logins(&path.to_string_lossy()) || policy::profile(path);
         match self {
-            Self::Command { command, dir, .. } => policy::logins(command) || closed(dir),
+            Self::Command { command, dir, .. } => {
+                policy::logins(command) || policy::enters_profile(command, dir) || closed(dir)
+            }
             Self::Read { path, .. }
             | Self::Write { path, .. }
             | Self::Edit { path, .. }
@@ -515,6 +564,11 @@ impl Tool {
             Self::Open { .. } | Self::Page { .. } => Risk::Ask,
             Self::Desktop(action) if action.needs_confirmation() || action.advanced() => Risk::Ask,
             Self::Desktop(_) => Risk::Free,
+            Self::Browse(request) => match (&request.action, &request.aim) {
+                (action, Some(aim)) => policy::touch(action, aim),
+                (Action::Open { url }, None) => policy::visit(url),
+                _ => Risk::Free,
+            },
         }
     }
 
@@ -546,6 +600,7 @@ impl Tool {
             Self::Helpers { tasks } => Self::helpers_title(tasks.len()),
             Self::Skill { name } => format!("Подключаю навык {}", crate::text::clip(name, 80)),
             Self::Desktop(action) => window_title(action),
+            Self::Browse(request) => page_title(request),
         }
     }
 
@@ -569,6 +624,7 @@ impl Tool {
             Self::Page { url, .. } => url.clone(),
             Self::Helpers { tasks } => tasks.join("\n\n"),
             Self::Desktop(action) => action.summary(),
+            Self::Browse(request) => page_detail(request),
         }
     }
 
@@ -596,7 +652,7 @@ impl Tool {
             Self::Open { name } => open(name, cancel),
             Self::Search { query } => web::search(query).map(Output::text),
             Self::Page { url, part } => web::page(url, *part).map(Output::text),
-            Self::Desktop(_) | Self::Helpers { .. } | Self::Skill { .. } => {
+            Self::Desktop(_) | Self::Browse(_) | Self::Helpers { .. } | Self::Skill { .. } => {
                 anyhow::bail!("Это действие выполняет другой модуль")
             }
         }
@@ -642,6 +698,60 @@ fn window_title(action: &DesktopAction) -> String {
     }
 }
 
+fn page_title(request: &browser::Request) -> String {
+    use crate::text::clip;
+    let aim = request.aim.as_deref();
+    let label = |n: Option<u32>| match (aim.filter(|aim| !aim.label.is_empty()), n) {
+        (Some(aim), _) => format!("«{}»", clip(&aim.label, 60)),
+        (None, Some(n)) => format!("[{n}]"),
+        (None, None) => "поле".into(),
+    };
+    match &request.action {
+        Action::Look { find } if find.trim().is_empty() => "Смотрю на страницу".into(),
+        Action::Look { find } => format!("Ищу на странице «{}»", clip(find.trim(), 60)),
+        Action::Open { url } => format!("Открываю в браузере {}", web::site(url)),
+        Action::Click { n } => format!("Нажимаю {}", label(Some(*n))),
+        Action::Type { n, text, enter } => {
+            let does = if aim.is_some_and(|aim| aim.kind == Kind::List) { "Выбираю" } else { "Ввожу" };
+            let hidden = aim.is_none_or(|aim| aim.secret);
+            let text = if hidden { "•••".into() } else { clip(text, 60) };
+            let end = if *enter { " и Enter" } else { "" };
+            format!("{does} «{text}» в {}{end}", label(*n))
+        }
+        Action::Key(press) => format!("Нажимаю {}", press.name),
+        Action::Scroll { .. } => "Листаю страницу".into(),
+        Action::Back => "Возвращаюсь назад".into(),
+        Action::Tab { n: None } => "Смотрю на вкладки".into(),
+        Action::Tab { n: Some(n) } => format!("Перехожу на вкладку {n}"),
+    }
+}
+
+fn page_detail(request: &browser::Request) -> String {
+    let Some(aim) = &request.aim else {
+        return match &request.action {
+            Action::Open { url } => url.clone(),
+            _ => String::new(),
+        };
+    };
+    let mut lines = vec![format!("Сайт {}", aim.site)];
+    if let Action::Type { text, .. } = &request.action
+        && !aim.secret
+    {
+        lines.push(format!("Текст: {text}"));
+    }
+    for (what, text) in [
+        ("Элемент", if aim.label.is_empty() { &aim.hint } else { &aim.label }),
+        ("Окошко на странице", &aim.about),
+        ("Адрес ссылки", &aim.href),
+        ("Кнопка формы", &aim.submit),
+    ] {
+        if !text.is_empty() {
+            lines.push(format!("{what}: {text}"));
+        }
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -654,7 +764,7 @@ mod tests {
     }
 
     fn access(mode: Mode, web: bool) -> Access {
-        Access { mode, web, windows: true, helpers: 3 }
+        Access { mode, web, windows: true, browser: true, helpers: 3 }
     }
 
     #[test]
@@ -687,6 +797,7 @@ mod tests {
         let whole = access(Mode::Ask, true);
         assert_eq!(count(Access { helpers: 0, ..whole }) + 1, count(whole));
         assert!(count(Access { windows: false, ..whole }) < count(whole) - 5);
+        assert_eq!(count(Access { browser: false, ..whole }) + 1, count(whole));
     }
 
     #[test]
@@ -725,6 +836,60 @@ mod tests {
         assert!(get("use_skill", json!({"name":"/"})).is_err());
         let broken = ToolCall { arguments: "{\"path\":".into(), ..call("read_file", json!({})) };
         assert!(parse(&broken, &std::env::temp_dir(), true).is_err());
+    }
+
+    #[test]
+    fn the_browser_is_driven_by_one_tool() {
+        let act = |args: Value| match get("browser", args) {
+            Ok(Tool::Browse(request)) => Ok(request.action),
+            Ok(other) => panic!("{other:?}"),
+            Err(e) => Err(e.to_string()),
+        };
+        assert_eq!(act(json!({"do":"open","text":"ozon.ru"})), Ok(Action::Open { url: "https://ozon.ru/".into() }));
+        assert_eq!(act(json!({"do":"open","url":"https://a.ru/x"})), Ok(Action::Open { url: "https://a.ru/x".into() }));
+        assert_eq!(act(json!({"do":"click","n":"[12]"})), Ok(Action::Click { n: 12 }));
+        assert_eq!(act(json!({"do":"click","element_index":3})), Ok(Action::Click { n: 3 }));
+        let typed = Action::Type { n: Some(4), text: " чай".into(), enter: true };
+        assert_eq!(act(json!({"do":"type","n":4,"text":" чай","then_enter":true})), Ok(typed));
+        assert!(act(json!({"do":"select","n":4,"text":"Красный"})).unwrap().touches());
+        assert_eq!(act(json!({"do":"scroll","text":"up"})), Ok(Action::Scroll { up: true }));
+        assert_eq!(act(json!({"do":"tab"})), Ok(Action::Tab { n: None }));
+        for (args, why) in [
+            (json!({}), "do"),
+            (json!({"do":"click","text":"Чай"}), "номер из"),
+            (json!({"do":"click","n":-2}), "-2"),
+            (json!({"do":"buy"}), "Есть look"),
+            (json!({"do":"key","text":"купить"}), "клавиша"),
+            (json!({"do":"open","text":"file:///C:/a.txt"}), "read_file"),
+            (json!({"do":"open"}), "полный адрес"),
+        ] {
+            let error = act(args.clone()).unwrap_err();
+            assert!(error.contains(why), "{args}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_question_about_a_page_says_what_will_happen() {
+        let aim = browser::Aim {
+            kind: Kind::Field,
+            site: "tea.ru".into(),
+            label: "Телефон".into(),
+            submit: "Заказать".into(),
+            ..browser::Aim::default()
+        };
+        let action = Action::Type { n: Some(4), text: "+7 900".into(), enter: true };
+        let ask = |aim: Option<browser::Aim>| {
+            Tool::Browse(browser::Request { action: action.clone(), aim: aim.map(Box::new) })
+        };
+        assert_eq!(ask(None).title(), "Ввожу «•••» в [4] и Enter");
+        assert_eq!(ask(Some(aim.clone())).title(), "Ввожу «+7 900» в «Телефон» и Enter");
+        let detail = "Сайт tea.ru\nТекст: +7 900\nЭлемент: Телефон\nКнопка формы: Заказать";
+        assert_eq!(ask(Some(aim.clone())).detail(), detail);
+        let secret = ask(Some(browser::Aim { secret: true, ..aim }));
+        assert!(!secret.title().contains("900") && !secret.detail().contains("900"));
+        let open = get("browser", json!({"do":"open","text":"http://192.168.0.1/"})).unwrap();
+        assert!(matches!(open.risk(&Places::new("", "")), Risk::Danger(_)));
+        assert_eq!(open.detail(), "http://192.168.0.1/");
     }
 
     #[test]

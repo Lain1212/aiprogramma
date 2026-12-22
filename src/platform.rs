@@ -1,9 +1,11 @@
 use anyhow::{Context, Result};
 use std::{
+    ffi::OsString,
     fs::{File, Metadata, OpenOptions},
-    io,
+    io::{self, PipeReader, PipeWriter},
     path::{Path, PathBuf},
     process::{Child, Command},
+    time::Duration,
 };
 
 pub const MUTED: i32 = 29_117;
@@ -55,6 +57,7 @@ mod imp {
         process::CommandExt,
     };
     use windows_sys::Win32::{
+        Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0},
         Storage::FileSystem::{
             FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ,
             GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, MOVEFILE_WRITE_THROUGH,
@@ -62,14 +65,9 @@ mod imp {
         },
         System::{
             JobObjects::*,
-            SystemInformation::{
-                GetLogicalProcessorInformationEx, RelationProcessorCore,
-            },
-            Threading::{
-                CREATE_NO_WINDOW, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-                PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
-                ProcessPowerThrottling, SetProcessInformation,
-            },
+            Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW},
+            SystemInformation::{GetLogicalProcessorInformationEx, RelationProcessorCore},
+            Threading::*,
         },
     };
 
@@ -77,13 +75,7 @@ mod imp {
         pub fn spawn(cmd: &mut Command) -> Result<Self> {
             let child = cmd.creation_flags(CREATE_NO_WINDOW).spawn()?;
             let mut process = Self { child, job: None };
-            // SAFETY: безымянный объект задания, владелец один.
-            let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-            if raw.is_null() {
-                return Err(io::Error::last_os_error().into());
-            }
-            let job = unsafe { OwnedHandle::from_raw_handle(raw) };
-            limit(&job, true)?;
+            let job = job(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
             // SAFETY: оба дескриптора живы на время вызова.
             if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.child.as_raw_handle()) }
                 == 0
@@ -120,7 +112,7 @@ mod imp {
 
         pub fn release(&mut self) {
             if let Some(job) = self.job.take() {
-                let _ = limit(&job, false);
+                let _ = limit(&job, 0);
             }
         }
     }
@@ -139,11 +131,147 @@ mod imp {
         bytes
     }
 
-    fn limit(job: &OwnedHandle, kill: bool) -> Result<()> {
-        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        if kill {
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    pub struct Program {
+        pub id: u32,
+        process: OwnedHandle,
+        _job: OwnedHandle,
+    }
+
+    impl Program {
+        pub fn start(
+            exe: &Path,
+            args: impl FnOnce(usize, usize) -> Vec<OsString>,
+        ) -> Result<(Self, PipeWriter, PipeReader)> {
+            let (their_input, input) = io::pipe()?;
+            let (output, their_output) = io::pipe()?;
+            let ends = [their_input.as_raw_handle(), their_output.as_raw_handle()];
+            // Программы, которые откроет сам браузер, не должны закрываться вместе с ним.
+            let job = job(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)?;
+            let jobs = [job.as_raw_handle()];
+            let mut line = Vec::new();
+            quote(exe.as_os_str(), &mut line);
+            for arg in args(ends[0] as usize, ends[1] as usize) {
+                line.push(b' '.into());
+                quote(&arg, &mut line);
+            }
+            line.push(0);
+            let (path, folder) = (wide(exe.as_os_str()), wide(exe.parent().unwrap_or(exe).as_os_str()));
+            let mut created = PROCESS_INFORMATION::default();
+            let mut size = 0;
+            // SAFETY: первый вызов только узнаёт размер, список живёт в своём буфере до удаления, строки завершены нулём.
+            // Каналы наследуются лишь на время запуска и достаются только этому процессу.
+            unsafe {
+                InitializeProcThreadAttributeList(std::ptr::null_mut(), 2, 0, &mut size);
+                let mut buffer = vec![0_usize; size.div_ceil(size_of::<usize>())];
+                let list = buffer.as_mut_ptr().cast();
+                if InitializeProcThreadAttributeList(list, 2, 0, &mut size) == 0 {
+                    return Err(io::Error::last_os_error().into());
+                }
+                let set = |name: u32, handles: &[std::os::windows::io::RawHandle]| {
+                    UpdateProcThreadAttribute(
+                        list,
+                        0,
+                        name as usize,
+                        handles.as_ptr().cast(),
+                        size_of_val(handles),
+                        std::ptr::null_mut(),
+                        std::ptr::null(),
+                    ) != 0
+                };
+                let mut start = STARTUPINFOEXW::default();
+                start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+                start.lpAttributeList = list;
+                let started = set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &ends)
+                    && set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)
+                    && ends.iter().all(|end| {
+                        SetHandleInformation(*end, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) != 0
+                    })
+                    && CreateProcessW(
+                        path.as_ptr(),
+                        line.as_mut_ptr(),
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        1,
+                        EXTENDED_STARTUPINFO_PRESENT,
+                        std::ptr::null(),
+                        folder.as_ptr(),
+                        (&raw const start).cast(),
+                        &mut created,
+                    ) != 0;
+                let error = io::Error::last_os_error();
+                DeleteProcThreadAttributeList(list);
+                if !started {
+                    return Err(error).with_context(|| format!("Не удалось запустить {}", exe.display()));
+                }
+                drop(OwnedHandle::from_raw_handle(created.hThread));
+                let process = OwnedHandle::from_raw_handle(created.hProcess);
+                Ok((Self { id: created.dwProcessId, process, _job: job }, input, output))
+            }
         }
+
+        pub fn ended(&self, wait: Duration) -> bool {
+            // SAFETY: дескриптор процесса принадлежит этой структуре.
+            unsafe { WaitForSingleObject(self.process.as_raw_handle(), wait.as_millis() as u32) == WAIT_OBJECT_0 }
+        }
+    }
+
+    // Косую черту удваивают только перед кавычкой: так командную строку разбирает сама Windows.
+    pub(super) fn quote(arg: &std::ffi::OsStr, line: &mut Vec<u16>) {
+        const QUOTE: u16 = b'"' as u16;
+        const SLASH: u16 = b'\\' as u16;
+        line.push(QUOTE);
+        let mut slashes = 0;
+        for unit in arg.encode_wide() {
+            if unit == QUOTE {
+                line.extend(std::iter::repeat_n(SLASH, slashes + 1));
+            }
+            slashes = if unit == SLASH { slashes + 1 } else { 0 };
+            line.push(unit);
+        }
+        line.extend(std::iter::repeat_n(SLASH, slashes));
+        line.push(QUOTE);
+    }
+
+    pub fn app_path(exe: &str) -> Option<PathBuf> {
+        let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}");
+        [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|root| registered(root, &key))
+    }
+
+    fn registered(root: HKEY, key: &str) -> Option<PathBuf> {
+        let key = wide(key.as_ref());
+        let mut text = [0_u16; 1024];
+        let mut bytes = size_of_val(&text) as u32;
+        // SAFETY: размер буфера передан в байтах, строка в ответе завершена нулём.
+        let code = unsafe {
+            RegGetValueW(
+                root,
+                key.as_ptr(),
+                std::ptr::null(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                text.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        let end = text.iter().position(|c| *c == 0)?;
+        let text = String::from_utf16_lossy(&text[..end]);
+        (code == 0 && end > 0).then(|| text.trim_matches('"').into())
+    }
+
+    fn job(flags: JOB_OBJECT_LIMIT) -> Result<OwnedHandle> {
+        // SAFETY: безымянный объект задания, владелец один.
+        let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if raw.is_null() {
+            return Err(io::Error::last_os_error().into());
+        }
+        let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+        limit(&job, flags)?;
+        Ok(job)
+    }
+
+    fn limit(job: &OwnedHandle, flags: JOB_OBJECT_LIMIT) -> Result<()> {
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = flags;
         // SAFETY: размер и класс структуры соответствуют друг другу.
         if unsafe {
             SetInformationJobObject(
@@ -257,6 +385,26 @@ mod imp {
     pub fn cores() -> Vec<u8> {
         Vec::new()
     }
+    pub struct Program {
+        pub id: u32,
+    }
+
+    impl Program {
+        pub fn start(
+            _: &Path,
+            _: impl FnOnce(usize, usize) -> Vec<OsString>,
+        ) -> Result<(Self, PipeWriter, PipeReader)> {
+            anyhow::bail!("Браузер работает только в Windows")
+        }
+        pub fn ended(&self, _: Duration) -> bool {
+            true
+        }
+    }
+
+    pub fn app_path(_: &str) -> Option<PathBuf> {
+        None
+    }
+
     pub fn is_link(meta: &Metadata) -> bool {
         meta.is_symlink()
     }
@@ -303,7 +451,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::*;
+    use super::{imp::quote, *};
 
     #[test]
     fn only_a_mixed_processor_has_fast_cores() {
@@ -327,5 +475,40 @@ mod tests {
         let drives = drives();
         let system = std::env::var("SystemDrive").unwrap() + "\\";
         assert!(drives.iter().any(|d| d.root == Path::new(&system) && d.free > 0), "{drives:?}");
+    }
+
+    #[test]
+    fn arguments_survive_the_command_line() {
+        for (arg, expected) in [
+            (r"C:\Моя папка\", r#""C:\Моя папка\\""#),
+            (r#"a"b"#, r#""a\"b""#),
+            (r#"a\"b"#, r#""a\\\"b""#),
+            ("", r#""""#),
+        ] {
+            let mut line = Vec::new();
+            quote(arg.as_ref(), &mut line);
+            assert_eq!(String::from_utf16_lossy(&line), expected);
+        }
+    }
+
+    #[test]
+    fn a_program_talks_through_its_own_pipes() {
+        use std::io::{Read, Write};
+        let shell = PathBuf::from(shell("").get_program());
+        let (program, mut input, mut output) = Program::start(&shell, |read, write| {
+            let script = format!(
+                "$t=[Microsoft.Win32.SafeHandles.SafePipeHandle];\
+                 $i=[IO.Pipes.AnonymousPipeClientStream]::new('In',$t::new({read},$true));\
+                 $o=[IO.Pipes.AnonymousPipeClientStream]::new('Out',$t::new({write},$true));\
+                 $o.WriteByte($i.ReadByte()+1)"
+            );
+            vec!["-NoProfile".into(), "-Command".into(), script.into()]
+        })
+        .unwrap();
+        input.write_all(b"a").unwrap();
+        let mut said = String::new();
+        output.read_to_string(&mut said).unwrap();
+        assert_eq!(said, "b");
+        assert!(program.ended(Duration::from_secs(20)));
     }
 }

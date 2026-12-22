@@ -1,4 +1,7 @@
-use crate::paths::{desktop, home};
+use crate::{
+    browser::{Action, Aim, Kind, local},
+    paths::{desktop, home},
+};
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,17 +113,39 @@ pub fn pries(script: &str, dir: &Path) -> bool {
     script.contains("data\\chats") || script.split(&data).skip(1).any(inside) || relative(&script, dir)
 }
 
-fn relative(script: &str, dir: &Path) -> bool {
+fn edge(c: char) -> bool {
+    c.is_whitespace() || "'\"`=(,;|&<>".contains(c)
+}
+
+fn leads(script: &str, dir: &Path, word: &str, closed: fn(&Path) -> bool) -> bool {
     let root = crate::paths::root();
     let name = root.file_name().map(|name| flat(&name.to_string_lossy()));
     let entered = name.is_some_and(|name| script.contains(&name)).then_some(root);
+    let path = word.replace('\\', std::path::MAIN_SEPARATOR_STR);
+    [Some(dir), entered].into_iter().flatten().any(|base| closed(&base.join(&path)))
+}
+
+fn relative(script: &str, dir: &Path) -> bool {
     script.match_indices("data\\").any(|(at, found)| {
         let ours = OWN.iter().any(|name| script[at + found.len()..].starts_with(name));
-        let edge = |c: char| c.is_whitespace() || "'\"`=(,;|&<>".contains(c);
         let before = script[..at].rsplit(edge).next().unwrap_or("");
-        let folder = format!("{before}data").replace('\\', std::path::MAIN_SEPARATOR_STR);
-        ours && [Some(dir), entered].into_iter().flatten().any(|base| inner(&base.join(&folder)))
+        ours && leads(script, dir, &format!("{before}data"), inner)
     })
+}
+
+pub fn profile(path: &Path) -> bool {
+    inside(&real(path), &crate::paths::browser())
+}
+
+pub fn enters_profile(script: &str, dir: &Path) -> bool {
+    let script = flat(script);
+    let whole = flat(&crate::paths::browser().to_string_lossy());
+    let ends = |rest: &str| !rest.starts_with(|c: char| c.is_alphanumeric() || "-_".contains(c));
+    script.split(&whole).skip(1).any(ends)
+        || script
+            .split(edge)
+            .filter(|word| word.contains("browser"))
+            .any(|word| leads(&script, dir, word, profile))
 }
 
 const BROWSERS: [&str; 6] =
@@ -328,9 +353,146 @@ pub fn command(text: &str) -> Risk {
     if plain && !t.contains("//") && SAFE.contains(&first) { Risk::Free } else { Risk::Ask }
 }
 
+pub fn visit(url: &str) -> Risk {
+    if local(url) {
+        Risk::Danger("Это адрес этого компьютера или домашней сети, например роутера")
+    } else {
+        Risk::Ask
+    }
+}
+
+pub fn touch(action: &Action, aim: &Aim) -> Risk {
+    if aim.kind == Kind::Question {
+        return Risk::Danger("Сайт просит подтвердить действие");
+    }
+    match action {
+        Action::Click { .. } => press(aim),
+        Action::Type { .. } if aim.secret => {
+            Risk::Danger("Это поле для пароля, данных карты или кода из сообщения")
+        }
+        Action::Type { enter: true, .. } => submit(aim),
+        Action::Type { .. } if aim.search => Risk::Free,
+        Action::Key(key) if key.presses() && aim.kind == Kind::Field => submit(aim),
+        Action::Key(key) if key.presses() => press(aim),
+        Action::Type { .. } | Action::Key(_) => Risk::Ask,
+        _ => Risk::Free,
+    }
+}
+
+fn submit(aim: &Aim) -> Risk {
+    if aim.many {
+        return Risk::Danger("Enter здесь может отправить написанное");
+    }
+    match deed(&aim.submit) {
+        _ if aim.card => Risk::Danger(CARD),
+        Some(why) => Risk::Danger(why),
+        None if aim.search => Risk::Free,
+        None => Risk::Ask,
+    }
+}
+
+fn press(aim: &Aim) -> Risk {
+    match aim.kind {
+        Kind::Link => {
+            let web = aim.href.starts_with("http");
+            match deed(&aim.label).filter(|_| orders(&aim.label)) {
+                Some(why) => Risk::Danger(why),
+                None if web && local(&aim.href) => visit(&aim.href),
+                None if web => Risk::Free,
+                None => Risk::Ask,
+            }
+        }
+        Kind::Field | Kind::List => Risk::Free,
+        Kind::Check | Kind::File => Risk::Ask,
+        _ => {
+            let agrees = AGREES.contains(&words(&aim.label).trim());
+            let why = deed(&aim.label)
+                .or_else(|| deed(&aim.hint))
+                .or_else(|| deed(&aim.about).filter(|_| agrees));
+            match why {
+                Some(why) => Risk::Danger(why),
+                None if aim.quiet => Risk::Free,
+                None if aim.card => Risk::Danger(CARD),
+                None => Risk::Ask,
+            }
+        }
+    }
+}
+
+const CARD: &str = "Вместе с этим уйдут данные карты";
+
+// Пробел в конце — слово целиком, без пробела — только его начало.
+const DEEDS: [(&str, &[&str]); 4] = [
+    (
+        "Сайт может списать деньги или оформить заказ",
+        &[
+            "оплати", "оплате ", "оплату ", "заплатить ", "плачу ", "купить ", "куплю ", "заказать ",
+            "заказываю ", "оформить ", "оформлени", "оформляю ", "бронировать ", "забронировать ",
+            "перевести ", "пополнить ", "пожертвовать ", "внести ", "pay ", "buy ", "purchase ",
+            "checkout ", "check out ", "order now ", "place order ", "place your order ", "book now ",
+            "donate ", "transfer ", "subscribe ",
+        ],
+    ),
+    (
+        "Удаляет или отменяет что-то на сайте",
+        &[
+            "удалить ", "удалите ", "удаляю ", "очистить корзину ", "очистить истори", "отменить заказ",
+            "отменить бронь ", "отменить бронирование ", "отменить подписк", "отменить запись ",
+            "закрыть счет ", "закрыть аккаунт ", "delete ", "remove ", "erase ", "trash ",
+            "cancel order ", "cancel subscription ", "deactivate ", "close account ",
+        ],
+    ),
+    (
+        "Сайт отправит или опубликует это от имени пользователя",
+        &[
+            "отправить ", "отправляю ", "отправьте ", "опубликовать ", "публиковать ", "запостить ",
+            "разместить ", "откликнуться ", "пригласить ", "подать ", "записаться ", "send ", "submit ",
+            "publish ", "post ", "tweet ",
+        ],
+    ),
+    (
+        "Подтверждает действие на сайте",
+        &["подтвердить ", "подтверждаю ", "подтвердите ", "confirm "],
+    ),
+];
+
+const AGREES: [&str; 12] = [
+    "да", "ок", "хорошо", "продолжить", "далее", "готово", "согласен", "принять", "ok", "yes",
+    "continue", "accept",
+];
+
+fn words(text: &str) -> String {
+    let mut plain = String::from(" ");
+    let mut small = false;
+    for c in text.chars() {
+        // В названиях классов слова слиты: btnDelete.
+        if small && c.is_uppercase() || !c.is_alphanumeric() && !plain.ends_with(' ') {
+            plain.push(' ');
+        }
+        if c.is_alphanumeric() {
+            plain.extend(c.to_lowercase().map(|c| if c == 'ё' { 'е' } else { c }));
+        }
+        small = c.is_lowercase();
+    }
+    plain + " "
+}
+
+fn deed(text: &str) -> Option<&'static str> {
+    let text = words(text);
+    let has = |all: &[&str]| all.iter().any(|word| text.contains(&format!(" {word}")));
+    DEEDS.iter().find(|(_, all)| has(all)).map(|(why, _)| *why)
+}
+
+fn orders(label: &str) -> bool {
+    let text = words(label);
+    let count = text.split_whitespace().filter(|word| word.contains(char::is_alphabetic)).count();
+    count <= 2 && DEEDS.iter().flat_map(|(_, all)| *all).any(|word| text[1..].starts_with(word))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::browser::Press;
 
     #[test]
     fn only_simple_read_commands_are_free() {
@@ -396,6 +558,101 @@ mod tests {
         ] {
             assert!(!logins(ok), "{ok}");
         }
+    }
+
+    #[test]
+    fn the_own_browser_profile_is_closed() {
+        let (root, temp) = (crate::paths::root(), std::env::temp_dir());
+        let own = crate::paths::browser();
+        let name = root.file_name().unwrap().to_string_lossy();
+        assert!(profile(&own) && profile(&own.join("Default/Network/Cookies")));
+        assert!(!profile(root) && !profile(&root.join("Browser2")));
+        for bad in [
+            format!("robocopy '{}' D:/copy /E", own.display()),
+            format!("Get-ChildItem {}/Default", own.display()),
+            format!("cd ../{name}; Get-ChildItem Browser"),
+        ] {
+            assert!(enters_profile(&bad, &temp), "{bad}");
+        }
+        assert!(enters_profile("Copy-Item Browser/Default D:/x", root));
+        assert!(enters_profile(r"Copy-Item .\Browser D:\x", root));
+        assert!(!enters_profile("Copy-Item Browser D:/x", &temp));
+        for ok in ["npx browserslist", "Start-Process 'https://browser.ru/'", "cat src/browser/mod.rs"] {
+            assert!(!enters_profile(ok, root), "{ok}");
+        }
+    }
+
+    fn aim(kind: Kind, label: &str) -> Aim {
+        Aim { kind, label: label.into(), site: "tea.ru".into(), ..Aim::default() }
+    }
+
+    fn dangerous(risk: Risk) -> bool {
+        matches!(risk, Risk::Danger(_))
+    }
+
+    #[test]
+    fn a_click_that_pays_deletes_or_publishes_is_always_asked() {
+        let click = |aim: &Aim| touch(&Action::Click { n: 1 }, aim);
+        for bad in [
+            "Оплатить 1 200 ₽", "Перейти к оплате", "Купить в 1 клик", "Оформить заказ", "Перейти к оформлению",
+            "Подтвердить", "УДАЛИТЬ", "Удалить из корзины", "Отменить заказ", "Отправить", "Опубликовать",
+            "Откликнуться", "Place your order", "Buy now", "Pay $5", "Send", "Delete account", "Confirm",
+        ] {
+            assert!(dangerous(click(&aim(Kind::Button, bad))), "{bad}");
+        }
+        for ask in [
+            "В корзину", "Добавить в избранное", "Войти", "Принять", "Показать ещё", "Отмена", "Далее",
+            "Заказы", "Отправления", "Add to cart", "Next", "OK", "Удалённая работа",
+        ] {
+            assert_eq!(click(&aim(Kind::Button, ask)), Risk::Ask, "{ask}");
+        }
+        let icon = Aim { hint: "btn js-btnDelete".into(), ..aim(Kind::Button, "") };
+        assert!(dangerous(click(&icon)));
+        let agree = Aim { about: "Удалить аккаунт навсегда?".into(), ..aim(Kind::Button, "Да") };
+        assert!(dangerous(click(&agree)));
+        assert_eq!(click(&Aim { label: "Нет".into(), ..agree }), Risk::Ask);
+        assert_eq!(click(&Aim { quiet: true, ..aim(Kind::Button, "Описание") }), Risk::Free);
+        assert!(dangerous(click(&Aim { card: true, ..aim(Kind::Button, "Далее") })));
+        assert!(dangerous(click(&aim(Kind::Question, "Вы уверены?"))));
+    }
+
+    #[test]
+    fn links_are_free_unless_they_do_something() {
+        let link = |label: &str, href: &str| {
+            touch(&Action::Click { n: 1 }, &Aim { href: href.into(), ..aim(Kind::Link, label) })
+        };
+        for free in ["Корзина", "Оплата и доставка", "Купить чай улун в Москве", "Как удалить аккаунт", "Мои заказы"] {
+            assert_eq!(link(free, "https://tea.ru/a"), Risk::Free, "{free}");
+        }
+        for bad in ["Купить", "Оплатить 100 ₽", "Удалить аккаунт", "Оформить заказ"] {
+            assert!(dangerous(link(bad, "https://tea.ru/a")), "{bad}");
+        }
+        assert!(dangerous(link("Настройки", "http://192.168.0.1/reboot")));
+        assert_eq!(link("Написать нам", "mailto:a@tea.ru"), Risk::Ask);
+    }
+
+    #[test]
+    fn typing_is_asked_by_what_it_leads_to() {
+        let typed = |enter, aim: &Aim| touch(&Action::Type { n: Some(1), text: "а".into(), enter }, aim);
+        let field = aim(Kind::Field, "Имя");
+        assert_eq!((typed(false, &field), typed(true, &field)), (Risk::Ask, Risk::Ask));
+        assert!(dangerous(typed(false, &Aim { secret: true, ..field.clone() })));
+        assert!(dangerous(typed(true, &Aim { many: true, ..field.clone() })));
+        assert!(dangerous(typed(true, &Aim { card: true, ..field.clone() })));
+        let order = Aim { submit: "Заказать".into(), ..field.clone() };
+        assert!(dangerous(typed(true, &order)) && typed(false, &order) == Risk::Ask);
+        let search = Aim { search: true, ..field.clone() };
+        assert_eq!((typed(false, &search), typed(true, &search)), (Risk::Free, Risk::Free));
+        let key = |name: &str, aim: &Aim| touch(&Action::Key(Press::parse(name).unwrap()), aim);
+        assert!(dangerous(key("enter", &order)) && dangerous(key("space", &aim(Kind::Button, "Оплатить"))));
+        assert_eq!((key("enter", &search), key("ctrl+s", &field)), (Risk::Free, Risk::Ask));
+        assert_eq!(touch(&Action::Scroll { up: false }, &field), Risk::Free);
+    }
+
+    #[test]
+    fn home_addresses_are_always_asked() {
+        assert_eq!(visit("https://ozon.ru/"), Risk::Ask);
+        assert!(dangerous(visit("http://192.168.1.1/")) && dangerous(visit("http://localhost:3000/")));
     }
 
     #[test]

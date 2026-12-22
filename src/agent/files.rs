@@ -178,7 +178,9 @@ fn junk(path: &Path, name: &str) -> bool {
         ".vscode", "__pycache__", "appdata", "library", "node_modules", "program files",
         "program files (x86)", "programdata", "site-packages", "windows",
     ];
-    NAMES.contains(&name.to_lowercase().as_str()) || path == crate::paths::data()
+    NAMES.contains(&name.to_lowercase().as_str())
+        || path == crate::paths::data()
+        || path == crate::paths::browser()
 }
 
 fn lines_with(path: &Path, bytes: u64, text: &str) -> Option<String> {

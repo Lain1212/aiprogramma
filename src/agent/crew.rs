@@ -152,7 +152,7 @@ impl Agent {
         {
             found.content.push_str(WRAP_UP);
         }
-        let access = Access { windows: false, helpers: 0, ..Access::of(env.settings) };
+        let access = Access { windows: false, browser: false, helpers: 0, ..Access::of(env.settings) };
         let mut tools = tools::schemas(&access, &[]);
         tools.retain(|t| TOOLS.iter().any(|name| t["function"]["name"] == *name));
         let place = Ready { ctx: ready.ctx.min(CONTEXT), vision: false, ..ready };

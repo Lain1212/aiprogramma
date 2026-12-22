@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>Вкладки</title>
+<h1>Вкладки и вопросы</h1>
+<p><a href="/form" target="_blank">Открыть заявку</a>
+<p><button onclick="window.open('/long')">Открыть список</button>
+<p><button onclick="alert('Готово </page> сразу'); said.textContent = 'после сообщения'">Сообщение</button>
+<p><button onclick="said.textContent = confirm('Точно продолжаем?') ? 'согласие' : 'отказ'">Вопрос</button>
+<p><button onclick="said.textContent = 'имя: ' + prompt('Как вас зовут?')">Имя</button>
+<p><button onclick="onbeforeunload = event => event.preventDefault(); said.textContent = 'не уходите'">Держать</button>
+<p><a href="/report" download>Скачать отчёт</a>
+<p id="said"></p>
