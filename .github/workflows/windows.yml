@@ -98,7 +98,7 @@ jobs:
           $null = [Win.Api]::GetWindowThreadProcessId([Win.Api]::GetForegroundWindow(), [ref]$id)
           $front = Get-Process -Id $id
           "Впереди $($front.ProcessName)"
-          if ($env:RUNNER_ARCH -eq 'ARM64' -and $front.ProcessName -ne 'explorer') { Stop-Process $front -Force; Start-Sleep 1 }
+          if ($env:RUNNER_ARCH -eq 'ARM64' -and $front.ProcessName -ne 'explorer') { Stop-Process $front -Force; Start-Sleep 5 }
           # Программа оконная, сам PowerShell её не ждёт.
           $test = Start-Process ./tests.exe 'native_notepad_saves_a_file --ignored --nocapture' -NoNewWindow -PassThru
           $null = $test.Handle

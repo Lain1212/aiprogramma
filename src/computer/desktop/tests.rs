@@ -85,6 +85,12 @@ impl Rpc for TestDriver {
                 if name == "get_window_state" && args["window_id"] != 87 {
                     state["window_id"] = args["window_id"].clone();
                 }
+                // Окно, которое открылось, пока читалось это.
+                if let dialog @ Value::Object(_) = state["opens"].take()
+                    && !self.others.contains(&dialog)
+                {
+                    self.others.push(dialog);
+                }
                 state
             }
             "type_text" | "click" | "double_click" | "right_click" | "press_key" | "scroll"
@@ -141,6 +147,21 @@ fn a_shortcut_never_turns_into_a_letter() {
     let error = desktop.run(&mut driver, &press).err().unwrap().to_string();
     assert!(error.contains("не нажато"), "{error}");
     assert_eq!(driver.calls.iter().filter(|(name, _)| name == "press_key").count(), 1);
+}
+
+#[test]
+fn a_dialog_that_opens_during_reading_is_found() {
+    let mut dialog = window();
+    dialog["window_id"] = json!(90);
+    dialog["title"] = json!("Сохранить как");
+    let mut driver = TestDriver::new("готово");
+    driver.states[2]["owned_surfaces"] = json!([{"window_id":90}]);
+    driver.states[2]["opens"] = dialog;
+    let mut desktop = driver.inspect();
+    let press = action(json!({"op":"press_key","key":"ctrl+s","window_id":87,
+        "snapshot_id":desktop.last.as_ref().unwrap().id}));
+    let seen = desktop.run(&mut driver, &press).unwrap();
+    assert!(seen.moved && seen.window == Some(90), "{}", seen.text);
 }
 
 #[test]

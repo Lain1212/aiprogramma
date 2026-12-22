@@ -760,11 +760,11 @@ impl Desktop {
         let before = windows(driver)?;
         let result = driver.call("launch_app", args)?;
         let pid = result["structuredContent"]["pid"].as_u64().unwrap_or(0);
-        // Cold starts (Office in particular) can take a few seconds. Poll
+        // Cold starts on slow machines can take over ten seconds. Poll
         // the actual window list without repeating the launch request.
-        for attempt in 0..25 {
+        for attempt in 0..70 {
             if attempt != 0 {
-                driver.wait(180);
+                driver.wait(200);
             }
             let current = windows(driver)?;
             // Some packaged apps relaunch into a different process. Do not

@@ -436,6 +436,7 @@ fn settle(
     };
     let started = Instant::now();
     let mut attempt = 0;
+    let mut above = now.surface["owned_surfaces"].clone();
     loop {
         attempt += 1;
         driver.wait(PAUSE);
@@ -472,6 +473,13 @@ fn settle(
                     .context("Ввод отправлен, проверить результат не удалось. Повтори наблюдение");
             }
         };
+        // Диалог появился, пока читалось само окно. Модели нужен он.
+        if above != after.surface["owned_surfaces"] {
+            above = after.surface["owned_surfaces"].clone();
+            if attempt <= last {
+                continue;
+            }
+        }
         if late || effect(now, &after, action).0 || after.image != now.image {
             return Ok(Outcome::Same(after));
         }
