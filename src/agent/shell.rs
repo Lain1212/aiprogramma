@@ -2,7 +2,8 @@ use super::Output;
 use crate::platform;
 use anyhow::{Context, Result, ensure};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
+    ffi::OsString,
     io::Read,
     path::Path,
     process::Stdio,
@@ -85,6 +86,7 @@ pub fn run(script: &str, dir: &Path, seconds: u64, cancel: &AtomicBool) -> Resul
     let limit = Duration::from_secs(seconds.clamp(1, 900));
     let mut cmd = platform::shell(script);
     cmd.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let before = folders(dir);
     let mut process = platform::Process::spawn(&mut cmd).context("Не удалось запустить команду")?;
     let output = Arc::new(Mutex::new(Capture::default()));
     let pipes: [Option<Box<dyn Read + Send>>; 2] = [
@@ -151,7 +153,20 @@ pub fn run(script: &str, dir: &Path, seconds: u64, cancel: &AtomicBool) -> Resul
         false => "",
     };
     let settled = ok && (text.is_empty() || !note.is_empty());
-    Ok(Output { failed: !ok, settled, ..Output::text(format!("{head}\n{body}{note}")) })
+    // Windows печатает только папку, внутри которой создана новая, и модель путает их пути.
+    let made: String = folders(dir)
+        .iter()
+        .filter(|name| !before.contains(*name))
+        .take(5)
+        .map(|name| format!("\n[Новая папка: {}]", dir.join(name).display()))
+        .collect();
+    Ok(Output { failed: !ok, settled, ..Output::text(format!("{head}\n{body}{made}{note}")) })
+}
+
+fn folders(dir: &Path) -> BTreeSet<OsString> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let folder = |entry: &std::fs::DirEntry| entry.file_type().is_ok_and(|kind| kind.is_dir());
+    entries.filter(folder).map(|entry| entry.file_name()).collect()
 }
 
 const SITE: &str = "\n[Адрес передан браузеру, страница открывается. Если просили только открыть её, всё сделано: сразу ответь, ничего не проверяй.]";
@@ -205,6 +220,15 @@ mod tests {
         let text = format!("C:\\a.txt\n{}:1: корзина\nC:\\b.txt", own.display());
         assert_eq!(without_own(&text), "C:\\a.txt\nC:\\b.txt");
         assert_eq!(without_own("a\n\nb"), "a\n\nb");
+    }
+
+    #[test]
+    fn a_new_folder_is_named_by_its_whole_path() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(dir.join("старая")).unwrap();
+        let made = run("mkdir новая", &dir, 30, &AtomicBool::new(false)).unwrap();
+        let line = format!("[Новая папка: {}]", dir.join("новая").display());
+        assert!(made.text.contains(&line) && !made.text.contains("старая"), "{}", made.text);
     }
 
     #[test]

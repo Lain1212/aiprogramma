@@ -3,7 +3,7 @@ use crate::{
     phone::{Hearing, Phone},
     platform,
 };
-use egui::{Color32, CornerRadius, RichText, Sense, Ui, vec2};
+use egui::{Color32, emath::GuiRounding, CornerRadius, RichText, Sense, Ui, vec2};
 use egui_phosphor::regular as icon;
 use qrcode::{Color, QrCode};
 
@@ -122,7 +122,7 @@ fn code(ui: &mut Ui, link: &str) {
     let pixels = ui.ctx().pixels_per_point();
     let cell = ((QR - 24.) * pixels / side as f32).floor().max(1.) / pixels;
     let start = rect.center() - egui::Vec2::splat(cell * side as f32 / 2.);
-    let start = ui.painter().round_pos_to_pixels(start);
+    let start = start.round_to_pixels(pixels);
     for (index, color) in code.to_colors().into_iter().enumerate() {
         if color == Color::Dark {
             let at = start + vec2((index % side) as f32, (index / side) as f32) * cell;
@@ -133,7 +133,6 @@ fn code(ui: &mut Ui, link: &str) {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use eframe::egui_glow::egui_winit::winit;
     use std::time::{Duration, Instant};
     use winit::{
         application::ApplicationHandler,

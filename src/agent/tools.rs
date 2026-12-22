@@ -11,7 +11,7 @@ use crate::{
     storage::{AppSettings, Mode, ToolCall},
     web,
 };
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -379,7 +379,11 @@ fn browse(a: Args) -> Result<Action> {
         "open" => Action::Open { url: browser::address(&text)? },
         "click" => Action::Click { n: n.get("element_index")?, label: text },
         "type" | "select" => Action::Type { n: n.get("element_index")?, text: a.text, enter: a.enter },
-        "key" => Action::Key(Press::parse(&text)?),
+        "key" if text.is_empty() && a.enter => Action::Key(Press::parse("enter")?),
+        "key" => {
+            ensure!(!text.is_empty(), "Не хватает клавиши. Она пишется в text: enter, escape, tab, space, стрелки, pagedown");
+            Action::Key(Press::parse(&text)?)
+        }
         "scroll" => Action::Scroll { up: ["up", "вверх"].contains(&text.trim()) },
         "back" => Action::Back,
         "tab" => Action::Tab { n: n.get("element_index")? },
@@ -945,11 +949,14 @@ mod tests {
         assert!(act(json!({"do":"select","n":4,"text":"Красный"})).unwrap().touches());
         assert_eq!(act(json!({"do":"scroll","text":"up"})), Ok(Action::Scroll { up: true }));
         assert_eq!(act(json!({"do":"tab"})), Ok(Action::Tab { n: None }));
+        let enter = act(json!({"do":"key","element_index":7,"then_enter":true}));
+        assert_eq!(enter, act(json!({"do":"key","text":"enter"})));
         for (args, why) in [
             (json!({}), "do"),
             (json!({"do":"click","n":-2}), "-2"),
             (json!({"do":"buy"}), "Есть look"),
             (json!({"do":"key","text":"купить"}), "клавиша"),
+            (json!({"do":"key","element_index":7}), "пишется в text"),
             (json!({"do":"open","text":"file:///C:/a.txt"}), "read_file"),
             (json!({"do":"open"}), "полный адрес"),
         ] {

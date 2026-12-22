@@ -127,7 +127,7 @@ impl App {
                 self.talk.installed = true;
                 self.tune_voice(ctx);
             }
-            (_, Ok(None)) => (),
+            (Kind::Door, Ok(Some(_))) | (_, Ok(None)) => (),
         }
     }
 
