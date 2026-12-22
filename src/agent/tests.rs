@@ -1195,6 +1195,11 @@ impl Bench {
         let total = start.elapsed().as_secs_f32();
         self.with(|a, c, _| a.stop(c, "Слишком долго"));
         let from = self.chat.messages[0].created_at;
+        let acted = |m: &&ChatMessage| m.tool.as_ref().is_some_and(|t| t.outcome == Outcome::Ok);
+        if let Some(first) = self.chat.messages.iter().find(acted) {
+            let passed = (first.created_at - from).num_milliseconds() as f32 / 1000.;
+            println!("ИТОГ после первого действия {:.0} с", total - passed);
+        }
         let (mut answers, mut pictures) = (0, 0);
         for m in &self.chat.messages[1..] {
             let at = (m.created_at - from).num_seconds();
@@ -1234,6 +1239,26 @@ fn window_task_with_a_real_model() {
         }
     }
     assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+#[ignore = "Interactive Windows. Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
+fn quick_task_with_a_real_model() {
+    if skipped("quick") {
+        return;
+    }
+    let mut slow = Vec::new();
+    for task in ["Открой сайт example.com в моём браузере", "Открой блокнот"] {
+        let mut b = real(Mode::Auto);
+        b.settings.think = true;
+        let spent = b.perform(task);
+        let calls = b.results().len();
+        println!("ИТОГ «{task}»: действий {calls}, {spent}\n");
+        if calls != 1 {
+            slow.push(task);
+        }
+    }
+    assert!(slow.is_empty(), "лишние проверки: {slow:?}");
 }
 
 #[test]

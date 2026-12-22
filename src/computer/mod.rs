@@ -363,6 +363,7 @@ mod tests {
             Ok(seen)
         };
         use serde_json::json;
+        crate::pointer::begin(true);
         let opened = step(json!({"op":"launch","app":"notepad"}))?;
         let id = opened.window.context("окно не найдено")?;
         let typed = step(json!({"op":"type_text","window_id":id,"text":"СИСЮЛИ"}))?;
@@ -381,6 +382,7 @@ mod tests {
                 "element_index":index}))
         };
         let menu = choose(&saved, "menuitem \"file")?;
+        crate::pointer::screen("notepad");
         let again = choose(&menu, "menuitem \"save as")?;
         ensure!(again.files, "окно сохранения не открылось из меню");
         let back = step(json!({"op":"press_key","window_id":again.window,"key":"escape"}))?;
@@ -394,6 +396,7 @@ mod tests {
                 "element_index":index}))?;
         }
         ensure!(closed.moved, "Блокнот не закрылся");
+        crate::pointer::begin(false);
         println!("ИТОГ: вся работа с Блокнотом за {total:.1} с");
         Ok(())
     }

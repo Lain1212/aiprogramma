@@ -103,6 +103,13 @@ jobs:
           $test.WaitForExit()
           if ($test.ExitCode -ne 0) { throw 'Failed' }
 
+      - name: Upload the picture of the screen
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notepad
+          path: screen-*.png
+
   update:
     needs: build
     runs-on: windows-latest
@@ -192,7 +199,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        task: [files, window, browser]
+        task: [quick, files, window, browser]
     runs-on: windows-latest
     timeout-minutes: 45
     env:

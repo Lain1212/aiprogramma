@@ -122,6 +122,24 @@ pub fn page(_: u32) -> Option<(isize, (i32, i32))> {
     None
 }
 
+/// Снимает экран в файл и считает на нём точки цвета указателя.
+#[cfg(test)]
+pub fn screen(name: &str) -> usize {
+    let path = std::env::current_dir().unwrap().join(format!("screen-{name}.png"));
+    let script = format!(
+        "Add-Type -AssemblyName System.Drawing,System.Windows.Forms;\
+         $b=[Windows.Forms.Screen]::PrimaryScreen.Bounds;$p=[Drawing.Bitmap]::new($b.Width,$b.Height);\
+         [Drawing.Graphics]::FromImage($p).CopyFromScreen(0,0,0,0,$p.Size);$p.Save('{}')",
+        path.display()
+    );
+    // Видимая консоль закрыла бы указатель.
+    let quiet = crate::platform::Process::spawn(&mut crate::platform::shell(&script));
+    assert!(quiet.unwrap().child.wait().unwrap().success());
+    let picture = image::open(path).unwrap().to_rgb8();
+    let violet = |p: &&image::Rgb<u8>| p[2] > 200 && (80..170).contains(&p[0]) && p[1] < 110;
+    picture.pixels().filter(violet).count()
+}
+
 /// Полёт от точки к точке по лёгкой дуге.
 struct Flight {
     from: Point,

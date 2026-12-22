@@ -311,26 +311,10 @@ fn live_browser_points_to_the_search_of_the_site() {
     guest.leave();
 }
 
-fn screen(name: &str) -> usize {
-    let path = std::env::current_dir().unwrap().join(format!("screen-{name}.png"));
-    let script = format!(
-        "Add-Type -AssemblyName System.Drawing,System.Windows.Forms;\
-         $b=[Windows.Forms.Screen]::PrimaryScreen.Bounds;$p=[Drawing.Bitmap]::new($b.Width,$b.Height);\
-         [Drawing.Graphics]::FromImage($p).CopyFromScreen(0,0,0,0,$p.Size);$p.Save('{}')",
-        path.display()
-    );
-    // Видимая консоль закрыла бы указатель.
-    let quiet = crate::platform::Process::spawn(&mut crate::platform::shell(&script));
-    assert!(quiet.unwrap().child.wait().unwrap().success());
-    let picture = image::open(path).unwrap().to_rgb8();
-    let violet = |p: &&image::Rgb<u8>| p[2] > 200 && (80..170).contains(&p[0]) && p[1] < 110;
-    picture.pixels().filter(violet).count()
-}
-
 #[test]
 #[ignore = "Real Edge"]
 fn live_browser_shows_the_pointer() {
-    use crate::pointer;
+    use crate::pointer::{self, screen};
     let site = Site::open();
     let mut guest = Guest::new();
     guest.open(&format!("{}/parts", site.address));
