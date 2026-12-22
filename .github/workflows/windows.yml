@@ -172,6 +172,14 @@ jobs:
           $store.Add((Get-AuthenticodeSignature cable/vbaudio_cable64_win7.cat).SignerCertificate)
           $store.Close()
           $null = (Start-Process cable/VBCABLE_Setup_x64.exe '-i -h' -PassThru).WaitForExit(90000)
+          foreach ($place in 'HKLM:', 'HKCU:') {
+            $key = "$place/SOFTWARE/Microsoft/Windows/CurrentVersion/CapabilityAccessManager/ConsentStore/microphone"
+            "$place микрофон: $((Get-ItemProperty $key -ErrorAction SilentlyContinue).Value)"
+            foreach ($one in $key, "$key/NonPackaged") {
+              $null = New-Item $one -Force
+              Set-ItemProperty $one Value Allow
+            }
+          }
           Start-Service audiosrv
           Start-Sleep 3
           $test = Start-Process ./tests.exe 'live_voice --ignored --nocapture' -NoNewWindow -PassThru

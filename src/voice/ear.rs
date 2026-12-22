@@ -53,11 +53,6 @@ impl Ear {
         }
     }
 
-    pub fn change(&mut self, patience: Patience) {
-        self.patience = patience;
-        self.waited = 0;
-    }
-
     pub fn push(&mut self, samples: &[i16]) -> Option<Caught> {
         self.rest.extend_from_slice(samples);
         while self.rest.len() >= FRAME_SIZE {

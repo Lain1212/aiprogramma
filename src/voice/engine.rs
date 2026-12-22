@@ -197,7 +197,7 @@ fn unwav(bytes: &[u8]) -> Option<Sound> {
             b"data" => {
                 let data = &bytes[at + 8..bytes.len().min(at + 8 + size)];
                 let samples =
-                    data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+                    data.as_chunks().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
                 return (rate > 0).then_some(Sound { samples, rate });
             }
             _ => (),

@@ -511,7 +511,7 @@ mod tests {
 
         voice.listen();
         thread::sleep(Duration::from_millis(900));
-        assert_eq!(voice.stage(), Stage::Listening);
+        assert_eq!(voice.stage(), Stage::Listening, "{:?}", voice.poll());
         play(&task);
         let News::Heard(text) = wait("задача") else { panic!() };
         assert!(text.to_lowercase().contains("открой блокнот"), "{text}");
