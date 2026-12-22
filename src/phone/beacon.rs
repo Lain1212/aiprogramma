@@ -41,8 +41,8 @@ fn rank(ip: Ipv4Addr) -> u8 {
 pub fn addresses() -> Vec<Ipv4Addr> {
     let networks = sysinfo::Networks::new_with_refreshed_list();
     let mut found: Vec<_> = networks
-        .iter()
-        .flat_map(|(_, network)| network.ip_networks())
+        .values()
+        .flat_map(|network| network.ip_networks())
         .filter_map(|network| match network.addr {
             IpAddr::V4(ip) if ip.is_private() => Some(ip),
             _ => None,

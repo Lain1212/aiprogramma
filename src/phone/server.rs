@@ -146,8 +146,8 @@ fn answer(shared: &Shared, request: Request) -> Result<Value> {
         }
         ("POST", "/hear") => {
             ensure!(request.body.len() >= 2, "Ничего не слышно");
-            let pairs = request.body.chunks_exact(2);
-            let samples: Vec<_> = pairs.map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+            let (pairs, _) = request.body.as_chunks::<2>();
+            let samples: Vec<_> = pairs.iter().map(|pair| i16::from_le_bytes(*pair)).collect();
             Ok(json!({"text":(shared.ears)(&samples)?}))
         }
         _ => bail!("Этого компьютер пока не умеет. Обновите приложение на компьютере"),

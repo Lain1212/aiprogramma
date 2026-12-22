@@ -142,7 +142,11 @@ impl Identity {
 
     fn new(cert: Vec<u8>, key: Vec<u8>) -> Result<Self> {
         let print = print(&cert);
-        let config = ServerConfig::builder()
+        // Поставщик со стойкостью к квантовым компьютерам тянет за собой сборку на C.
+        #[expect(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
             .with_no_client_auth()
             .with_single_cert(vec![CertificateDer::from(cert)], PrivatePkcs8KeyDer::from(key).into())
             .context("Ключ компьютера повреждён")?;
