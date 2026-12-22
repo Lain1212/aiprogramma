@@ -242,6 +242,14 @@ fn managed_payload(name: &std::ffi::OsStr) -> bool {
             .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
 }
 
+/// Рядом с драйвером опасно только то, что Windows загрузит вместе с ним. Обычные
+/// файлы сюда попадали из окон сохранения, и работе они не мешают.
+fn loadable(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy().to_lowercase();
+    let code = [".dll", ".exe", ".manifest", ".config", ".local", ".drv", ".cpl", ".ocx"];
+    name.starts_with(EXE) || code.iter().any(|end| name.ends_with(end))
+}
+
 fn lock(dir: &Path, create: bool) -> Result<File> {
     let owner = dir.join(OWNER);
     if create && !owner.try_exists()? {
@@ -267,8 +275,13 @@ fn lock(dir: &Path, create: bool) -> Result<File> {
         let entry = entry?;
         let name = entry.file_name();
         // Reject foreign DLLs next to the executable, including during the probe.
-        if name != OWNER {
-            ensure!(managed_payload(&name), "В папке CUA посторонние файлы");
+        if name != OWNER && (managed_payload(&name) || loadable(&name)) {
+            ensure!(
+                managed_payload(&name),
+                "В папке драйвера {} посторонняя программа {}. Уберите её",
+                dir.display(),
+                name.display()
+            );
             plain_file(&entry.path())?;
         }
     }
@@ -406,6 +419,13 @@ mod tests {
         let owner = lock(&dir, true)?;
         assert!(lock(&dir, false).is_err());
         drop(owner);
+        // Файл, сохранённый сюда из Блокнота, управление окнами не ломает.
+        fs::write(dir.join("СИСЮЛИ.txt"), "текст")?;
+        fs::create_dir(dir.join("Новая папка"))?;
+        drop(lock(&dir, false)?);
+        for name in ["version.DLL", "qwen-cua-driver.exe.local", "a.manifest"] {
+            assert!(loadable(std::ffi::OsStr::new(name)), "{name}");
+        }
         let other = dir.join("other.dll");
         fs::write(&other, b"foreign")?;
         assert!(lock(&dir, true).is_err());

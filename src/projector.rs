@@ -17,7 +17,7 @@ struct Family {
     name: &'static str,
     architecture: &'static str,
     vision_width: u64,
-    projector: Asset,
+    projector: Asset<'static>,
 }
 
 static QWEN4: Family = Family {
@@ -179,7 +179,7 @@ fn vision_dir() -> PathBuf {
 }
 
 /// Модуль зрения для известной модели, который можно скачать.
-pub fn downloadable(model: &Path) -> Option<&'static Asset> {
+pub fn downloadable(model: &Path) -> Option<&'static Asset<'static>> {
     let (family, first) = model_family(model)?;
     compatible(&first, family, false).unwrap_or(false).then_some(&family.projector)
 }

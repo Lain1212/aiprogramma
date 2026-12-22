@@ -21,6 +21,38 @@ pub enum Mode {
     Auto,
 }
 
+/// Каким слогом отвечать.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tone {
+    #[default]
+    Usual,
+    Short,
+    Detailed,
+    Friendly,
+}
+
+/// Одна настройка силы: сколько рассуждать, насколько смело отвечать.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    Low,
+    #[default]
+    Usual,
+    High,
+}
+
+/// Цвета окна.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Look {
+    #[default]
+    Graphite,
+    Black,
+    Midnight,
+    Light,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -40,6 +72,30 @@ pub struct AppSettings {
     pub show_thinking: bool,
     /// Пусто — рабочий стол.
     pub workspace: String,
+    /// Пожелания пользователя ко всем ответам.
+    pub wishes: String,
+    pub tone: Tone,
+    /// Сколько рассуждать, когда включено «Думать».
+    pub depth: Level,
+    /// Насколько смело модель подбирает слова.
+    pub fantasy: Level,
+    /// Управление окнами программ.
+    pub windows: bool,
+    /// Сколько помощников можно позвать на одну задачу. 0 — ни одного.
+    pub helpers: usize,
+    /// Меньше потоков и низкий приоритет, чтобы компьютер не грелся.
+    pub gentle: bool,
+    /// Включать модель вместе с приложением.
+    pub preload: bool,
+    pub look: Look,
+    /// Размер интерфейса в процентах.
+    pub zoom: u32,
+    /// Время и скорость под ответом.
+    pub stats: bool,
+    /// Мигать на панели задач, когда ответ готов.
+    pub flash: bool,
+    /// Ctrl+Alt+Пробел показывает окно из любой программы.
+    pub summon: bool,
 }
 
 impl Default for AppSettings {
@@ -55,6 +111,19 @@ impl Default for AppSettings {
             web: true,
             show_thinking: true,
             workspace: String::new(),
+            wishes: String::new(),
+            tone: Tone::Usual,
+            depth: Level::Usual,
+            fantasy: Level::Usual,
+            windows: true,
+            helpers: 3,
+            gentle: false,
+            preload: true,
+            look: Look::Graphite,
+            zoom: 100,
+            stats: true,
+            flash: true,
+            summon: false,
         }
     }
 }
@@ -116,6 +185,11 @@ pub struct ChatMessage {
     /// Сообщение приложения под ответом. Модель его не видит.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+    /// Сколько секунд заняла вся задача и сколько токенов в секунду писал ответ.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub took: f32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub speed: f32,
     pub created_at: DateTime<Utc>,
 }
 
@@ -130,6 +204,8 @@ impl ChatMessage {
             tool: None,
             images: Vec::new(),
             notice: None,
+            took: 0.,
+            speed: 0.,
             created_at: Utc::now(),
         }
     }
@@ -146,6 +222,9 @@ pub struct ChatThread {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub messages: Vec<ChatMessage>,
+    /// Стоит в списке первым.
+    #[serde(default)]
+    pub pinned: bool,
     /// Какая часть переписки сейчас помещается в модель.
     #[serde(default)]
     pub window: Window,
@@ -160,6 +239,7 @@ impl ChatThread {
             created_at: now,
             updated_at: now,
             messages: Vec::new(),
+            pinned: false,
             window: Window::default(),
         }
     }
@@ -171,6 +251,32 @@ impl ChatThread {
         }
         self.updated_at = Utc::now();
         self.messages.push(message);
+    }
+
+    /// Переписка для чтения в любом редакторе: вопросы, ответы и названия действий.
+    pub fn markdown(&self) -> String {
+        let mut text = format!("# {}\n", self.title);
+        for m in &self.messages {
+            match (m.role, &m.tool) {
+                (Role::User, _) => text.push_str(&format!("\n## Вы\n\n{}\n", m.content.trim())),
+                (Role::Assistant, _) if !m.content.trim().is_empty() => {
+                    text.push_str(&format!("\n## Помощник\n\n{}\n", m.content.trim()))
+                }
+                (Role::Tool, Some(tool)) => text.push_str(&format!("\n- {}\n", tool.title)),
+                _ => (),
+            }
+        }
+        text
+    }
+
+    /// Есть ли в названии или переписке этот текст, уже в нижнем регистре.
+    pub fn contains(&self, query: &str) -> bool {
+        self.title.to_lowercase().contains(query)
+            || self
+                .messages
+                .iter()
+                .filter(|m| matches!(m.role, Role::User | Role::Assistant))
+                .any(|m| m.content.to_lowercase().contains(query))
     }
 }
 
@@ -316,6 +422,22 @@ mod tests {
         assert_eq!(settings.model_path, r"D:\m.gguf");
         assert_eq!((settings.context, settings.auto_stop_minutes), (0, 30));
         assert!(settings.web && settings.show_thinking && !settings.think);
+        assert!(settings.windows && settings.preload && !settings.gentle);
+        assert_eq!((settings.helpers, settings.zoom), (3, 100));
+        assert!(!chats[0].pinned && chats[0].messages[0].took == 0.);
+    }
+
+    #[test]
+    fn a_chat_can_be_found_and_saved_as_text() {
+        let mut chat = ChatThread::blank();
+        chat.push(ChatMessage::new(Role::User, "Как варить Борщ?"));
+        chat.push(ChatMessage::new(Role::Assistant, ""));
+        chat.push(ChatMessage::new(Role::Assistant, "Начните со **свёклы**."));
+        assert!(chat.contains("борщ") && chat.contains("свёклы") && !chat.contains("плов"));
+        assert_eq!(
+            chat.markdown(),
+            "# Как варить Борщ?\n\n## Вы\n\nКак варить Борщ?\n\n## Помощник\n\nНачните со **свёклы**.\n"
+        );
     }
 
     #[test]

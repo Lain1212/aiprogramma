@@ -16,15 +16,15 @@ impl App {
     pub(super) fn composer(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::bottom("composer")
             .show_separator_line(false)
-            .frame(Frame::new().fill(theme::BACK).inner_margin(Margin { left: 0, right: 0, top: 4, bottom: 16 }))
+            .frame(Frame::new().fill(theme::c().back).inner_margin(Margin { left: 0, right: 0, top: 4, bottom: 16 }))
             .show(ctx, |ui| theme::column(ui, |ui| self.compose(ui)));
     }
 
     fn compose(&mut self, ui: &mut egui::Ui) {
         self.notices(ui);
         Frame::new()
-            .fill(theme::RAISED)
-            .stroke(Stroke::new(1_f32, theme::LINE))
+            .fill(theme::c().raised)
+            .stroke(Stroke::new(1_f32, theme::c().line))
             .corner_radius(CornerRadius::same(18))
             .inner_margin(Margin { left: 14, right: 10, top: 11, bottom: 9 })
             .show(ui, |ui| {
@@ -38,16 +38,27 @@ impl App {
     fn notices(&mut self, ui: &mut egui::Ui) {
         if self.editing.is_some() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(icon::PENCIL_SIMPLE).color(theme::WEAK));
+                ui.label(RichText::new(icon::PENCIL_SIMPLE).color(theme::c().weak));
                 ui.label(theme::weak("Вы меняете сообщение. Всё, что идёт после него, исчезнет."));
                 if theme::quiet(ui, icon::X, "Не менять (Esc)").clicked() {
                     self.cancel_edit();
                 }
             });
         }
+        if let Some(waiting) = &self.queued {
+            let line = waiting.content.split_whitespace().collect::<Vec<_>>().join(" ");
+            let line = if line.is_empty() { "Картинка".to_owned() } else { crate::text::clip(&line, 90) };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icon::CLOCK).color(theme::c().weak));
+                ui.label(theme::weak(format!("Отправлю, когда закончит: «{line}»")));
+                if theme::quiet(ui, icon::X, "Вернуть в поле ввода").clicked() {
+                    self.unqueue();
+                }
+            });
+        }
         if let Some(text) = self.notice.clone() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(icon::INFO).color(theme::WARN));
+                ui.label(RichText::new(icon::INFO).color(theme::c().warn));
                 ui.add(egui::Label::new(theme::weak(text)).wrap());
                 if theme::quiet(ui, icon::X, "Скрыть").clicked() {
                     self.notice = None;
@@ -118,7 +129,7 @@ impl App {
                 .desired_rows(lines)
                 .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
                 .margin(Margin::ZERO)
-                .hint_text(RichText::new("Напишите сообщение").color(theme::WEAK));
+                .hint_text(RichText::new("Напишите сообщение").color(theme::c().weak));
             let response = ui.add(edit);
             // Пока человек печатает, модель успевает загрузиться.
             if response.changed() && self.agent.host.status == crate::host::Status::Off {
@@ -162,14 +173,17 @@ impl App {
             "Искать в интернете, когда это нужно. Запрос уходит поисковому сервису, остальной разговор остаётся здесь",
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let ready = !self.input.trim().is_empty() || !self.attached.is_empty();
             if self.agent.idle() {
-                let ready = !self.input.trim().is_empty() || !self.attached.is_empty();
                 if round(ui, icon::ARROW_UP, ready, "Отправить").clicked() && ready {
                     self.send();
                 }
             } else if self.working_here() {
                 if round(ui, icon::STOP, true, "Остановить (Esc)").clicked() {
                     self.halt("Остановлено");
+                }
+                if ready && round(ui, icon::ARROW_UP, true, "Отправить, когда закончит").clicked() {
+                    self.send();
                 }
             } else {
                 round(ui, icon::ARROW_UP, false, "Помощник занят в другом чате");
@@ -179,9 +193,9 @@ impl App {
 }
 
 fn toggle(ui: &mut egui::Ui, on: &mut bool, mark: &str, name: &str, hint: &str) {
-    let color = if *on { theme::TEXT } else { theme::WEAK };
+    let color = if *on { theme::c().text } else { theme::c().weak };
     let button = egui::Button::new(RichText::new(format!("{mark}  {name}")).color(color))
-        .fill(if *on { theme::HOVER } else { egui::Color32::TRANSPARENT });
+        .fill(if *on { theme::c().hover } else { egui::Color32::TRANSPARENT });
     if ui.add(button).on_hover_text(hint).clicked() {
         *on = !*on;
     }
@@ -189,7 +203,7 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool, mark: &str, name: &str, hint: &str) 
 
 fn round(ui: &mut egui::Ui, mark: &str, active: bool, hint: &str) -> egui::Response {
     let (fill, text) =
-        if active { (theme::TEXT, theme::SIDE) } else { (theme::HOVER, theme::WEAK) };
+        if active { (theme::c().text, theme::c().side) } else { (theme::c().hover, theme::c().weak) };
     let (rect, response) = ui.allocate_exact_size(vec2(34., 34.), egui::Sense::click());
     ui.painter().circle_filled(rect.center(), 17., fill);
     if mark == icon::STOP {
@@ -203,11 +217,11 @@ fn round(ui: &mut egui::Ui, mark: &str, active: bool, hint: &str) -> egui::Respo
 }
 
 pub(super) fn choice(ui: &mut egui::Ui, mark: &str, name: &str, about: &str, chosen: bool) -> bool {
-    let fill = if chosen { theme::HOVER } else { egui::Color32::TRANSPARENT };
+    let fill = if chosen { theme::c().hover } else { egui::Color32::TRANSPARENT };
     let mut text = egui::text::LayoutJob::default();
     let font = |size| egui::FontId::proportional(size);
-    text.append(&format!("{mark}  {name}\n"), 0., egui::TextFormat::simple(font(14.5), theme::TEXT));
-    text.append(about, 0., egui::TextFormat::simple(font(12.5), theme::WEAK));
+    text.append(&format!("{mark}  {name}\n"), 0., egui::TextFormat::simple(font(14.5), theme::c().text));
+    text.append(about, 0., egui::TextFormat::simple(font(12.5), theme::c().weak));
     let button = egui::Button::new(text)
         .fill(fill)
         .wrap()

@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     computer::{Button, DesktopAction, Direction},
-    storage::{Mode, ToolCall},
+    storage::{AppSettings, Mode, ToolCall},
     web,
 };
 use anyhow::{Result, anyhow};
@@ -16,6 +16,27 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
 };
+
+/// Что помощнику разрешено настройками. От этого зависит список инструментов.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Access {
+    pub mode: Mode,
+    pub web: bool,
+    pub windows: bool,
+    /// Сколько помощников можно позвать сразу.
+    pub helpers: usize,
+}
+
+impl Access {
+    pub fn of(settings: &AppSettings) -> Self {
+        Self {
+            mode: settings.mode,
+            web: settings.web,
+            windows: settings.windows,
+            helpers: settings.helpers,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tool {
@@ -32,15 +53,20 @@ pub enum Tool {
     Search { query: String },
     /// Страница и её часть, считая с единицы.
     Page { url: String, part: usize },
+    /// Отдельные задания маленьким помощникам.
+    Helpers { tasks: Vec<String> },
     Desktop(DesktopAction),
 }
+
+pub const HELPERS: &str = "ask_helpers";
 
 fn function(name: &str, about: &str, fields: Value, required: &[&str]) -> Value {
     json!({"type":"function","function":{"name":name,"description":about,
         "parameters":{"type":"object","properties":fields,"required":required}}})
 }
 
-pub fn schemas(mode: Mode, web: bool) -> Vec<Value> {
+pub fn schemas(access: &Access) -> Vec<Value> {
+    let Access { mode, web, windows, helpers } = *access;
     let s = |about: &str| json!({"type":"string","description":about});
     let n = |about: &str| json!({"type":"integer","description":about});
     let b = |about: &str| json!({"type":"boolean","description":about});
@@ -66,6 +92,17 @@ pub fn schemas(mode: Mode, web: bool) -> Vec<Value> {
                 &["url"],
             ),
         ]);
+    }
+    // В режиме разговора без интернета помощникам нечего делать.
+    if helpers > 0 && (web || mode != Mode::Chat) {
+        all.push(function(
+            HELPERS,
+            "Раздать части большой задачи помощникам. Каждый сам ищет и читает, потом возвращает \
+             короткий вывод. Они не видят переписку и ничего не меняют",
+            json!({"tasks":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":helpers,
+                "description":"По одному полному заданию на помощника: что узнать, где и что вернуть"}}),
+            &["tasks"],
+        ));
     }
     if mode == Mode::Chat {
         return all;
@@ -119,6 +156,11 @@ pub fn schemas(mode: Mode, web: bool) -> Vec<Value> {
             json!({"path":s("Путь")}),
             &["path"],
         ),
+    ]);
+    if !windows {
+        return all;
+    }
+    all.extend([
         function(
             "open_app",
             "Открыть программу и показать её окно. Дальше можно сразу печатать",
@@ -207,6 +249,28 @@ impl Num {
     }
 }
 
+/// Список заданий. Небольшие модели иногда присылают его одной строкой.
+#[derive(Default)]
+struct Tasks(Vec<String>);
+
+impl<'de> Deserialize<'de> for Tasks {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut list: Vec<String> = match Value::deserialize(d)? {
+            Value::Array(items) => items
+                .into_iter()
+                .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
+                .collect(),
+            Value::String(text) => match serde_json::from_str(&text) {
+                Ok(list) => list,
+                Err(_) => text.lines().map(str::to_owned).collect(),
+            },
+            _ => return Err(serde::de::Error::custom("tasks — это список строк")),
+        };
+        list.retain(|task| !task.trim().is_empty());
+        Ok(Self(list))
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Args {
@@ -246,6 +310,7 @@ struct Args {
     query: String,
     url: String,
     part: Num,
+    tasks: Tasks,
 }
 
 fn known_app(name: &str) -> Option<&'static str> {
@@ -310,6 +375,10 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
         "open_page" => {
             web::address(&a.url)?;
             Tool::Page { url: a.url, part: a.part.get("part")?.unwrap_or(1) }
+        }
+        HELPERS => {
+            anyhow::ensure!(!a.tasks.0.is_empty(), "Не хватает поля tasks");
+            Tool::Helpers { tasks: a.tasks.0 }
         }
         "open_app" => match known_app(&a.name) {
             Some(app) => Tool::Desktop(DesktopAction::Launch { app: app.into() }),
@@ -399,12 +468,17 @@ impl Tool {
                 (Risk::Danger(why), _) | (_, Risk::Danger(why)) => Risk::Danger(why),
                 _ => Risk::Ask,
             },
-            Self::Remember { .. } | Self::Search { .. } => Risk::Free,
+            // Каждый шаг помощника проверяется отдельно.
+            Self::Remember { .. } | Self::Search { .. } | Self::Helpers { .. } => Risk::Free,
             // Адреса из поиска и от пользователя агент открывает сам.
             Self::Open { .. } | Self::Page { .. } => Risk::Ask,
             Self::Desktop(action) if action.needs_confirmation() || action.advanced() => Risk::Ask,
             Self::Desktop(_) => Risk::Free,
         }
+    }
+
+    pub fn helpers_title(count: usize) -> String {
+        format!("Помощники · {count}")
     }
 
     /// Одна строка для карточки в переписке.
@@ -426,6 +500,7 @@ impl Tool {
             Self::Search { query } => format!("Ищу в интернете «{}»", crate::text::clip(query.trim(), 80)),
             Self::Page { url, part: 0 | 1 } => format!("Читаю сайт {}", web::site(url)),
             Self::Page { url, part } => format!("Читаю сайт {}, часть {part}", web::site(url)),
+            Self::Helpers { tasks } => Self::helpers_title(tasks.len()),
             Self::Desktop(action) => window_title(action),
         }
     }
@@ -449,6 +524,7 @@ impl Tool {
             Self::Open { name } => name.clone(),
             Self::Search { query } => query.clone(),
             Self::Page { url, .. } => url.clone(),
+            Self::Helpers { tasks } => tasks.join("\n\n"),
             Self::Desktop(action) => action.summary(),
         }
     }
@@ -477,7 +553,9 @@ impl Tool {
             Self::Open { name } => open(name, cancel),
             Self::Search { query } => web::search(query).map(Output::text),
             Self::Page { url, part } => web::page(url, *part).map(Output::text),
-            Self::Desktop(_) => anyhow::bail!("Действие с окном выполняет другой модуль"),
+            Self::Desktop(_) | Self::Helpers { .. } => {
+                anyhow::bail!("Это действие выполняет другой модуль")
+            }
         }
     }
 }
@@ -533,15 +611,20 @@ mod tests {
         parse(&call(name, args), &std::env::temp_dir(), true)
     }
 
+    fn access(mode: Mode, web: bool) -> Access {
+        Access { mode, web, windows: true, helpers: 3 }
+    }
+
     #[test]
     fn every_described_tool_can_be_called() {
-        for schema in schemas(Mode::Auto, true) {
+        for schema in schemas(&access(Mode::Auto, true)) {
             let f = &schema["function"];
             let mut args = json!({});
             for key in f["parameters"]["required"].as_array().unwrap() {
                 let field = &f["parameters"]["properties"][key.as_str().unwrap()];
                 args[key.as_str().unwrap()] = match field["type"].as_str().unwrap() {
                     "integer" => json!(3),
+                    "array" => json!(["задание"]),
                     _ if field["enum"].is_array() => field["enum"][0].clone(),
                     _ if key == "url" => json!("https://example.com"),
                     _ => json!("текст"),
@@ -550,7 +633,24 @@ mod tests {
             let name = f["name"].as_str().unwrap();
             get(name, args).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
-        assert_eq!((schemas(Mode::Chat, false).len(), schemas(Mode::Chat, true).len()), (1, 3));
+        let count = |access: Access| schemas(&access).len();
+        assert_eq!((count(access(Mode::Chat, false)), count(access(Mode::Chat, true))), (1, 4));
+        let whole = access(Mode::Ask, true);
+        assert_eq!(count(Access { helpers: 0, ..whole }) + 1, count(whole));
+        assert!(count(Access { windows: false, ..whole }) < count(whole) - 5);
+    }
+
+    #[test]
+    fn tasks_for_helpers_come_in_any_shape() {
+        let tasks = |v: Value| match get(HELPERS, json!({"tasks":v})) {
+            Ok(Tool::Helpers { tasks }) => tasks,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(tasks(json!(["а", " ", "б"])), ["а", "б"]);
+        assert_eq!(tasks(json!("[\"а\",\"б\"]")), ["а", "б"]);
+        assert_eq!(tasks(json!("а\n\nб")), ["а", "б"]);
+        assert!(get(HELPERS, json!({"tasks":[]})).is_err());
+        assert!(get(HELPERS, json!({"tasks":5})).is_err());
     }
 
     #[test]

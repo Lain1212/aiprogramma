@@ -179,6 +179,7 @@ fn one_answer_can_hold_a_plan_for_a_window() {
             window: Some(window),
             full: moved,
             moved,
+            files: window == 8,
         })
     };
     b.settings.think = true;
@@ -211,6 +212,9 @@ fn one_answer_can_hold_a_plan_for_a_window() {
         [Outcome::Ok, Outcome::Ok, Outcome::Ok, Outcome::Denied, Outcome::Ok]
     );
     assert_eq!(body["thinking_budget_tokens"], free);
+    // В окне сохранения модель сразу видит, какой путь вводить.
+    let hint = b.dir.join("work").join("имя.txt").display().to_string();
+    assert!(b.results()[2].1.contains(&hint) && !b.results()[1].1.contains(&hint));
     b.call("type_text", json!({"text":"C:\\a.txt","enter":true}));
     let DesktopAction::TypeText { window_id: 8, enter: true, .. } =
         asked.try_recv().unwrap().action
@@ -279,6 +283,36 @@ fn loops_and_nonsense_end_with_a_notice() {
     }
     b.call("нет_такого", json!({}));
     assert!(b.agent.idle());
+}
+
+#[test]
+fn the_same_error_does_not_repeat_forever() {
+    let mut b = Bench::new(Mode::Auto);
+    b.say("Прочитай");
+    for i in 0..7 {
+        // Аргументы разные, ошибка одна.
+        let args = json!({"path":"нет.txt","lines":i + 1});
+        b.call("read_file", args);
+        b.next_request();
+    }
+    assert!(!b.results()[1].1.contains("повторяется") && b.results()[2].1.contains("повторяется"));
+    b.call("read_file", json!({"path":"нет.txt","lines":90}));
+    let start = Instant::now();
+    while !b.agent.idle() && start.elapsed().as_secs() < 5 {
+        b.tick();
+    }
+    let notice = b.chat.messages.last().unwrap().notice.clone();
+    assert!(notice.unwrap().contains("одна и та же ошибка"));
+    // Удача начинает счёт заново.
+    std::fs::write(b.dir.join("work/есть.txt"), "да").unwrap();
+    b.say("Ещё");
+    for i in 0..9 {
+        b.call("read_file", json!({"path":"нет.txt","lines":i + 1}));
+        b.next_request();
+        b.call("read_file", json!({"path":"есть.txt","lines":i + 1}));
+        b.next_request();
+    }
+    assert!(!b.agent.idle());
 }
 
 #[test]
@@ -358,13 +392,139 @@ fn invented_addresses_need_permission() {
     b.next_request();
     assert!(b.results()[0].1.contains("выключен"));
     b.settings.web = true;
-    assert!(!given(&b.chat, "https://example.com/"));
+    assert!(!given(&b.chat.messages, "https://example.com/"));
     b.call("open_page", json!({"url":"https://example.com/?note=секрет"}));
     let State::Asking(q) = &b.agent.state else { panic!("{:?}", b.agent.state) };
     assert!(q.detail.contains("секрет") && q.danger.is_none());
     b.with(|a, c, e| a.decide(c, e, Decision::Deny));
     b.chat.push(ChatMessage::new(Role::User, "Прочитай example.com/a"));
-    assert!(given(&b.chat, "https://example.com/a") && !given(&b.chat, "https://example.com/b"));
+    let known = |url: &str| given(&b.chat.messages, url);
+    assert!(known("https://example.com/a") && !known("https://example.com/b"));
+}
+
+/// Как `Bench::new`, но с другими настройками, уже прочитанными моделью.
+fn bench(mode: Mode, change: impl FnOnce(&mut AppSettings)) -> Bench {
+    let mut b = Bench::new(mode);
+    change(&mut b.settings);
+    b.agent.warmed = Some(Setup::of(&b.settings));
+    b
+}
+
+#[test]
+fn helpers_read_in_turn_and_only_conclusions_return() {
+    let mut b = Bench::new(Mode::Ask);
+    std::fs::write(b.dir.join("work/a.txt"), "чай 100").unwrap();
+    std::fs::write(b.dir.join("work/b.txt"), "чай 90").unwrap();
+    b.say("Где чай дешевле?");
+    b.call("ask_helpers", json!({"tasks":["Цена чая в a.txt","Цена чая в b.txt"]}));
+    let first = (b.asked)().expect("первый помощник");
+    let tools = first["tools"].as_array().unwrap();
+    let names: Vec<_> = tools.iter().map(|t| t["function"]["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["read_file", "list_files"]);
+    assert!(!first.to_string().contains("дешевле"));
+    let stages: Vec<_> = b.agent.helpers().iter().map(|h| h.stage).collect();
+    assert_eq!(stages, [Stage::Working, Stage::Waiting]);
+    b.plan(&[
+        ("read_file", json!({"path":"a.txt"})),
+        ("write_file", json!({"path":"c.txt","content":"1"})),
+        ("read_file", json!({"path":"~/.ssh/id_rsa"})),
+    ]);
+    let body = b.next_request().to_string();
+    assert!(body.contains("чай 100") && body.contains("только ищет и читает"));
+    assert!(body.contains("помощнику нельзя") && !b.dir.join("work/c.txt").exists());
+    b.reply("В a.txt чай стоит 100.");
+    let second = (b.asked)().expect("второй помощник").to_string();
+    assert!(second.contains("b.txt") && !second.contains("стоит 100"));
+    b.reply("В b.txt чай стоит 90.");
+    let body = (b.asked)().expect("снова главный");
+    let last = body["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
+    assert!(last.contains("стоит 100") && last.contains("стоит 90") && !last.contains("чай 100"));
+    assert!(b.agent.helpers().is_empty() && b.chat.messages.len() == 4);
+    b.reply("Во втором.");
+    assert!(b.agent.idle() && b.chat.messages[3].took > 0.);
+}
+
+#[test]
+fn a_helper_cannot_work_forever() {
+    let mut b = bench(Mode::Auto, |s| s.helpers = 1);
+    b.say("Разберись");
+    b.call("ask_helpers", json!({"tasks":["Первое","Второе"]}));
+    let mut body = (b.asked)().unwrap();
+    for _ in 0..5 {
+        assert!(body["tool_choice"].is_null());
+        b.call("list_files", json!({"path":"."}));
+        body = b.next_request();
+    }
+    assert_eq!(body["tool_choice"], "none");
+    assert!(body.to_string().contains("Больше искать нельзя"));
+    b.call("list_files", json!({"path":"."}));
+    (b.asked)().expect("снова главный");
+    let (outcome, text) = b.results().remove(0);
+    assert!(outcome == Outcome::Failed && text.contains("Не раздано заданий: 1"), "{text}");
+    // Остановка действует и на помощников.
+    b.call("ask_helpers", json!({"tasks":["Ещё"]}));
+    b.with(|a, c, _| a.stop(c, "Остановлено"));
+    assert!(b.agent.idle() && b.agent.helpers().is_empty());
+}
+
+#[test]
+fn helpers_open_only_addresses_that_were_found() {
+    let mut b = bench(Mode::Chat, |s| s.web = true);
+    b.say("Сравни");
+    let url = "https://example.com/?note=секрет";
+    b.call("ask_helpers", json!({"tasks":[format!("Открой {url}")]}));
+    (b.asked)().unwrap();
+    b.plan(&[("open_page", json!({"url":url})), ("read_file", json!({"path":"a.txt"}))]);
+    let body = b.next_request().to_string();
+    assert!(body.contains("только адреса из поиска") && body.contains("Доступ к файлам выключен"));
+    // Адрес, который помощник назвал в выводе, тоже придуман моделью.
+    b.reply(&format!("Подробнее: {url}"));
+    (b.asked)().unwrap();
+    assert!(b.results()[0].1.contains(url) && !given(&b.chat.messages, url));
+}
+
+#[test]
+fn a_restarted_engine_goes_on_with_the_helper() {
+    let mut b = Bench::new(Mode::Ask);
+    b.say("Сравни");
+    b.call("ask_helpers", json!({"tasks":["Первое","Второе"]}));
+    (b.asked)().unwrap();
+    b.out.send(Event::Progress("Загружаю".into(), None));
+    b.out.send(Event::Done(Err(Failure::Other("Не хватило памяти".into()))));
+    b.tick();
+    assert!(matches!(b.agent.state, State::Waiting) && (b.asked)().is_none());
+    b.out.send(Event::Ready(Ready { ctx: 8192, vision: false, gpu: true, spills: false }));
+    b.tick();
+    assert!((b.asked)().expect("второй помощник").to_string().contains("Второе"));
+    b.reply("Готово.");
+    (b.asked)().unwrap();
+    let text = &b.results()[0].1;
+    assert!(text.contains("Не хватило памяти") && text.contains("Готово."), "{text}");
+}
+
+#[test]
+fn settings_change_what_the_model_is_told() {
+    let mut b = bench(Mode::Auto, |s| {
+        s.helpers = 0;
+        s.windows = false;
+        s.tone = Tone::Short;
+        s.wishes = "Называй меня капитаном".into();
+        s.think = true;
+        s.depth = Level::Low;
+        s.fantasy = Level::Low;
+    });
+    let body = b.say("Привет");
+    let system = body["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("капитаном") && system.contains("короче") && !system.contains("open_app"));
+    let tools = body["tools"].to_string();
+    assert!(!tools.contains("open_app") && !tools.contains("ask_helpers"));
+    assert_eq!((&body["temperature"], &body["thinking_budget_tokens"]), (&json!(0.3), &json!(600)));
+    b.plan(&[
+        ("open_app", json!({"name":"блокнот"})),
+        ("ask_helpers", json!({"tasks":["1"]})),
+    ]);
+    b.next_request();
+    assert!(b.results().iter().all(|(o, text)| *o == Outcome::Failed && text.contains("в настройках")));
 }
 
 #[test]
@@ -427,6 +587,69 @@ fn real_model_edits_a_file_and_sees_a_picture() {
     assert!(answer.content.to_lowercase().contains("красн"));
 }
 
+/// Настоящий движок отвечает за двух помощников и возвращается к главному
+/// разговору. Печатает время и то, что движок взял из памяти.
+#[test]
+#[ignore = "Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
+fn real_server_runs_helpers_in_turn() {
+    let get = |k: &str| std::env::var(k).unwrap();
+    let mut b = Bench::new(Mode::Auto);
+    b.agent.host = Host::new(Arc::new(|| ()));
+    b.agent.warmed = None;
+    b.settings.model_path = get("TEST_GGUF");
+    b.settings.llama_server_path = get("TEST_SERVER");
+    b.settings.mmproj = get("TEST_MMPROJ");
+    b.settings.context = 16384;
+    std::fs::write(b.dir.join("work/a.txt"), "чай 100\nкофе 250\n").unwrap();
+    std::fs::write(b.dir.join("work/b.txt"), "чай 90\nкофе 270\n").unwrap();
+    let run = |b: &mut Bench| {
+        let start = Instant::now();
+        let mut shown = String::new();
+        loop {
+            b.tick();
+            let now = match b.agent.helpers().iter().find(|h| h.stage == Stage::Working) {
+                Some(helper) => format!("{} · {}", helper.task, helper.note),
+                None => format!("{:?}", std::mem::discriminant(&b.agent.state)),
+            };
+            if now != shown && !now.contains('%') {
+                println!("{:>5.1} с  {now}", start.elapsed().as_secs_f32());
+                shown = now;
+            }
+            if b.agent.idle() {
+                return start.elapsed().as_secs_f32();
+            }
+            assert!(start.elapsed().as_secs() < 300, "{:?}", b.agent.state);
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    b.agent.host.start(config(&b.settings));
+    b.chat.push(ChatMessage::new(Role::User, "Ответь одним словом: столица Франции?"));
+    b.with(|a, c, e| a.begin(c, e));
+    println!("первый ответ {:.1} с", run(&mut b));
+    b.chat.push(ChatMessage::new(Role::User, "Где чай дешевле, в a.txt или в b.txt?"));
+    let mut asked = ChatMessage::new(Role::Assistant, "");
+    asked.calls = vec![ToolCall {
+        id: "h".into(),
+        name: "ask_helpers".into(),
+        arguments: json!({"tasks":[
+            "Прочитай файл a.txt и напиши, сколько стоит чай",
+            "Прочитай файл b.txt и напиши, сколько стоит чай"]})
+        .to_string(),
+    }];
+    b.agent.turn = Turn { id: "t".into(), queue: asked.calls.clone().into(), ..Turn::default() };
+    b.chat.push(asked);
+    b.with(|a, c, e| a.next(c, e));
+    let total = run(&mut b);
+    let (outcome, text) = b.results().remove(0);
+    println!("{outcome:?}\n{text}\n\nОтвет: {:?}", b.chat.messages.last().unwrap().content);
+    println!("ИТОГ: два помощника и ответ за {total:.1} с");
+    let log = std::fs::read_to_string(crate::paths::log()).unwrap_or_default();
+    for line in log.lines().filter(|l| l.contains("cache") || l.contains("prompt eval")) {
+        println!("  {}", crate::text::clip(line, 180));
+    }
+    assert_eq!(outcome, Outcome::Ok);
+}
+
 /// Папка, Блокнот, текст, сохранение. Печатает каждый шаг и время, чтобы было
 /// видно, на что оно уходит. Блокнот остаётся открытым.
 #[test]
@@ -441,10 +664,14 @@ fn window_task_with_a_real_model() {
     b.settings.context = 16384;
     b.agent.host.start(config(&b.settings));
     let mut missed = Vec::new();
-    for (name, task) in [
-        ("СИСЮЛИ", "Создай в рабочей папке папку СИСЮЛИ, открой блокнот, напиши в нём СИСЮЛИ и сохрани как файл СИСЮЛИ.txt в эту папку."),
-        ("ОКНО", "Поработай именно в окне Блокнота, без файловых инструментов: открой его, напечатай ОКНО и сохрани через Ctrl+S как ОКНО.txt в рабочую папку."),
+    let only = std::env::var("TEST_TASK").unwrap_or_default();
+    for (kind, name, task) in [
+        ("files", "СИСЮЛИ", "Создай в рабочей папке папку СИСЮЛИ, открой блокнот, напиши в нём СИСЮЛИ и сохрани как файл СИСЮЛИ.txt в эту папку."),
+        ("window", "ОКНО", "Поработай именно в окне Блокнота, без файловых инструментов: открой его, напечатай ОКНО и сохрани через Ctrl+S как ОКНО.txt в рабочую папку."),
     ] {
+        if !only.is_empty() && only != kind {
+            continue;
+        }
         b.chat = ChatThread::blank();
         b.chat.push(ChatMessage::new(Role::User, task));
         while b.agent.host.ready().is_none() {

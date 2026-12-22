@@ -43,7 +43,7 @@ impl App {
     pub(super) fn header(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("header")
             .show_separator_line(false)
-            .frame(Frame::new().fill(theme::BACK).inner_margin(Margin::symmetric(14, 10)))
+            .frame(Frame::new().fill(theme::c().back).inner_margin(Margin::symmetric(14, 10)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     if self.settings.model_path.is_empty() {
@@ -53,10 +53,10 @@ impl App {
                         return;
                     }
                     let color = match &self.agent.host.status {
-                        Status::Off => theme::WEAK,
-                        Status::Loading(..) => theme::WARN,
-                        Status::Ready(_) => theme::GOOD,
-                        Status::Failed(_) => theme::BAD,
+                        Status::Off => theme::c().weak,
+                        Status::Loading(..) => theme::c().warn,
+                        Status::Ready(_) => theme::c().good,
+                        Status::Failed(_) => theme::c().bad,
                     };
                     ui.add_space(4.);
                     theme::dot(ui, color);
@@ -110,7 +110,7 @@ impl App {
                     ui.label(theme::weak(format!("Помнит около {words} тысяч слов{speed}")));
                 }
                 Status::Failed(error) => {
-                    ui.label(RichText::new(error).color(theme::BAD));
+                    ui.label(RichText::new(error).color(theme::c().bad));
                     if ui.link("Открыть журнал").clicked() {
                         self.report(|_| crate::platform::open_path(&crate::paths::log()));
                     }
@@ -150,7 +150,7 @@ impl App {
             }
             let button = egui::Button::new(label)
                 .truncate()
-                .fill(if current { theme::HOVER } else { egui::Color32::TRANSPARENT })
+                .fill(if current { theme::c().hover } else { egui::Color32::TRANSPARENT })
                 .right_text(if current { icon::CHECK } else { "" });
             if ui.add_sized([ui.available_width(), 32.], button).clicked() {
                 chosen = Some(path.clone());
@@ -175,7 +175,7 @@ impl App {
     }
 
     pub(super) fn models_page(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default().frame(Frame::new().fill(theme::BACK)).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::c().back)).show(ctx, |ui| {
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.add_space(48.);
                 theme::column(ui, |ui| {
@@ -200,7 +200,7 @@ impl App {
                     });
                     if let Some(text) = &self.notice {
                         ui.add_space(8.);
-                        ui.label(RichText::new(text).color(theme::BAD));
+                        ui.label(RichText::new(text).color(theme::c().bad));
                     }
                     ui.add_space(40.);
                 });
@@ -248,7 +248,7 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.label(theme::title(item.title, 17.));
                             if best {
-                                ui.label(RichText::new("подходит этому компьютеру").size(12.5).color(theme::GOOD));
+                                ui.label(RichText::new("подходит этому компьютеру").size(12.5).color(theme::c().good));
                             }
                         });
                         ui.label(theme::weak(item.about));
@@ -260,7 +260,7 @@ impl App {
                 ui.add(
                     egui::ProgressBar::new(job.part.unwrap_or(0.))
                         .desired_height(6.)
-                        .fill(theme::GOOD),
+                        .fill(theme::c().good),
                 );
                 ui.label(theme::weak(format!(
                     "{} · приложение можно закрыть, потом загрузка продолжится с этого места",

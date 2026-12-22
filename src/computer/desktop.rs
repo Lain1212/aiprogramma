@@ -438,6 +438,8 @@ pub struct Observation {
     pub full: bool,
     /// После действия впереди оказалось другое окно.
     pub moved: bool,
+    /// Это окно сохранения или открытия файла.
+    pub files: bool,
 }
 
 impl Observation {
@@ -453,6 +455,7 @@ impl Observation {
             window: None,
             full: false,
             moved: false,
+            files: false,
         }
     }
 }

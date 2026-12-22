@@ -1,6 +1,6 @@
 name: Bench
 
-# Сравнение способов ускорения. Процессоры у GitHub разные, поэтому машин несколько.
+# Путает ли модель буквы в названиях при разной температуре.
 on:
   workflow_dispatch:
   push:
@@ -12,10 +12,6 @@ permissions:
 
 jobs:
   bench:
-    strategy:
-      fail-fast: false
-      matrix:
-        order: ["", "--reverse", " "]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -32,6 +28,5 @@ jobs:
           mkdir engine
           curl -sSfL https://github.com/ggml-org/llama.cpp/releases/download/b13418/llama-b13418-bin-ubuntu-x64.tar.gz | tar xz -C engine
           curl -sSfL -o model.gguf "$BASE/Qwen3.5-4B-Q4_K_M.gguf"
-          curl -sSfL -o mmproj.gguf "$BASE/mmproj-F16.gguf"
           server=$(find "$PWD/engine" -name llama-server | head -1)
-          python3 scripts/bench.py "$server" model.gguf mmproj.gguf ${{ matrix.order }} || (tail -40 bench.log; exit 1)
+          python3 scripts/bench.py "$server" model.gguf || (tail -40 bench.log; exit 1)

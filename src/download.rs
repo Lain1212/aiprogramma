@@ -12,11 +12,11 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug)]
-pub struct Asset {
-    pub name: &'static str,
-    pub url: &'static str,
+pub struct Asset<'a> {
+    pub name: &'a str,
+    pub url: &'a str,
     pub bytes: u64,
-    pub sha256: &'static str,
+    pub sha256: &'a str,
 }
 
 struct Partial {
@@ -241,7 +241,7 @@ mod tests {
         (url.leak(), worker)
     }
 
-    fn asset(url: &'static str, body: &[u8]) -> Asset {
+    fn asset(url: &'static str, body: &[u8]) -> Asset<'static> {
         let sha256 = format!("{:x}", Sha256::digest(body)).leak();
         Asset { name: "model.bin", url, bytes: body.len() as u64, sha256 }
     }

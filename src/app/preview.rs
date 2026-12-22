@@ -6,6 +6,7 @@ use crate::{
     runtime::Ready,
     storage::{Outcome, ToolCall, ToolResult},
 };
+use crate::storage::Look;
 use egui::vec2;
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -140,10 +141,57 @@ fn preview() {
             result,
         });
     });
-    shot("5-settings", [1120., 860.], |app| {
+    for (name, tab) in [
+        ("5-talk", Tab::Talk),
+        ("5-look", Tab::Look),
+        ("5-model", Tab::Model),
+        ("5-skills", Tab::Skills),
+        ("5-program", Tab::Program),
+    ] {
+        shot(name, [1120., 860.], |app| {
+            fill(app);
+            app.page = Page::Settings;
+            app.tab = tab;
+            app.memory = "- Зовут Лёша\n- Работает в Unity".into();
+            app.settings.gentle = true;
+            if tab == Tab::Program {
+                app.update = update::Check::found();
+            }
+        });
+    }
+    for (name, look) in [("16-light", Look::Light), ("16-midnight", Look::Midnight), ("16-black", Look::Black)] {
+        shot(name, [1120., 860.], |app| {
+            fill(app);
+            app.settings.look = look;
+        });
+    }
+    shot("17-welcome", [1120., 780.], |app| {
         fill(app);
-        app.page = Page::Settings;
-        app.memory = "- Зовут Лёша\n- Работает в Unity".into();
+        app.current = ChatThread::blank();
+        app.focus = true;
+    });
+    shot("18-helpers", [1120., 780.], |app| {
+        fill(app);
+        app.current = ChatThread::blank();
+        app.current.push(message(Role::User, "Сравни три программы для монтажа видео"));
+        app.agent.chat_id = app.current.id.clone();
+        app.agent.preview_helpers(&[
+            "Найди возможности и требования DaVinci Resolve, бесплатная версия",
+            "Найди возможности и требования CapCut для компьютера",
+            "Найди возможности и требования Shotcut",
+        ]);
+        app.queued = Some(message(Role::User, "И скажи, какая проще для новичка"));
+        app.input = "А ещё".into();
+    });
+    click("19-helpers-done", [1120., 780.], "Помощники", 20, |app| {
+        fill(app);
+        app.current = ChatThread::blank();
+        app.current.push(message(Role::User, "Где чай дешевле?"));
+        step(&mut app.current, "Помощники · 2", Outcome::Ok, "{}", "**1. Цена чая в a.txt**\n\nЧай стоит 100 рублей (a.txt).\n\n**2. Цена чая в b.txt**\n\nЧай стоит 90 рублей (b.txt).");
+        app.current.messages[1].calls[0].name = crate::agent::tools::HELPERS.into();
+        let mut answer = message(Role::Assistant, "Дешевле в **b.txt**: 90 рублей против 100.");
+        (answer.took, answer.speed) = (14.2, 41.);
+        app.current.push(answer);
     });
     click("7-menu", [1120., 600.], "Q4_K_M", 20, |app| {
         fill(app);
@@ -166,6 +214,7 @@ fn preview() {
             fill(app);
         }
         app.update = update::Check::found();
+        app.chats[0].pinned = true;
         app.input = "Первая строка\nвторая\nтретья\nчетвёртая\nпятая\nшестая".into();
     };
     // Прокрутили вверх: кнопка «вниз» и действия под сообщением.

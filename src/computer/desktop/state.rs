@@ -379,6 +379,14 @@ impl Snapshot {
         self.elements.iter().any(|e| e["role"].as_str().is_some_and(|r| !DECOR.contains(&r)))
     }
 
+    /// Обычное окно Windows, где выбирают файл: в нём есть поле с его именем.
+    fn files(&self) -> bool {
+        self.elements.iter().any(|e| {
+            let label = e["label"].as_str().unwrap_or("").to_lowercase();
+            e["role"] == "Edit" && (label.starts_with("file name") || label.starts_with("имя файла"))
+        })
+    }
+
     pub fn editor(&self) -> bool {
         crate::computer::auto::editor(&self.window.app, &self.window.title, &self.surface)
     }
@@ -532,6 +540,7 @@ impl Snapshot {
             window: Some(self.window.id),
             full: true,
             moved: false,
+            files: self.files(),
         }
     }
 }

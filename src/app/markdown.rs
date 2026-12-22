@@ -44,7 +44,7 @@ impl Reader {
             (false, false) => 15.,
             (true, _) => 14.,
         };
-        let color = if self.quiet { theme::WEAK } else { theme::TEXT };
+        let color = if self.quiet { theme::c().weak } else { theme::c().text };
         let strong = self.bold > 0 || self.heading > 0.;
         let font = if code {
             FontId::monospace(size - 1.5)
@@ -57,8 +57,8 @@ impl Reader {
             font_id: font,
             // Подложка кода по высоте букв, а не всей строки.
             line_height: (!code).then(|| (size * 1.45).round()),
-            color: if self.link.is_some() { theme::LINK } else { color },
-            background: if code { theme::RAISED } else { Color32::TRANSPARENT },
+            color: if self.link.is_some() { theme::c().link } else { color },
+            background: if code { theme::c().raised } else { Color32::TRANSPARENT },
             italics: self.italic > 0,
             strikethrough: if self.strike > 0 {
                 Stroke::new(1_f32, color)
@@ -242,7 +242,7 @@ fn blocks(ui: &mut Ui, blocks: Vec<Block>, quiet: bool) {
                 });
                 let rect = response.response.rect;
                 let bar = egui::Rect::from_min_size(rect.min, vec2(3., rect.height()));
-                ui.painter().rect_filled(bar, CornerRadius::same(2), theme::LINE);
+                ui.painter().rect_filled(bar, CornerRadius::same(2), theme::c().line);
             }
             Block::List(first, items) => list(ui, first, items, quiet),
             Block::Table(rows) => table(ui, rows),
@@ -261,15 +261,15 @@ fn list(ui: &mut Ui, first: Option<u64>, items: Vec<Vec<Block>>, quiet: bool) {
                 match first {
                     Some(n) => {
                         // Тот же формат, что у текста пункта: иначе строки не совпадут.
-                        let format = TextFormat { color: theme::WEAK, ..Reader { quiet, ..Reader::default() }.format(false) };
+                        let format = TextFormat { color: theme::c().weak, ..Reader { quiet, ..Reader::default() }.format(false) };
                         let number = format!("{}.", n + index as u64);
                         let number = ui.fonts_mut(|f| f.layout_job(LayoutJob::single_section(number, format)));
                         let at = egui::pos2(rect.right() - number.size().x, rect.top());
-                        ui.painter().galley(at, number, theme::WEAK);
+                        ui.painter().galley(at, number, theme::c().weak);
                     }
                     None => {
                         let at = egui::pos2(rect.right() - 5., rect.center().y - 1.);
-                        ui.painter().circle_filled(at, 2.5, theme::WEAK);
+                        ui.painter().circle_filled(at, 2.5, theme::c().weak);
                     }
                 }
                 ui.vertical(|ui| blocks(ui, item, quiet));
@@ -300,7 +300,7 @@ fn line(ui: &mut Ui, line: Line) {
         &response,
         at,
         galley,
-        theme::TEXT,
+        theme::c().text,
         Stroke::NONE,
     );
     if let Some(url) = over {
@@ -310,8 +310,8 @@ fn line(ui: &mut Ui, line: Line) {
 
 fn code(ui: &mut Ui, language: &str, code: &str) {
     Frame::new()
-        .fill(theme::SIDE)
-        .stroke(Stroke::new(1_f32, theme::LINE))
+        .fill(theme::c().side)
+        .stroke(Stroke::new(1_f32, theme::c().line))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin { left: 14, right: 8, top: 6, bottom: 12 })
         .show(ui, |ui| {
@@ -335,7 +335,7 @@ fn table(ui: &mut Ui, rows: Vec<Vec<Line>>) {
     let columns = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
     let width = (ui.available_width() / columns as f32 - 24.).max(80.);
     Frame::new()
-        .stroke(Stroke::new(1_f32, theme::LINE))
+        .stroke(Stroke::new(1_f32, theme::c().line))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {

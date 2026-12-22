@@ -75,6 +75,8 @@ pub struct Config {
     pub server: String,
     pub mmproj: String,
     pub context: usize,
+    /// Беречь процессор: меньше потоков, низкий приоритет.
+    pub gentle: bool,
 }
 
 struct Request {
@@ -205,7 +207,15 @@ async fn capabilities(exe: &Path, notes: Option<&Notes>, stop: &AtomicBool) -> R
     Ok(text)
 }
 
-fn arguments(plan: &Plan, help: &str, port: u16, vision: Option<&Path>, tight: bool, keep: bool) -> Vec<String> {
+fn arguments(
+    plan: &Plan,
+    help: &str,
+    port: u16,
+    vision: Option<&Path>,
+    tight: bool,
+    keep: bool,
+    gentle: Option<usize>,
+) -> Vec<String> {
     let has = |name: &str| {
         help.split(|c: char| c.is_whitespace() || c == ',').any(|word| word == name)
     };
@@ -229,6 +239,12 @@ fn arguments(plan: &Plan, help: &str, port: u16, vision: Option<&Path>, tight: b
     } else {
         set("--fit", "off".into());
         set("--gpu-layers", "0".into());
+    }
+    if let Some(threads) = gentle {
+        set("--threads", threads.to_string());
+        if has("--prio") {
+            set("--prio", "-1".into());
+        }
     }
     if plan.draft {
         set("--spec-type", "draft-mtp".into());
@@ -270,6 +286,12 @@ fn arguments(plan: &Plan, help: &str, port: u16, vision: Option<&Path>, tight: b
         }
     }
     args
+}
+
+fn cores() -> usize {
+    sysinfo::System::physical_core_count()
+        .or_else(|| thread::available_parallelism().ok().map(Into::into))
+        .unwrap_or(2)
 }
 
 fn tail(path: &Path, start: u64) -> String {
@@ -383,6 +405,8 @@ struct Launcher<'a> {
     stop: &'a AtomicBool,
     tight: bool,
     notes: Option<&'a Notes>,
+    /// Сколько потоков занимать, если компьютер просили беречь.
+    gentle: Option<usize>,
 }
 
 impl Launcher<'_> {
@@ -398,7 +422,8 @@ impl Launcher<'_> {
             .connect_timeout(Duration::from_secs(3))
             .build()?;
         let port = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
-        let args = arguments(plan, self.help, port, vision, self.tight, self.notes.is_some());
+        let keep = self.notes.is_some();
+        let args = arguments(plan, self.help, port, vision, self.tight, keep, self.gentle);
         writeln!(file, "\n[LocalPC] {:?} {}", self.model.path, args.join(" "))?;
         let offset = file.metadata()?.len();
         let mut cmd = Command::new(self.exe);
@@ -477,6 +502,7 @@ async fn supervise(
         stop,
         tight: model.tight(ram, gpu),
         notes: notes.as_ref(),
+        gentle: config.gentle.then(|| (cores() / 2).max(1)),
     };
     // Ускоритель не поместился: в следующий раз не тратим на него время.
     let give_up = |plan: &Plan| {
@@ -658,17 +684,21 @@ mod tests {
     #[test]
     fn arguments_leave_layer_placement_to_llama_cpp() {
         let help = "--fit-target --cache-ram, --no-warmup\n--no-ui, --no-webui --ctx-checkpoints, --slot-save-path PATH --spec-ngram-mod-n-min N";
-        let args = arguments(&plan(true), help, 1, Some(Path::new("m.gguf")), true, true);
+        let args = arguments(&plan(true), help, 1, Some(Path::new("m.gguf")), true, true, None);
         let pair = |a: &str, b: &str| args.windows(2).any(|p| p == [a, b]);
         assert!(pair("--fit", "on") && pair("--ubatch-size", "512") && pair("--mmproj", "m.gguf"));
         assert!(pair("--cache-ram", "256") && args.contains(&"--no-mmproj-offload".into()));
         assert!(!args.iter().any(|a| a == "--gpu-layers" || a == "--threads" || a == "--no-webui"));
         assert!(pair("--slot-save-path", notes::DIR));
-        let cpu = arguments(&plan(false), "", 1, None, false, true);
+        assert!(!args.contains(&"--prio".into()));
+        let quiet = arguments(&plan(false), "--prio N", 1, None, false, true, Some(4));
+        assert!(quiet.windows(2).any(|p| p == ["--threads", "4"]));
+        assert!(quiet.windows(2).any(|p| p == ["--prio", "-1"]));
+        let cpu = arguments(&plan(false), "", 1, None, false, true, None);
         assert!(cpu.windows(2).any(|p| p == ["--gpu-layers", "0"]));
         assert!(!cpu.contains(&"--slot-save-path".into()) && pair("--spec-type", "ngram-mod"));
         assert!(!cpu.contains(&"--spec-type".into()));
-        let fast = arguments(&Plan { draft: true, ..plan(true) }, help, 1, None, false, true);
+        let fast = arguments(&Plan { draft: true, ..plan(true) }, help, 1, None, false, true, None);
         assert!(fast.windows(2).any(|p| p == ["--spec-type", "draft-mtp"]));
         assert!(cpu.contains(&"--no-mmproj".into()) && !cpu.contains(&"--cache-ram".into()));
     }
@@ -693,6 +723,7 @@ mod tests {
             server: get("TEST_SERVER"),
             mmproj: get("TEST_MMPROJ"),
             context,
+            gentle: false,
         };
         let session = Session::start(config, out).unwrap();
         loop {
@@ -740,7 +771,8 @@ mod tests {
         let (text, reply) = done(&rx);
         let reply = reply.unwrap();
         println!("{text} {reply:?}");
-        assert!(text.contains('4') && reply.cached_tokens > 200);
+        // Самая маленькая модель ошибается даже в сложении, важны только ответ и кэш.
+        assert!(!text.is_empty() && reply.cached_tokens > 200);
     }
 
     /// Инструкции, прочитанные один раз, после перезапуска берутся с диска.
@@ -762,7 +794,6 @@ mod tests {
             let (text, reply) = done(&rx);
             let reply = reply.unwrap();
             println!("загрузка {loaded:.1} с, инструкции {:.1} с, ответ {text:?} {reply:?}", times[times.len() - 1]);
-            // Самая маленькая модель может и ошибиться в сложении, важен только кэш.
             assert!(!text.is_empty() && reply.cached_tokens > 1000);
         }
         assert!(times[1] < times[0] / 4., "{times:?}");

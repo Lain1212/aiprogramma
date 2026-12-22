@@ -72,12 +72,16 @@ impl Driver {
         ensure!(exe.is_absolute(), "Нужен абсолютный путь к CUA Driver");
         let bin = exe.parent().context("Нет папки CUA Driver")?;
         let home = bin.parent().unwrap_or(bin).join("QwenState");
+        // Открытые программы получают ту же текущую папку, и файл, сохранённый по
+        // короткому имени, должен оказаться на виду, а не рядом с драйвером.
+        let desktop = crate::agent::policy::desktop();
+        let start = if desktop.is_dir() { desktop.as_path() } else { bin };
         // Avoid an existing Qwen daemon, autostart, UIAccess or a shared
         // ~/.cua-driver/config.json. Managed/user policy ceilings still apply.
         let job = new_job()?;
         let mut child = Command::new(exe)
             .args(["mcp", "--direct"])
-            .current_dir(bin)
+            .current_dir(start)
             .env("HOME", &home)
             .env("CUA_DRIVER_RS_HOME", &home)
             .env("CUA_DRIVER_RS_TELEMETRY_ENABLED", "false")

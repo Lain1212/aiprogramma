@@ -12,6 +12,7 @@ mod model;
 mod monitor;
 mod paths;
 mod platform;
+mod presence;
 mod projector;
 mod runtime;
 mod storage;
@@ -20,5 +21,10 @@ mod update;
 mod web;
 
 fn main() -> eframe::Result<()> {
+    update::finish();
+    if !presence::alone(&paths::data()) {
+        presence::show();
+        return Ok(());
+    }
     app::run()
 }

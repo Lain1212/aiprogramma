@@ -14,14 +14,14 @@ use crate::{
     agent::{Agent, Env},
     images,
     monitor::{ResourceMonitor, ResourceSnapshot},
-    paths,
+    paths, presence,
     runtime::{Event, Outbox},
     storage::{AppSettings, AppStore, ChatMessage, ChatThread, Role},
     update,
 };
 use anyhow::Result;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -34,18 +34,21 @@ use std::{
 pub fn run() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("LocalPC Agent")
+            .with_title(presence::TITLE)
             .with_inner_size([1120., 780.])
             .with_min_inner_size([640., 480.]),
         ..Default::default()
     };
     eframe::run_native(
-        "LocalPC Agent",
+        presence::TITLE,
         options,
         Box::new(|cc| {
             let data = paths::data();
             let moved = paths::migrate(&data);
             let mut app = App::new(&cc.egui_ctx, data)?;
+            if presence::quiet() {
+                cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
             match moved {
                 Ok(Some(from)) => {
                     app.notice = Some(format!("Чаты и память перенесены из {}", from.display()))
@@ -66,6 +69,17 @@ enum Page {
     Settings,
 }
 
+/// Вкладка настроек.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Tab {
+    #[default]
+    Talk,
+    Look,
+    Model,
+    Skills,
+    Program,
+}
+
 /// Долгая работа в фоне: загрузка модели, модуля зрения, выбор файла.
 struct Job {
     kind: Kind,
@@ -84,6 +98,10 @@ enum Kind {
     PickModel,
     PickFiles,
     PickFolder,
+    /// Чат сохраняют в файл.
+    Export,
+    /// Новая версия приложения.
+    Update,
 }
 
 /// Пользователь меняет своё прошлое сообщение.
@@ -102,9 +120,12 @@ pub struct App {
     current: ChatThread,
     agent: Agent,
     page: Page,
+    tab: Tab,
     input: String,
     attached: Vec<String>,
-    /// Сообщение ждёт окончания загрузки модуля зрения.
+    /// Отправится само, когда помощник закончит текущую задачу.
+    queued: Option<ChatMessage>,
+    /// Сообщение приложения над полем ввода.
     notice: Option<String>,
     job: Option<Job>,
     monitor: ResourceMonitor,
@@ -112,6 +133,7 @@ pub struct App {
     sampled: Option<Instant>,
     dirty: Option<Instant>,
     memory: String,
+    wishes: String,
     /// Файлы моделей в папке приложения.
     found: Vec<PathBuf>,
     pictures: HashMap<String, egui::TextureHandle>,
@@ -124,7 +146,18 @@ pub struct App {
     /// Прокрутить переписку к последнему сообщению.
     to_bottom: bool,
     update: update::Check,
+    /// Скачанная и проверенная новая версия.
+    fresh: Option<PathBuf>,
     confirm_delete: Option<String>,
+    /// Чат и его новое название.
+    renaming: Option<(String, String)>,
+    search: String,
+    /// Для какого запроса и какие чаты найдены.
+    matches: (String, HashSet<String>),
+    hotkey: Option<presence::Hotkey>,
+    autostart: bool,
+    /// Помощник закончил или ждёт ответа, и пользователю об этом уже сказано.
+    told: bool,
 }
 
 impl App {
@@ -132,6 +165,8 @@ impl App {
         theme::install(ctx);
         let store = AppStore::open(data)?;
         let settings = store.load_settings();
+        theme::apply(ctx, settings.look);
+        ctx.set_zoom_factor(settings.zoom as f32 / 100.);
         let (chats, broken) = store.load_chats();
         let wake = {
             let ctx = ctx.clone();
@@ -142,14 +177,17 @@ impl App {
         let mut app = Self {
             agent: Agent::new(wake),
             page: Page::Chat,
+            tab: Tab::default(),
             saved: settings.clone(),
             memory: store.read_memory(),
+            wishes: settings.wishes.clone(),
             store,
             settings,
             chats,
             current: ChatThread::blank(),
             input: String::new(),
             attached: Vec::new(),
+            queued: None,
             notice: (broken > 0).then(|| {
                 format!("Не прочитано чатов: {broken}. Файлы сохранены рядом с пометкой .broken")
             }),
@@ -166,8 +204,15 @@ impl App {
             focus: true,
             editing: None,
             to_bottom: false,
-            update: update::Check::start(ctx),
+            update: update::Check::at_start(ctx),
+            fresh: None,
             confirm_delete: None,
+            renaming: None,
+            search: String::new(),
+            matches: Default::default(),
+            hotkey: None,
+            autostart: presence::autostart(),
+            told: true,
         };
         app.refresh_models();
         if !Path::new(&app.settings.model_path).is_file() {
@@ -178,11 +223,26 @@ impl App {
             }
         }
         app.model_changed();
-        // Модель загружается, пока человек придумывает вопрос.
         if !cfg!(test) {
-            app.start_model();
+            app.listen();
+            // Модель загружается, пока человек придумывает вопрос.
+            if app.settings.preload && !presence::quiet() {
+                app.start_model();
+            }
         }
         Ok(app)
+    }
+
+    /// Включает или выключает вызов окна клавишами.
+    fn listen(&mut self) {
+        self.hotkey = None;
+        if self.settings.summon {
+            self.hotkey = presence::Hotkey::register();
+            if self.hotkey.is_none() {
+                self.settings.summon = false;
+                self.notice = Some("Ctrl+Alt+Пробел уже занято другой программой".into());
+            }
+        }
     }
 
     fn refresh_models(&mut self) {
@@ -236,13 +296,20 @@ impl App {
     }
 
     fn halt(&mut self, why: &str) {
+        self.unqueue();
         self.with_agent(|a, chat, _| a.stop(chat, why));
         self.dirty.get_or_insert_with(Instant::now);
     }
 
     fn send(&mut self) {
         let text = self.input.trim().to_owned();
-        if text.is_empty() && self.attached.is_empty() || !self.agent.idle() {
+        if text.is_empty() && self.attached.is_empty() {
+            return;
+        }
+        if !self.agent.idle() {
+            if self.working_here() && self.editing.is_none() {
+                self.queue(text);
+            }
             return;
         }
         if self.settings.model_path.is_empty() {
@@ -264,6 +331,28 @@ impl App {
         message.images.append(&mut self.attached);
         self.current.push(message);
         self.begin();
+    }
+
+    /// Помощник занят: сообщение подождёт, а уже ждущее дополнится.
+    fn queue(&mut self, text: String) {
+        self.input.clear();
+        let waiting = self.queued.get_or_insert_with(|| ChatMessage::new(Role::User, ""));
+        if !waiting.content.is_empty() && !text.is_empty() {
+            waiting.content.push('\n');
+        }
+        waiting.content.push_str(&text);
+        waiting.images.append(&mut self.attached);
+    }
+
+    /// Возвращает ждущее сообщение в поле ввода.
+    fn unqueue(&mut self) {
+        let Some(mut waiting) = self.queued.take() else { return };
+        if !self.input.is_empty() && !waiting.content.is_empty() {
+            waiting.content.push('\n');
+        }
+        self.input.insert_str(0, &waiting.content);
+        waiting.images.append(&mut self.attached);
+        self.attached = waiting.images;
     }
 
     fn begin(&mut self) {
@@ -308,6 +397,7 @@ impl App {
 
     fn open_chat(&mut self, chat: ChatThread) {
         self.cancel_edit();
+        self.unqueue();
         self.park();
         self.current = chat;
         self.page = Page::Chat;
@@ -375,6 +465,7 @@ impl App {
         work: impl FnOnce(&Outbox, &AtomicBool) -> Result<Option<PathBuf>> + Send + 'static,
     ) {
         if self.job.is_some() {
+            self.notice = Some("Сначала закончится то, что уже скачивается или открыто".into());
             return;
         }
         let stop = Arc::<AtomicBool>::default();
@@ -391,7 +482,7 @@ impl App {
         self.job = Some(Job { kind, label: String::new(), part: None, stop, progress, result });
     }
 
-    fn poll_job(&mut self) {
+    fn poll_job(&mut self, ctx: &egui::Context) {
         let Some(job) = &mut self.job else { return };
         while let Ok(Event::Progress(label, part)) = job.progress.try_recv() {
             (job.label, job.part) = (label, part);
@@ -421,8 +512,73 @@ impl App {
                     self.start_model();
                 }
             }
+            (Kind::Export, Ok(Some(path))) => {
+                self.notice = Some(format!("Чат сохранён: {}", path.display()))
+            }
+            (Kind::Update, Ok(Some(path))) => {
+                self.fresh = Some(path);
+                // Недописанное сообщение и начатую работу перезапуск не прервёт.
+                let free = self.input.trim().is_empty() && self.attached.is_empty();
+                if self.agent.idle() && free {
+                    self.relaunch(ctx);
+                }
+            }
             (_, Ok(None)) => (),
         }
+    }
+
+    /// Скачивает новую версию, потом приложение перезапустится само.
+    fn renew(&mut self, ctx: &egui::Context) {
+        if self.fresh.is_some() {
+            return self.relaunch(ctx);
+        }
+        if let update::State::Found(release) = self.update.state() {
+            self.notice = None;
+            self.spawn(ctx, Kind::Update, move |out, stop| {
+                update::download(&release, out, stop).map(Some)
+            });
+        }
+    }
+
+    fn relaunch(&mut self, ctx: &egui::Context) {
+        let Some(new) = self.fresh.take() else { return };
+        self.halt("Приложение обновилось");
+        self.save_current();
+        self.report(|app| app.store.save_settings(&app.settings));
+        self.agent.host.stop();
+        match update::apply(&new) {
+            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => self.notice = Some(format!("{e:#}")),
+        }
+    }
+
+    /// Сохраняет переписку в файл Markdown.
+    fn export(&mut self, ctx: &egui::Context, id: &str) {
+        let chat = std::iter::once(&self.current).chain(&self.chats).find(|c| c.id == id);
+        let Some(chat) = chat else { return };
+        let text = chat.markdown();
+        let name: String =
+            chat.title.chars().map(|c| if "\\/:*?\"<>|".contains(c) { ' ' } else { c }).collect();
+        self.spawn(ctx, Kind::Export, move |_, _| {
+            let file = rfd::FileDialog::new()
+                .set_title("Сохранить чат")
+                .set_file_name(format!("{}.md", name.trim()))
+                .save_file();
+            if let Some(path) = &file {
+                std::fs::write(path, text)?;
+            }
+            Ok(file)
+        });
+    }
+
+    /// Говорит миганием на панели задач, что помощник закончил или ждёт разрешения.
+    fn tell(&mut self, ctx: &egui::Context) {
+        let waits = self.agent.idle() || matches!(self.agent.state, crate::agent::State::Asking(_));
+        if waits && !self.told && self.settings.flash && !ctx.input(|i| i.focused) {
+            let kind = egui::UserAttentionType::Informational;
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(kind));
+        }
+        self.told = waits;
     }
 
     fn pick(&mut self, ctx: &egui::Context, kind: Kind) {
@@ -485,15 +641,33 @@ impl App {
     }
 
     pub fn frame(&mut self, ctx: &egui::Context) {
-        self.poll_job();
+        self.poll_job(ctx);
         if self.with_agent(|a, chat, env| a.tick(chat, env)) == Some(true) {
             self.dirty.get_or_insert_with(Instant::now);
+        }
+        if self.agent.idle()
+            && let Some(message) = self.queued.take()
+        {
+            self.current.push(message);
+            self.begin();
+        }
+        self.tell(ctx);
+        // Масштаб меняется и сочетаниями Ctrl+«плюс» и Ctrl+«минус».
+        let zoom = (ctx.zoom_factor() * 100.).round() as u32;
+        if zoom != self.settings.zoom {
+            self.settings.zoom = zoom;
         }
         let late = self.dirty.is_some_and(|t| t.elapsed() > Duration::from_secs(3));
         if late || self.dirty.is_some() && self.agent.idle() {
             self.save_current();
         }
         if self.settings != self.saved && !ctx.input(|i| i.pointer.any_down()) {
+            if self.settings.look != self.saved.look {
+                theme::apply(ctx, self.settings.look);
+            }
+            if self.settings.summon != self.saved.summon {
+                self.listen();
+            }
             self.saved = self.settings.clone();
             self.report(|app| app.store.save_settings(&app.settings));
         }
@@ -513,17 +687,29 @@ impl App {
         }
     }
 
+    fn open_settings(&mut self) {
+        self.memory = self.store.read_memory();
+        self.wishes = self.settings.wishes.clone();
+        self.page = Page::Settings;
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
             self.open_chat(ChatThread::blank());
         }
-        let popup = egui::Popup::is_any_open(ctx);
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
+            self.open_settings();
+        }
+        let modal = self.confirm_delete.is_some() || self.renaming.is_some();
+        let popup = modal || egui::Popup::is_any_open(ctx);
         if !popup && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if self.page != Page::Chat {
                 self.page = Page::Chat;
             } else if self.working_here() {
                 self.halt("Остановлено");
+            } else if !self.search.is_empty() {
+                self.search.clear();
             } else {
                 self.cancel_edit();
             }

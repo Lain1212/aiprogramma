@@ -11,7 +11,7 @@ pub struct Item {
     pub about: &'static str,
     folder: &'static str,
     /// Первым идёт файл самой модели.
-    files: &'static [Asset],
+    files: &'static [Asset<'static>],
 }
 
 pub const ITEMS: [Item; 3] = [

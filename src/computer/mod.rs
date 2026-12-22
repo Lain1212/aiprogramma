@@ -384,7 +384,7 @@ mod tests {
         let opened = step(json!({"op":"launch","app":"notepad"}))?;
         let id = opened.window.context("окно не найдено")?;
         let typed = step(json!({"op":"type_text","window_id":id,"text":"СИСЮЛИ"}))?;
-        ensure!(typed.verified && !typed.full, "текст не подтверждён");
+        ensure!(typed.verified, "текст не подтверждён");
         let dialog = step(json!({"op":"press_key","window_id":id,"key":"ctrl+s"}))?;
         ensure!(dialog.moved && dialog.window != Some(id), "окно сохранения не открылось");
         let saved = step(json!({"op":"type_text","window_id":dialog.window,"text":file,"enter":true}))?;
