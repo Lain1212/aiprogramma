@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
+    cmp::Ordering,
+    collections::BTreeMap,
     fs::{self, File},
     path::{Path, PathBuf},
     time::SystemTime,
@@ -39,19 +41,20 @@ impl Pace {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-struct Speeds {
-    draft: Pace,
-    plain: Pace,
+type Speeds = BTreeMap<String, Pace>;
+
+/// Способ запуска, который может оказаться быстрее или медленнее: решает замер на этом компьютере.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Way {
+    pub draft: bool,
+    pub fast_cores: bool,
 }
 
-impl Speeds {
-    fn draft_is_better(&self) -> bool {
-        match (self.draft.speed(), self.plain.speed()) {
-            (Some(draft), Some(plain)) => draft > plain,
-            (draft, _) => draft.is_none(),
-        }
+impl Way {
+    fn name(self) -> String {
+        let draft = if self.draft { "draft" } else { "plain" };
+        let cores = if self.fast_cores { " fast" } else { "" };
+        format!("{draft}{cores}")
     }
 }
 
@@ -91,22 +94,34 @@ impl Notes {
         (path, speeds.unwrap_or_default())
     }
 
-    pub fn draft(&self, model: &str) -> bool {
-        self.speeds(model).1.draft_is_better()
+    pub fn best(&self, model: &str, ways: &[Way]) -> Option<Way> {
+        let speeds = self.speeds(model).1;
+        let speed = |way: &Way| speeds.get(&way.name()).and_then(|pace| pace.speed());
+        let untried = ways.iter().find(|way| speed(way).is_none());
+        let fastest = ways.iter().max_by(|a, b| speed(a).partial_cmp(&speed(b)).unwrap_or(Ordering::Equal));
+        untried.or(fastest).copied()
     }
 
-    pub fn timed(&self, model: &str, draft: bool, tokens: usize, per_second: f32) {
+    pub fn pace(&self, model: &str) -> Option<f32> {
+        self.speeds(model).1.into_values().filter_map(Pace::speed).reduce(f32::max)
+    }
+
+    pub fn timed(&self, model: &str, way: Way, tokens: usize, per_second: f32) {
         if tokens < 30 || per_second <= 0. {
             return;
         }
         self.record(model, |speeds| {
-            let pace = if draft { &mut speeds.draft } else { &mut speeds.plain };
-            pace.add(tokens as f32, tokens as f32 / per_second);
+            speeds.entry(way.name()).or_default().add(tokens as f32, tokens as f32 / per_second);
         });
     }
 
     pub fn give_up_draft(&self, model: &str) {
-        self.record(model, |speeds| speeds.draft = Pace { tokens: 1000., seconds: 1e9 });
+        self.record(model, |speeds| {
+            for fast_cores in [false, true] {
+                let hopeless = Pace { tokens: 1000., seconds: 1e9 };
+                speeds.insert(Way { draft: true, fast_cores }.name(), hopeless);
+            }
+        });
     }
 
     fn record(&self, model: &str, change: impl FnOnce(&mut Speeds)) {
@@ -194,22 +209,27 @@ mod tests {
         fs::create_dir(&root).unwrap();
         fs::write(root.join("llama-server"), b"MZ").unwrap();
         let notes = Notes::open(&root.join("llama-server")).unwrap();
-        assert!(notes.draft("m"));
-        notes.timed("m", true, 10, 5.);
-        notes.timed("m", true, 200, 30.);
-        assert!(notes.draft("m"));
-        notes.timed("m", true, 200, 30.);
-        assert!(!notes.draft("m"));
-        notes.timed("m", false, 400, 20.);
-        assert!(notes.draft("m"));
+        let [draft, plain] = [true, false].map(|draft| Way { draft, fast_cores: false });
+        let best = |model: &str| notes.best(model, &[draft, plain]);
+        assert_eq!((best("m"), notes.pace("m")), (Some(draft), None));
+        notes.timed("m", draft, 10, 5.);
+        notes.timed("m", draft, 200, 30.);
+        assert_eq!(best("m"), Some(draft));
+        notes.timed("m", draft, 200, 30.);
+        assert_eq!(best("m"), Some(plain));
+        notes.timed("m", plain, 400, 20.);
+        assert_eq!((best("m"), notes.pace("m")), (Some(draft), Some(30.)));
         for _ in 0..40 {
-            notes.timed("m", true, 400, 10.);
+            notes.timed("m", draft, 400, 10.);
         }
-        assert!(!notes.draft("m") && notes.draft("другая"));
+        assert_eq!((best("m"), best("другая")), (Some(plain), Some(draft)));
         notes.give_up_draft("другая");
-        assert!(!notes.draft("другая"));
-        notes.timed("другая", false, 400, 5.);
-        assert!(!notes.draft("другая"));
+        assert_eq!(best("другая"), Some(plain));
+        notes.timed("другая", plain, 400, 5.);
+        assert_eq!(best("другая"), Some(plain));
+        let fast = Way { fast_cores: true, ..plain };
+        assert_eq!(notes.best("другая", &[plain, fast]), Some(fast));
+        assert_eq!(notes.best("m", &[]), None);
         fs::remove_dir_all(root).unwrap();
     }
 

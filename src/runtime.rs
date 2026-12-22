@@ -24,7 +24,7 @@ use std::{
 use tokio::time::{sleep, timeout};
 
 mod notes;
-use notes::Notes;
+use notes::{Notes, Way};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ready {
@@ -32,6 +32,7 @@ pub struct Ready {
     pub vision: bool,
     pub gpu: bool,
     pub spills: Option<u8>,
+    pub pace: Option<f32>,
 }
 
 #[derive(Debug)]
@@ -149,6 +150,7 @@ impl Drop for Session {
 }
 
 const TICK: Duration = Duration::from_millis(100);
+const ENOUGH: &str = " Время на раздумья вышло, отвечаю по тому, что уже понятно.";
 const WORTH_KEEPING_SECS: f32 = 1.5;
 
 async fn unless<T>(stop: &AtomicBool, work: impl Future<Output = T>) -> Option<T> {
@@ -195,6 +197,12 @@ async fn capabilities(exe: &Path, notes: Option<&Notes>, stop: &AtomicBool) -> R
     Ok(text)
 }
 
+#[derive(Clone, Copy, Default)]
+struct Load {
+    threads: Option<usize>,
+    gentle: bool,
+}
+
 fn arguments(
     plan: &Plan,
     help: &str,
@@ -202,7 +210,7 @@ fn arguments(
     vision: Option<&Path>,
     tight: bool,
     keep: bool,
-    gentle: Option<usize>,
+    load: Load,
 ) -> Vec<String> {
     let has = |name: &str| {
         help.split(|c: char| c.is_whitespace() || c == ',').any(|word| word == name)
@@ -228,11 +236,17 @@ fn arguments(
         set("--fit", "off".into());
         set("--gpu-layers", "0".into());
     }
-    if let Some(threads) = gentle {
+    if let Some(threads) = load.threads {
         set("--threads", threads.to_string());
-        if has("--prio") {
-            set("--prio", "-1".into());
+        if !load.gentle && has("--threads-batch") {
+            set("--threads-batch", cores().to_string());
         }
+    }
+    if load.gentle && has("--prio") {
+        set("--prio", "-1".into());
+    }
+    if has("--reasoning-budget-message") {
+        set("--reasoning-budget-message", ENOUGH.into());
     }
     if plan.draft {
         set("--spec-type", "draft-mtp".into());
@@ -428,7 +442,7 @@ struct Launcher<'a> {
     stop: &'a AtomicBool,
     tight: bool,
     notes: Option<&'a Notes>,
-    gentle: Option<usize>,
+    load: Load,
 }
 
 impl Launcher<'_> {
@@ -445,7 +459,7 @@ impl Launcher<'_> {
             .build()?;
         let port = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
         let keep = self.notes.is_some();
-        let args = arguments(plan, self.help, port, vision, self.tight, keep, self.gentle);
+        let args = arguments(plan, self.help, port, vision, self.tight, keep, self.load);
         writeln!(file, "\n[LocalPC] {:?} {}", self.model.path, args.join(" "))?;
         let offset = file.metadata()?.len();
         let mut cmd = Command::new(self.exe);
@@ -464,6 +478,9 @@ impl Launcher<'_> {
             log,
             offset,
         };
+        if !self.load.gentle {
+            server.process.full_speed();
+        }
         let base = server.base.clone();
         let mut ready = Box::pin(healthy(&client, &base));
         let started = Instant::now();
@@ -507,11 +524,24 @@ async fn supervise(
     let gpu = if engine::has_cuda(&exe) { vram } else if cfg!(target_os = "macos") { ram } else { 0. };
     let mut plans = model.plans(ram, gpu, config.context);
     let on_gpu = plans[0].gpu;
-    let identity = format!("{} {} {on_gpu}", model.path.display(), model.gib);
-    if model.draft
-        && help.contains("draft-mtp")
-        && notes.as_ref().is_some_and(|n| n.draft(&identity))
-    {
+    let quiet = if config.gentle { " тихо" } else { "" };
+    let identity = format!("{} {} {on_gpu}{quiet}", model.path.display(), model.gib);
+    let fast = platform::fast_cores().filter(|_| !config.gentle);
+    let drafts = model.draft && help.contains("draft-mtp");
+    let way = notes.as_ref().and_then(|notes| {
+        let fast_cores = fast.is_some();
+        let mut ways = vec![Way { draft: false, fast_cores }];
+        if drafts {
+            ways.insert(0, Way { draft: true, fast_cores });
+        }
+        let mut ways = vec![notes.best(&identity, &ways)?];
+        if fast_cores {
+            ways.push(Way { fast_cores: false, ..ways[0] });
+        }
+        notes.best(&identity, &ways)
+    });
+    let way = way.unwrap_or(Way { draft: false, fast_cores: false });
+    if way.draft {
         plans.insert(0, Plan { draft: true, ..plans[0].clone() });
     }
     let mut vision = projector::choose(&model.path, &config.mmproj);
@@ -523,7 +553,10 @@ async fn supervise(
         stop,
         tight: model.tight(ram, gpu),
         notes: notes.as_ref(),
-        gentle: config.gentle.then(|| (cores() / 2).max(1)),
+        load: Load {
+            threads: if config.gentle { Some((cores() / 2).max(1)) } else { fast.filter(|_| way.fast_cores) },
+            gentle: config.gentle,
+        },
     };
     let give_up = |plan: &Plan| {
         if let Some(notes) = notes.as_ref().filter(|_| plan.draft) {
@@ -554,12 +587,14 @@ async fn supervise(
             vision: vision.is_some(),
             gpu: plan.gpu,
             spills: if plan.gpu { on_card(&whole(&server.log, server.offset)) } else { None },
+            pace: notes.as_ref().and_then(|notes| notes.pace(&identity)),
         }));
         let place = format!("{:?} {} {plan:?} {vision:?}", model.path, model.gib);
         let desk = notes.as_ref().map(|notes| Desk {
             notes,
             place,
-            timing: (model.draft && plan.gpu == on_gpu).then_some((identity.as_str(), plan.draft)),
+            timing: (plan.gpu == on_gpu)
+                .then_some((identity.as_str(), Way { draft: plan.draft, ..way })),
         });
         if serve(&mut server, desk.as_ref(), &rx, &mut pending, out, stop).await? {
             return Ok(());
@@ -580,7 +615,7 @@ async fn supervise(
 struct Desk<'a> {
     notes: &'a Notes,
     place: String,
-    timing: Option<(&'a str, bool)>,
+    timing: Option<(&'a str, Way)>,
 }
 
 async fn serve(
@@ -675,9 +710,9 @@ async fn serve(
             }
         }
         if let (Some(desk), Ok(reply)) = (desk, &result)
-            && let Some((model, draft)) = desk.timing
+            && let Some((model, way)) = desk.timing
         {
-            desk.notes.timed(model, draft, reply.answer_tokens, reply.tokens_per_second);
+            desk.notes.timed(model, way, reply.answer_tokens, reply.tokens_per_second);
         }
         *pending = None;
         out.send(Event::Done(result));
@@ -696,21 +731,23 @@ mod tests {
     #[test]
     fn arguments_leave_layer_placement_to_llama_cpp() {
         let help = "--fit-target --cache-ram, --no-warmup\n--no-ui, --no-webui --ctx-checkpoints, --slot-save-path PATH --spec-ngram-mod-n-min N";
-        let args = arguments(&plan(true), help, 1, Some(Path::new("m.gguf")), true, true, None);
+        let args = arguments(&plan(true), help, 1, Some(Path::new("m.gguf")), true, true, Load::default());
         let pair = |a: &str, b: &str| args.windows(2).any(|p| p == [a, b]);
         assert!(pair("--fit", "on") && pair("--ubatch-size", "512") && pair("--mmproj", "m.gguf"));
         assert!(pair("--cache-ram", "256") && args.contains(&"--no-mmproj-offload".into()));
         assert!(!args.iter().any(|a| a == "--gpu-layers" || a == "--threads" || a == "--no-webui"));
         assert!(pair("--slot-save-path", notes::DIR));
         assert!(!args.contains(&"--prio".into()));
-        let quiet = arguments(&plan(false), "--prio N", 1, None, false, true, Some(4));
-        assert!(quiet.windows(2).any(|p| p == ["--threads", "4"]));
+        let quiet = arguments(&plan(false), "--prio N --threads-batch N", 1, None, false, true, Load { threads: Some(4), gentle: true });
+        assert!(quiet.windows(2).any(|p| p == ["--threads", "4"]) && !quiet.contains(&"--threads-batch".into()));
+        let mixed = arguments(&plan(false), "--prio N --threads-batch N", 1, None, false, true, Load { threads: Some(4), gentle: false });
+        assert!(mixed.windows(2).any(|p| p == ["--threads-batch", &cores().to_string()]) && !mixed.contains(&"--prio".into()));
         assert!(quiet.windows(2).any(|p| p == ["--prio", "-1"]));
-        let cpu = arguments(&plan(false), "", 1, None, false, true, None);
+        let cpu = arguments(&plan(false), "", 1, None, false, true, Load::default());
         assert!(cpu.windows(2).any(|p| p == ["--gpu-layers", "0"]));
         assert!(!cpu.contains(&"--slot-save-path".into()) && pair("--spec-type", "ngram-mod"));
         assert!(!cpu.contains(&"--spec-type".into()));
-        let fast = arguments(&Plan { draft: true, ..plan(true) }, help, 1, None, false, true, None);
+        let fast = arguments(&Plan { draft: true, ..plan(true) }, help, 1, None, false, true, Load::default());
         assert!(fast.windows(2).any(|p| p == ["--spec-type", "draft-mtp"]));
         assert!(cpu.contains(&"--no-mmproj".into()) && !cpu.contains(&"--cache-ram".into()));
     }

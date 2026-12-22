@@ -12,6 +12,7 @@ pub struct Model {
     pub trained_context: usize,
     pub kv_bytes: f64,
     pub draft: bool,
+    pub experts: bool,
 }
 
 pub(crate) fn number(r: &mut impl Read, n: usize) -> Result<u64> {
@@ -148,7 +149,11 @@ pub fn inspect(name: &str) -> Result<Model> {
         } else if ends(".attention.value_length") {
             meta.value = val
         } else if ends(".nextn_predict_layers") {
-            meta.draft = val > 0
+            meta.draft = val
+        } else if ends(".full_attention_interval") {
+            meta.interval = val
+        } else if ends(".expert_count") {
+            meta.experts = val
         }
         if key == b"split.count" && val > 1 && val != parts as u64 {
             bail!("GGUF требует {val} частей. Сохраните исходные имена файлов.")
@@ -166,12 +171,15 @@ pub fn inspect(name: &str) -> Result<Model> {
             8192
         },
         kv_bytes: meta.kv_bytes(),
-        draft: meta.draft,
+        draft: meta.draft > 0,
+        experts: meta.experts > 0,
     })
 }
 
 const GIB: f64 = 1073741824.;
-const RESERVE_GIB: f64 = 1.5;
+const COMPUTE_GIB: f64 = 0.5;
+const SPARE_GIB: f64 = 1.;
+const LEAST_GIB: f64 = 0.5;
 const VISION_GIB: f64 = 1.3;
 
 #[derive(Default)]
@@ -184,17 +192,24 @@ struct Meta {
     kv_heads_total: bool,
     key: u64,
     value: u64,
-    draft: bool,
+    draft: u64,
+    interval: u64,
+    experts: u64,
 }
 
 impl Meta {
     fn kv_bytes(&self) -> f64 {
         let heads = self.heads.max(1);
         let size = |n: u64| if n > 0 { n } else { self.embedding / heads } as f64;
+        // У смешанных моделей историю хранит только каждый interval-й слой и слой ускорителя.
+        let layers = match self.interval {
+            0 | 1 => self.layers,
+            interval => self.layers / interval + self.draft,
+        };
         let total = match (self.kv_heads, self.kv_heads_total) {
             (n, true) => n as f64,
-            (0, false) => (heads * self.layers) as f64,
-            (n, false) => (n * self.layers) as f64,
+            (0, false) => (heads * layers) as f64,
+            (n, false) => (n * layers) as f64,
         };
         (total * (size(self.key) + size(self.value)) * 2.).clamp(1024., 4e6)
     }
@@ -215,14 +230,22 @@ impl Model {
         self.gib > (ram + (vram - 1.).max(0.)) * 0.8
     }
 
+    fn needs(&self, ctx: usize) -> f64 {
+        self.gib + self.kv_bytes * ctx as f64 / GIB + COMPUTE_GIB
+    }
+
     fn context(&self, ram: f64, vram: f64, wanted: usize) -> usize {
         if wanted > 0 {
             return wanted.clamp(2048, self.trained_context.max(2048));
         }
         let kv = |ctx: usize| self.kv_bytes * ctx as f64 / GIB;
+        let whole = |ctx| self.needs(ctx) + SPARE_GIB <= vram;
         let pool = if vram > 2. { vram } else { ram };
-        let ctx = if !self.tight(ram, vram) && kv(32768) < pool * 0.12 {
+        let long = kv(32768) < pool * 0.12 && (whole(32768) || !whole(16384));
+        let ctx = if !self.tight(ram, vram) && long {
             32768
+        } else if !whole(16384) && self.needs(16384) + LEAST_GIB > vram && self.needs(12288) + LEAST_GIB <= vram {
+            12288
         } else if kv(16384) < pool * 0.25 {
             16384
         } else {
@@ -234,12 +257,20 @@ impl Model {
     pub fn plans(&self, ram: f64, vram: f64, wanted: usize) -> Vec<Plan> {
         let ctx = self.context(ram, vram, wanted);
         let less = (ctx / 2).max(4096).min(ctx);
-        let need = self.gib + self.kv_bytes * ctx as f64 / GIB + RESERVE_GIB;
-        let vision_on_gpu = need + VISION_GIB <= vram || need > vram;
+        let left = vram - self.needs(ctx);
+        // Чуть меньший запас лучше, чем слой на процессоре: он тормозит всю модель.
+        let (margin, vision_on_gpu) = match left {
+            left if left >= SPARE_GIB + VISION_GIB => (1024, true),
+            left if left >= SPARE_GIB => (1024, false),
+            left if left >= LEAST_GIB => (512, false),
+            _ => (1024, true),
+        };
+        // Слои на процессоре читают текст кусками, и каждый кусок заново возит веса на видеокарту.
+        let batch = if self.experts && left < LEAST_GIB { 1024 } else { 512 };
         let cpu = |ctx| Plan { ctx, gpu: false, margin: 0, batch: 256, vision_on_gpu: false, draft: false };
         let mut plans = if vram > 0. {
             vec![
-                Plan { ctx, gpu: true, margin: 1024, batch: 512, vision_on_gpu, draft: false },
+                Plan { ctx, gpu: true, margin, batch, vision_on_gpu, draft: false },
                 Plan { ctx: less, gpu: true, margin: 2560, batch: 256, vision_on_gpu: false, draft: false },
             ]
         } else {
@@ -255,7 +286,7 @@ mod tests {
     use super::*;
 
     fn moe35() -> Model {
-        Model { gib: 22.6, trained_context: 262144, kv_bytes: 81920., ..Default::default() }
+        Model { gib: 22.6, trained_context: 262144, kv_bytes: 22528., experts: true, ..Default::default() }
     }
 
     #[test]
@@ -269,7 +300,7 @@ mod tests {
     fn big_moe_on_a_small_gpu_keeps_a_usable_context_and_batch() {
         let plans = moe35().plans(11., 7., 0);
         assert!(moe35().tight(11., 7.));
-        assert_eq!((plans[0].ctx, plans[0].batch), (16384, 512));
+        assert_eq!((plans[0].ctx, plans[0].batch), (16384, 1024));
         assert_eq!((plans[1].ctx, plans[1].vision_on_gpu), (8192, false));
         assert!(!plans[2].gpu && plans[2].ctx >= 4096);
         assert!(moe35().plans(11., 0., 0).iter().all(|p| !p.gpu));
@@ -280,6 +311,23 @@ mod tests {
         let m = Model { gib: 5.5, trained_context: 131072, kv_bytes: 20000., ..Default::default() };
         let sees = |vram| m.plans(20., vram, 16384)[0].vision_on_gpu;
         assert!(sees(11.) && !sees(7.5) && sees(5.));
+    }
+
+    #[test]
+    fn a_model_that_almost_fits_goes_to_the_card_whole() {
+        let m = Model { gib: 5.47, trained_context: 262144, kv_bytes: 36864., ..Default::default() };
+        let plan = |vram| m.plans(20., vram, 0).remove(0);
+        assert_eq!((plan(7.1).ctx, plan(7.1).margin, plan(7.1).vision_on_gpu), (16384, 512, false));
+        assert_eq!((plan(6.95).ctx, plan(6.95).margin), (12288, 512));
+        assert_eq!((plan(11.).ctx, plan(11.).margin, plan(11.).vision_on_gpu), (32768, 1024, true));
+        assert_eq!((plan(5.5).ctx, plan(5.5).margin, plan(5.5).batch), (16384, 1024, 512));
+    }
+
+    #[test]
+    fn history_lives_only_in_some_layers_of_a_mixed_model() {
+        let mixed = Meta { layers: 33, heads: 16, kv_heads: 4, key: 256, value: 256, draft: 1, interval: 4, ..Default::default() };
+        assert_eq!(mixed.kv_bytes(), 36864.);
+        assert_eq!(Meta { interval: 0, ..mixed }.kv_bytes(), 135168.);
     }
 
     #[test]

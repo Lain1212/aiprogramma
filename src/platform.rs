@@ -27,6 +27,24 @@ impl Drop for Process {
     }
 }
 
+/// Сколько в процессоре быстрых ядер, если есть и медленные.
+pub fn fast_cores() -> Option<usize> {
+    fastest(&imp::cores())
+}
+
+// Запись Windows о ядре: вид (4 байта), длина записи (4 байта), признаки, класс скорости.
+fn fastest(mut records: &[u8]) -> Option<usize> {
+    let mut classes = Vec::new();
+    while let [_, _, _, _, a, b, c, d, _, class, ..] = *records {
+        classes.push(class);
+        let length = u32::from_ne_bytes([a, b, c, d]) as usize;
+        records = records.get(length.max(10)..).unwrap_or_default();
+    }
+    let best = classes.iter().max()?;
+    let fast = classes.iter().filter(|class| *class == best).count();
+    (fast < classes.len()).then_some(fast)
+}
+
 #[cfg(windows)]
 mod imp {
     use super::*;
@@ -48,7 +66,14 @@ mod imp {
         System::{
             Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
             JobObjects::*,
-            Threading::CREATE_NO_WINDOW,
+            SystemInformation::{
+                GetLogicalProcessorInformationEx, RelationProcessorCore,
+            },
+            Threading::{
+                CREATE_NO_WINDOW, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
+                ProcessPowerThrottling, SetProcessInformation,
+            },
         },
         UI::{
             Shell::{
@@ -80,6 +105,24 @@ mod imp {
             Ok(process)
         }
 
+        /// Без этого Windows замедляет программу, как только окно приложения свернули или закрыли другим.
+        pub fn full_speed(&self) {
+            let state = PROCESS_POWER_THROTTLING_STATE {
+                Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+                StateMask: 0,
+            };
+            // SAFETY: дескриптор жив, размер и класс структуры соответствуют друг другу.
+            unsafe {
+                SetProcessInformation(
+                    self.child.as_raw_handle(),
+                    ProcessPowerThrottling,
+                    (&raw const state).cast(),
+                    size_of_val(&state) as u32,
+                );
+            }
+        }
+
         pub fn kill_tree(&mut self) {
             self.job = None;
             let _ = self.child.kill();
@@ -90,6 +133,20 @@ mod imp {
                 let _ = limit(&job, false);
             }
         }
+    }
+
+    pub fn cores() -> Vec<u8> {
+        let mut size = 0;
+        let mut ask = |buffer: *mut u64| {
+            // SAFETY: без буфера функция сообщает размер, с буфером пишет не больше этого размера.
+            unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, buffer.cast(), &mut size) };
+            size as usize
+        };
+        let mut buffer = vec![0u64; ask(std::ptr::null_mut()).div_ceil(8)];
+        let written = ask(buffer.as_mut_ptr());
+        let mut bytes: Vec<u8> = buffer.into_iter().flat_map(u64::to_ne_bytes).collect();
+        bytes.truncate(written);
+        bytes
     }
 
     fn limit(job: &OwnedHandle, kill: bool) -> Result<()> {
@@ -253,6 +310,7 @@ mod imp {
         pub fn spawn(cmd: &mut Command) -> Result<Self> {
             Ok(Self { child: cmd.process_group(0).spawn()? })
         }
+        pub fn full_speed(&self) {}
         pub fn kill_tree(&mut self) {
             if matches!(self.child.try_wait(), Ok(None)) {
                 let _ = Command::new("/bin/kill")
@@ -263,6 +321,9 @@ mod imp {
         pub fn release(&mut self) {}
     }
 
+    pub fn cores() -> Vec<u8> {
+        Vec::new()
+    }
     pub fn is_link(meta: &Metadata) -> bool {
         meta.is_symlink()
     }
@@ -313,6 +374,23 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_mixed_processor_has_fast_cores() {
+        let cores = |classes: &[u8]| {
+            let record = |class: &u8| {
+                let mut record = [0; 48];
+                record[4..8].copy_from_slice(&48u32.to_ne_bytes());
+                record[9] = *class;
+                record
+            };
+            classes.iter().flat_map(record).collect::<Vec<u8>>()
+        };
+        assert_eq!(fastest(&cores(&[1, 1, 0, 0, 0, 0])), Some(2));
+        assert_eq!(fastest(&cores(&[0, 0, 0, 0])), None);
+        assert_eq!((fastest(&[]), fastest(&cores(&[1, 0])[..70])), (None, Some(1)));
+        assert_eq!(cfg!(windows), !imp::cores().is_empty());
+    }
 
     #[test]
     fn the_system_drive_is_listed_with_free_space() {
