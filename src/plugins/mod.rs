@@ -2,7 +2,7 @@ mod catalog;
 mod matter;
 mod source;
 
-use crate::{platform::write_atomic, text::clip};
+use crate::platform::write_atomic;
 use anyhow::{Context, Result, ensure};
 pub use catalog::{CATALOG, Offer};
 use serde::{Deserialize, Serialize};

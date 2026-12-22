@@ -196,7 +196,7 @@ fn only_a_real_window_above_stops_keys() {
         (json!({"window_id":90,"class":"#32770","title":"Заменить файл?","frame":{"h":80}}), false),
     ] {
         let mut driver = TestDriver::new("готово");
-        for state in &mut driver.states[1..] {
+        for state in driver.states.iter_mut().skip(1) {
             state["owned_surfaces"] = json!([above]);
         }
         let mut desktop = driver.inspect();
@@ -205,7 +205,7 @@ fn only_a_real_window_above_stops_keys() {
         let result = desktop.run(&mut driver, &press);
         assert_eq!(driver.calls.iter().any(|(name, _)| name == "press_key"), passes, "{above}");
         if above["class"] == "#32770" {
-            assert!(result.unwrap_err().to_string().contains("Заменить файл?"));
+            assert!(result.err().unwrap().to_string().contains("Заменить файл?"));
         }
     }
 }

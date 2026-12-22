@@ -164,11 +164,11 @@ impl Driver {
     pub fn call(&mut self, name: &str, args: Value) -> Result<Value> {
         ensure!(self.alive(), "CUA остановлен или соединение потеряно");
         let key = args["key"].as_str().unwrap_or_default();
-        if let Some(held) = &self.held {
-            if name != "key_up" || key != held || !self.tools.contains("key_up") {
-                self.stop();
-                bail!("Закрыта сессия CUA с незавершённым удержанием клавиши");
-            }
+        if let Some(held) = &self.held
+            && (name != "key_up" || key != held || !self.tools.contains("key_up"))
+        {
+            self.stop();
+            bail!("Закрыта сессия CUA с незавершённым удержанием клавиши");
         }
         ensure!(
             self.tools.contains(name),

@@ -460,16 +460,15 @@ impl Snapshot {
         } else if self.partial {
             out.push_str("Получена часть элементов.\n");
         }
-        if let Some(png) = &self.image {
-            if let Ok((w, h)) =
+        if let Some(png) = &self.image
+            && let Ok((w, h)) =
                 image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png)
                     .into_dimensions()
-            {
-                let _ = writeln!(
-                    out,
-                    "Снимок окна {w}×{h} px, отсчёт от его верхнего левого угла."
-                );
-            }
+        {
+            let _ = writeln!(
+                out,
+                "Снимок окна {w}×{h} px, отсчёт от его верхнего левого угла."
+            );
         }
         let query = query.map(str::to_lowercase);
         let lines = self.lines();
@@ -481,13 +480,12 @@ impl Snapshot {
             let Some(line) = e["element_index"].as_u64().and_then(|i| lines.get(&i)) else {
                 continue;
             };
-            if let Some(q) = &query {
-                if !["role", "label", "value", "automation_id"]
+            if let Some(q) = &query
+                && !["role", "label", "value", "automation_id"]
                     .iter()
                     .any(|k| e[*k].as_str().is_some_and(|s| s.to_lowercase().contains(q)))
-                {
-                    continue;
-                }
+            {
+                continue;
             }
             out.push_str(line);
             out.push('\n');

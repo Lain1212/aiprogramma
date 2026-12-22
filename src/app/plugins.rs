@@ -108,7 +108,7 @@ impl App {
                 }
             });
         }
-        self.from_link(ui);
+        self.link_field(ui);
         if let Some(act) = act {
             self.manage(ui.ctx(), act);
         }
@@ -180,7 +180,7 @@ impl App {
         );
     }
 
-    fn from_link(&mut self, ui: &mut Ui) {
+    fn link_field(&mut self, ui: &mut Ui) {
         heading(ui, "Свой плагин");
         ui.label(theme::weak(
             "Подходят плагины для Claude и Codex с навыками SKILL.md. Вставьте ссылку на GitHub.",

@@ -53,7 +53,7 @@ impl Watch {
         }
         if self.stale >= STOP || self.looks >= LIMIT {
             Advice::Stop
-        } else if self.looks % CHECK == 0 {
+        } else if self.looks.is_multiple_of(CHECK) {
             Advice::Check
         } else {
             Advice::Go

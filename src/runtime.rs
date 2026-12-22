@@ -559,7 +559,7 @@ async fn supervise(
         let desk = notes.as_ref().map(|notes| Desk {
             notes,
             place,
-            timing: (model.draft && plan.gpu == on_gpu).then(|| (identity.as_str(), plan.draft)),
+            timing: (model.draft && plan.gpu == on_gpu).then_some((identity.as_str(), plan.draft)),
         });
         if serve(&mut server, desk.as_ref(), &rx, &mut pending, out, stop).await? {
             return Ok(());
