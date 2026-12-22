@@ -463,6 +463,7 @@ fn settle(
         _ => (1, 2),
     };
     let dialog = calls_dialog(action, now);
+    let closing = matches!(action, PressKey { key, .. } if key.replace(' ', "").eq_ignore_ascii_case("alt+f4"));
     let started = Instant::now();
     let mut attempt = 0;
     let mut above = now.surface["owned_surfaces"].clone();
@@ -511,8 +512,10 @@ fn settle(
         let growing = matches!(action, TypeText { .. })
             && std::mem::replace(&mut last_seen, after.elements.clone()) != after.elements
             && started.elapsed() < PATIENCE * 2;
-        let expected = dialog && window.title == now.window.title && attempt < 24 && started.elapsed() < DIALOG;
         let done = effect(now, &after, action).0 || after.image != now.image;
+        let expected = (dialog && window.title == now.window.title || closing && !done)
+            && attempt < 24
+            && started.elapsed() < DIALOG;
         if !expected && (done || late && !growing) {
             return Ok(Outcome::Same(after));
         }

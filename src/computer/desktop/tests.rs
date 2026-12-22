@@ -25,6 +25,7 @@ struct TestDriver {
     later: Option<Vec<Value>>,
     states: VecDeque<Value>,
     refuses: &'static str,
+    lasts: Option<usize>,
 }
 
 impl TestDriver {
@@ -35,6 +36,7 @@ impl TestDriver {
             others: Vec::new(),
             later: None,
             refuses: "",
+            lasts: None,
             states: VecDeque::from([
                 state("s00000001", ""),
                 state("s00000002", ""),
@@ -107,7 +109,26 @@ impl Rpc for TestDriver {
         };
         Ok(json!({"structuredContent":s}))
     }
-    fn wait(&mut self, _: u64) {}
+    fn wait(&mut self, _: u64) {
+        self.lasts = self.lasts.map(|left| left.saturating_sub(1));
+        if self.lasts == Some(0) {
+            self.window = Value::Null;
+        }
+    }
+}
+
+#[test]
+fn a_slow_window_has_time_to_close() {
+    for (key, closes) in [("alt+f4", true), ("f5", false)] {
+        let mut driver = TestDriver::new("");
+        driver.states.truncate(1);
+        let mut desktop = driver.inspect();
+        driver.lasts = Some(15);
+        let press = action(json!({"op":"press_key","key":key,"window_id":87,
+            "snapshot_id":desktop.last.as_ref().unwrap().id}));
+        let seen = desktop.run(&mut driver, &press).unwrap();
+        assert_eq!(seen.moved, closes, "{key}: {}", seen.text);
+    }
 }
 
 #[test]
