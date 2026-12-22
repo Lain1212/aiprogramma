@@ -305,7 +305,9 @@ fn screen(name: &str) -> usize {
          [Drawing.Graphics]::FromImage($p).CopyFromScreen(0,0,0,0,$p.Size);$p.Save('{}')",
         path.display()
     );
-    assert!(crate::platform::shell(&script).status().unwrap().success());
+    // Видимая консоль закрыла бы указатель.
+    let quiet = crate::platform::Process::spawn(&mut crate::platform::shell(&script));
+    assert!(quiet.unwrap().child.wait().unwrap().success());
     let picture = image::open(path).unwrap().to_rgb8();
     let violet = |p: &&image::Rgb<u8>| p[2] > 200 && (80..170).contains(&p[0]) && p[1] < 110;
     picture.pixels().filter(violet).count()
