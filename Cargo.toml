@@ -1,7 +1,6 @@
 [package]
 name = "local-pc-agent"
 version = "0.2.0"
-description = "LocalPC Agent"
 edition = "2024"
 
 [features]

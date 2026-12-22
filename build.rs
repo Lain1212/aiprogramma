@@ -6,5 +6,6 @@ fn main() -> std::io::Result<()> {
     winresource::WindowsResource::new()
         .set_icon("assets/icon.ico")
         .set("ProductName", "LocalPC Agent")
+        .set("FileDescription", "LocalPC Agent")
         .compile()
 }
