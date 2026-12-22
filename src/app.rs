@@ -17,6 +17,7 @@ use crate::{
     paths,
     runtime::{Event, Outbox},
     storage::{AppSettings, AppStore, ChatMessage, ChatThread, Role},
+    update,
 };
 use anyhow::Result;
 use std::{
@@ -85,6 +86,13 @@ enum Kind {
     PickFolder,
 }
 
+/// Пользователь меняет своё прошлое сообщение.
+struct Editing {
+    index: usize,
+    /// Что было в поле ввода до этого.
+    draft: String,
+}
+
 pub struct App {
     store: AppStore,
     settings: AppSettings,
@@ -112,6 +120,10 @@ pub struct App {
     missing_vision: Option<&'static crate::download::Asset>,
     v_down: bool,
     focus: bool,
+    editing: Option<Editing>,
+    /// Прокрутить переписку к последнему сообщению.
+    to_bottom: bool,
+    update: update::Check,
     confirm_delete: Option<String>,
 }
 
@@ -152,6 +164,9 @@ impl App {
             missing_vision: None,
             v_down: false,
             focus: true,
+            editing: None,
+            to_bottom: false,
+            update: update::Check::start(ctx),
             confirm_delete: None,
         };
         app.refresh_models();
@@ -163,6 +178,10 @@ impl App {
             }
         }
         app.model_changed();
+        // Модель загружается, пока человек придумывает вопрос.
+        if !cfg!(test) {
+            app.start_model();
+        }
         Ok(app)
     }
 
@@ -231,8 +250,18 @@ impl App {
             return;
         }
         let mut message = ChatMessage::new(Role::User, text);
-        message.images = std::mem::take(&mut self.attached);
         self.input.clear();
+        if let Some(editing) = self.editing.take()
+            && let Some(old) = self.current.messages.get_mut(editing.index)
+        {
+            message.images = std::mem::take(&mut old.images);
+            self.input = editing.draft;
+            self.cut(editing.index);
+            if editing.index == 0 {
+                self.current.title.clear();
+            }
+        }
+        message.images.append(&mut self.attached);
         self.current.push(message);
         self.begin();
     }
@@ -248,12 +277,37 @@ impl App {
     fn retry(&mut self) {
         let last = self.current.messages.iter().rposition(|m| m.role == Role::User);
         if let Some(last) = last.filter(|_| self.agent.idle()) {
-            self.current.messages.truncate(last + 1);
+            self.cut(last + 1);
             self.begin();
         }
     }
 
+    /// Убирает конец переписки вместе с его картинками.
+    fn cut(&mut self, len: usize) {
+        for message in self.current.messages.split_off(len.min(self.current.messages.len())) {
+            for path in message.images.iter().filter_map(|name| self.store.image_path(name)) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
+    /// Возвращает своё сообщение в поле ввода. Ответ начнётся с него заново.
+    fn edit(&mut self, index: usize) {
+        self.cancel_edit();
+        let Some(message) = self.current.messages.get(index) else { return };
+        let draft = std::mem::replace(&mut self.input, message.content.clone());
+        self.editing = Some(Editing { index, draft });
+        self.focus = true;
+    }
+
+    fn cancel_edit(&mut self) {
+        if let Some(editing) = self.editing.take() {
+            self.input = editing.draft;
+        }
+    }
+
     fn open_chat(&mut self, chat: ChatThread) {
+        self.cancel_edit();
         self.park();
         self.current = chat;
         self.page = Page::Chat;
@@ -470,6 +524,8 @@ impl App {
                 self.page = Page::Chat;
             } else if self.working_here() {
                 self.halt("Остановлено");
+            } else {
+                self.cancel_edit();
             }
         }
     }

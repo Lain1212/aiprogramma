@@ -37,6 +37,13 @@ impl App {
                         self.memory = self.store.read_memory();
                         self.page = if open { Page::Chat } else { Page::Settings };
                     }
+                    if self.update.available()
+                        && row(ui, icon::DOWNLOAD_SIMPLE, "Есть новая версия", false)
+                            .on_hover_text("Скачать новый EXE и положить на место старого. Чаты и модели останутся")
+                            .clicked()
+                    {
+                        ctx.open_url(egui::OpenUrl::new_tab(crate::update::LINK));
+                    }
                     ui.add_space(6.);
                     ui.with_layout(Layout::top_down(Align::Min), |ui| self.list(ui));
                 });

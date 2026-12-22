@@ -36,6 +36,15 @@ impl App {
     }
 
     fn notices(&mut self, ui: &mut egui::Ui) {
+        if self.editing.is_some() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icon::PENCIL_SIMPLE).color(theme::WEAK));
+                ui.label(theme::weak("Вы меняете сообщение. Всё, что идёт после него, исчезнет."));
+                if theme::quiet(ui, icon::X, "Не менять (Esc)").clicked() {
+                    self.cancel_edit();
+                }
+            });
+        }
         if let Some(text) = self.notice.clone() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(icon::INFO).color(theme::WARN));
@@ -144,13 +153,14 @@ impl App {
                 }
             }
         });
-        let think = self.settings.think;
-        let color = if think { theme::TEXT } else { theme::WEAK };
-        let button = egui::Button::new(RichText::new(format!("{}  Думать", icon::BRAIN)).color(color))
-            .fill(if think { theme::HOVER } else { egui::Color32::TRANSPARENT });
-        if ui.add(button).on_hover_text("Рассуждать перед ответом. Дольше, но точнее").clicked() {
-            self.settings.think = !think;
-        }
+        toggle(ui, &mut self.settings.think, icon::BRAIN, "Думать", "Рассуждать перед ответом. Дольше, но точнее");
+        toggle(
+            ui,
+            &mut self.settings.web,
+            icon::GLOBE,
+            "Поиск",
+            "Искать в интернете, когда это нужно. Запрос уходит поисковому сервису, остальной разговор остаётся здесь",
+        );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if self.agent.idle() {
                 let ready = !self.input.trim().is_empty() || !self.attached.is_empty();
@@ -165,6 +175,15 @@ impl App {
                 round(ui, icon::ARROW_UP, false, "Помощник занят в другом чате");
             }
         });
+    }
+}
+
+fn toggle(ui: &mut egui::Ui, on: &mut bool, mark: &str, name: &str, hint: &str) {
+    let color = if *on { theme::TEXT } else { theme::WEAK };
+    let button = egui::Button::new(RichText::new(format!("{mark}  {name}")).color(color))
+        .fill(if *on { theme::HOVER } else { egui::Color32::TRANSPARENT });
+    if ui.add(button).on_hover_text(hint).clicked() {
+        *on = !*on;
     }
 }
 

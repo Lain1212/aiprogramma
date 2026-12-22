@@ -91,10 +91,13 @@ impl Host {
         Ok(())
     }
 
-    /// Запрос ради кэша: ответ никому не нужен.
+    /// Запрос ради кэша: ответ никому не нужен. Настоящих запросов в это время нет.
     pub fn warm(&mut self, body: Value) {
-        if self.ask(body).is_ok() {
-            self.busy = false;
+        let Some(session) = &mut self.session else { return };
+        // Прошлый прогрев, если он ещё идёт, был для других настроек.
+        session.cancel();
+        if session.warm(body).is_ok() {
+            self.used = Instant::now();
             self.stale += 1;
         }
     }
@@ -118,6 +121,8 @@ impl Host {
                     self.used = Instant::now();
                     return Some(Signal::Ready);
                 }
+                // Чтение инструкций видно и тогда, когда ответа ждут уже после него.
+                Event::Delta(delta @ Delta::Reading(_)) => return Some(Signal::Delta(delta)),
                 Event::Delta(_) if self.stale > 0 => (),
                 Event::Done(_) if self.stale > 0 => self.stale -= 1,
                 Event::Delta(delta) => return Some(Signal::Delta(delta)),

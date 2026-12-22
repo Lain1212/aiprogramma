@@ -13,6 +13,8 @@ pub struct Model {
     pub trained_context: usize,
     /// Байт памяти диалога на один токен при f16.
     pub kv_bytes: f64,
+    /// В файле есть слой, который угадывает следующие слова (MTP).
+    pub draft: bool,
 }
 
 pub(crate) fn number(r: &mut impl Read, n: usize) -> Result<u64> {
@@ -149,6 +151,8 @@ pub fn inspect(name: &str) -> Result<Model> {
             meta.key = val
         } else if ends(".attention.value_length") {
             meta.value = val
+        } else if ends(".nextn_predict_layers") {
+            meta.draft = val > 0
         }
         if key == b"split.count" && val > 1 && val != parts as u64 {
             bail!("GGUF требует {val} частей. Сохраните исходные имена файлов.")
@@ -166,6 +170,7 @@ pub fn inspect(name: &str) -> Result<Model> {
             8192
         },
         kv_bytes: meta.kv_bytes(),
+        draft: meta.draft,
     })
 }
 
@@ -181,6 +186,7 @@ struct Meta {
     kv_heads_total: bool,
     key: u64,
     value: u64,
+    draft: bool,
 }
 
 impl Meta {
@@ -207,12 +213,19 @@ pub struct Plan {
     pub margin: usize,
     pub batch: usize,
     pub vision_on_gpu: bool,
+    /// Угадывать слова наперёд и проверять их пачкой.
+    pub draft: bool,
 }
 
 impl Model {
     /// Памяти хватает впритык: лишние кэши в RAM только навредят.
     pub fn tight(&self, ram: f64, vram: f64) -> bool {
         self.gib > (ram + (vram - 1.).max(0.)) * 0.8
+    }
+
+    /// Не помещается в видеопамять целиком, часть слоёв считает процессор.
+    pub fn spills(&self, vram: f64) -> bool {
+        self.gib + 1.5 > vram
     }
 
     fn context(&self, ram: f64, vram: f64, wanted: usize) -> usize {
@@ -236,11 +249,11 @@ impl Model {
     pub fn plans(&self, ram: f64, vram: f64, wanted: usize) -> Vec<Plan> {
         let ctx = self.context(ram, vram, wanted);
         let less = (ctx / 2).max(4096).min(ctx);
-        let cpu = |ctx| Plan { ctx, gpu: false, margin: 0, batch: 256, vision_on_gpu: false };
+        let cpu = |ctx| Plan { ctx, gpu: false, margin: 0, batch: 256, vision_on_gpu: false, draft: false };
         let mut plans = if vram > 0. {
             vec![
-                Plan { ctx, gpu: true, margin: 1024, batch: 512, vision_on_gpu: true },
-                Plan { ctx: less, gpu: true, margin: 2560, batch: 256, vision_on_gpu: false },
+                Plan { ctx, gpu: true, margin: 1024, batch: 512, vision_on_gpu: true, draft: false },
+                Plan { ctx: less, gpu: true, margin: 2560, batch: 256, vision_on_gpu: false, draft: false },
             ]
         } else {
             vec![Plan { batch: 512, ..cpu(ctx) }]

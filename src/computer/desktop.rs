@@ -351,6 +351,7 @@ impl DesktopAction {
 pub struct Observation {
     pub target: String,
     /// Ephemeral confirmation labels, never an action token or log field.
+    #[cfg(test)]
     pub element_labels: Vec<(u32, String)>,
     pub text: String,
     pub image: Option<Vec<u8>>,
@@ -362,6 +363,7 @@ impl Observation {
     fn info(target: &str, text: String) -> Self {
         Self {
             target: target.to_owned(),
+            #[cfg(test)]
             element_labels: Vec::new(),
             text,
             image: None,

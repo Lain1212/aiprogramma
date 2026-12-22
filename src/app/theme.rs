@@ -3,8 +3,7 @@ use egui::{
     Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, Response,
     RichText, Stroke, TextStyle, Ui, vec2,
 };
-use egui_phosphor::regular as icon;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 pub const BACK: Color32 = Color32::from_rgb(0x1f, 0x1f, 0x1e);
 pub const SIDE: Color32 = Color32::from_rgb(0x18, 0x18, 0x17);
@@ -75,6 +74,7 @@ pub fn install(ctx: &egui::Context) {
         s.spacing.scroll = egui::style::ScrollStyle::thin();
         s.spacing.scroll.floating_allocated_width = 0.;
         s.interaction.selectable_labels = true;
+        s.animation_time = 0.2;
         let v = &mut s.visuals;
         *v = egui::Visuals::dark();
         v.panel_fill = BACK;
@@ -175,6 +175,62 @@ pub fn dot(ui: &mut Ui, color: Color32) {
     ui.painter().circle_filled(rect.center(), 4., color);
 }
 
-pub fn chevron(open: bool) -> &'static str {
-    if open { icon::CARET_DOWN } else { icon::CARET_RIGHT }
+/// Стрелка раскрытия: поворачивается вместе с содержимым, от 0 до 1.
+fn caret(ui: &mut Ui, openness: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(10., 10.), egui::Sense::hover());
+    let turn = egui::emath::Rot2::from_angle(openness * std::f32::consts::FRAC_PI_2);
+    let points = [vec2(-2., -4.), vec2(2., 0.), vec2(-2., 4.)].map(|p| rect.center() + turn * p);
+    ui.painter().add(egui::Shape::line(points.to_vec(), Stroke::new(1.5_f32, WEAK)));
+}
+
+/// Строка, под которой по нажатию плавно раскрывается содержимое.
+/// Возвращает новое состояние, если его только что поменяли.
+pub fn unfold(
+    ui: &mut Ui,
+    name: &str,
+    open: bool,
+    header: impl FnOnce(&mut Ui),
+    body: impl FnOnce(&mut Ui),
+) -> Option<bool> {
+    let id = ui.make_persistent_id(name);
+    let mut state =
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open);
+    let openness = state.openness(ui.ctx());
+    let response = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 7.;
+            ui.set_max_width(ui.available_width() - 18.);
+            header(ui);
+            caret(ui, openness);
+        })
+        .response
+        .interact(egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let clicked = response.clicked();
+    if clicked {
+        state.toggle(ui);
+    }
+    state.show_body_unindented(ui, |ui| {
+        ui.multiply_opacity(openness);
+        body(ui);
+    });
+    clicked.then(|| state.is_open())
+}
+
+/// Три точки, по которым бежит волна. Кадров меньше, чем у обычного кружка:
+/// видеокарта в это время занята моделью.
+pub fn busy(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(20., 14.), egui::Sense::hover());
+    let time = ui.input(|i| i.time);
+    for i in 0..3 {
+        let wave = (time * 5. - f64::from(i) * 0.9).sin() as f32 * 0.5 + 0.5;
+        let at = egui::pos2(rect.left() + 3. + 7. * i as f32, rect.center().y);
+        ui.painter().circle_filled(at, 2.2, WEAK.gamma_multiply(0.35 + 0.65 * wave));
+    }
+    ui.ctx().request_repaint_after(Duration::from_millis(66));
+}
+
+/// Подпись, которая не мешает нажимать на строку целиком.
+pub fn caption(ui: &mut Ui, text: RichText) {
+    ui.add(egui::Label::new(text).truncate().selectable(false));
 }

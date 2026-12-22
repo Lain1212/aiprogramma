@@ -16,6 +16,8 @@ mod projector;
 mod runtime;
 mod storage;
 mod text;
+mod update;
+mod web;
 
 fn main() -> eframe::Result<()> {
     app::run()

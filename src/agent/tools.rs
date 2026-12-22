@@ -7,6 +7,7 @@ use super::{
 use crate::{
     computer::{Button, DesktopAction, Direction},
     storage::{Mode, ToolCall},
+    web,
 };
 use anyhow::{Result, anyhow};
 use serde::Deserialize;
@@ -28,6 +29,9 @@ pub enum Tool {
     Remember { note: String },
     /// Программа из меню «Пуск», которой нет среди известных драйверу.
     Open { name: String },
+    Search { query: String },
+    /// Страница и её часть, считая с единицы.
+    Page { url: String, part: usize },
     Desktop(DesktopAction),
 }
 
@@ -36,7 +40,7 @@ fn function(name: &str, about: &str, fields: Value, required: &[&str]) -> Value 
         "parameters":{"type":"object","properties":fields,"required":required}}})
 }
 
-pub fn schemas(mode: Mode) -> Vec<Value> {
+pub fn schemas(mode: Mode, web: bool) -> Vec<Value> {
     let s = |about: &str| json!({"type":"string","description":about});
     let n = |about: &str| json!({"type":"integer","description":about});
     let b = |about: &str| json!({"type":"boolean","description":about});
@@ -46,6 +50,23 @@ pub fn schemas(mode: Mode) -> Vec<Value> {
         json!({"note":s("Один короткий факт")}),
         &["note"],
     )];
+    if web {
+        all.extend([
+            function(
+                "web_search",
+                "Найти в интернете. Возвращает адреса страниц и выдержки из них",
+                json!({"query":s("Что найти, обычными словами")}),
+                &["query"],
+            ),
+            function(
+                "open_page",
+                "Прочитать страницу сайта, если выдержек из поиска мало",
+                json!({"url":s("Адрес из поиска или от пользователя"),
+                    "part":n("Номер части длинной страницы, по умолчанию 1")}),
+                &["url"],
+            ),
+        ]);
+    }
     if mode == Mode::Chat {
         return all;
     }
@@ -217,6 +238,9 @@ struct Args {
     from_y: Num,
     to_x: Num,
     to_y: Num,
+    query: String,
+    url: String,
+    part: Num,
 }
 
 fn known_app(name: &str) -> Option<&'static str> {
@@ -273,6 +297,14 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
         "move_path" => Tool::Move { from: path(&a.from)?, to: path(&a.to)? },
         "delete_path" => Tool::Delete { path: path(&a.path)? },
         "remember" => Tool::Remember { note: a.note },
+        "web_search" => {
+            anyhow::ensure!(!a.query.trim().is_empty(), "Не хватает поля query");
+            Tool::Search { query: a.query }
+        }
+        "open_page" => {
+            web::address(&a.url)?;
+            Tool::Page { url: a.url, part: a.part.get("part")?.unwrap_or(1) }
+        }
         "open_app" => match known_app(&a.name) {
             Some(app) => Tool::Desktop(DesktopAction::Launch { app: app.into() }),
             None => {
@@ -357,8 +389,9 @@ impl Tool {
                 (Risk::Danger(why), _) | (_, Risk::Danger(why)) => Risk::Danger(why),
                 _ => Risk::Ask,
             },
-            Self::Remember { .. } => Risk::Free,
-            Self::Open { .. } => Risk::Ask,
+            Self::Remember { .. } | Self::Search { .. } => Risk::Free,
+            // Адреса из поиска и от пользователя агент открывает сам.
+            Self::Open { .. } | Self::Page { .. } => Risk::Ask,
             Self::Desktop(action) if action.needs_confirmation() || action.advanced() => Risk::Ask,
             Self::Desktop(_) => Risk::Free,
         }
@@ -380,6 +413,9 @@ impl Tool {
             Self::Delete { path } => format!("Удаляю в корзину {}", short(path)),
             Self::Remember { note } => format!("Запоминаю: {}", crate::text::clip(note, 80)),
             Self::Open { name } => format!("Открываю {name}"),
+            Self::Search { query } => format!("Ищу в интернете «{}»", crate::text::clip(query.trim(), 80)),
+            Self::Page { url, part: 0 | 1 } => format!("Читаю сайт {}", web::site(url)),
+            Self::Page { url, part } => format!("Читаю сайт {}, часть {part}", web::site(url)),
             Self::Desktop(action) => window_title(action),
         }
     }
@@ -401,6 +437,8 @@ impl Tool {
             Self::Move { from, to } => format!("{}\n→ {}", from.display(), to.display()),
             Self::Remember { note } => note.clone(),
             Self::Open { name } => name.clone(),
+            Self::Search { query } => query.clone(),
+            Self::Page { url, .. } => url.clone(),
             Self::Desktop(action) => action.summary(),
         }
     }
@@ -427,6 +465,8 @@ impl Tool {
                 Ok(Output::text("Записано в память".into()))
             }
             Self::Open { name } => open(name, cancel),
+            Self::Search { query } => web::search(query).map(Output::text),
+            Self::Page { url, part } => web::page(url, *part).map(Output::text),
             Self::Desktop(_) => anyhow::bail!("Действие с окном выполняет другой модуль"),
         }
     }
@@ -482,7 +522,7 @@ mod tests {
 
     #[test]
     fn every_described_tool_can_be_called() {
-        for schema in schemas(Mode::Auto) {
+        for schema in schemas(Mode::Auto, true) {
             let f = &schema["function"];
             let mut args = json!({});
             for key in f["parameters"]["required"].as_array().unwrap() {
@@ -490,13 +530,14 @@ mod tests {
                 args[key.as_str().unwrap()] = match field["type"].as_str().unwrap() {
                     "integer" => json!(3),
                     _ if field["enum"].is_array() => field["enum"][0].clone(),
+                    _ if key == "url" => json!("https://example.com"),
                     _ => json!("текст"),
                 };
             }
             let name = f["name"].as_str().unwrap();
             get(name, args).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
-        assert_eq!(schemas(Mode::Chat).len(), 1);
+        assert_eq!((schemas(Mode::Chat, false).len(), schemas(Mode::Chat, true).len()), (1, 3));
     }
 
     #[test]
@@ -510,6 +551,8 @@ mod tests {
         assert!(get("click", json!({"window_id":"окно"})).is_err());
         assert!(get("write_file", json!({"path":"a"})).is_err());
         assert!(get("format_disk", json!({})).is_err());
+        assert!(get("open_page", json!({"url":"file:///etc/passwd"})).is_err());
+        assert!(get("web_search", json!({"query":" "})).is_err());
         let broken = ToolCall { arguments: "{\"path\":".into(), ..call("read_file", json!({})) };
         assert!(parse(&broken, &std::env::temp_dir(), true).is_err());
     }
@@ -539,6 +582,8 @@ mod tests {
         assert_eq!(risk("read_file", json!({"path":"a.txt"})), Risk::Free);
         assert_eq!(risk("write_file", json!({"path":"a.txt","content":""})), Risk::Ask);
         assert_eq!(risk("look", json!({"window_id":1})), Risk::Free);
+        assert_eq!(risk("web_search", json!({"query":"погода"})), Risk::Free);
+        assert_eq!(risk("open_page", json!({"url":"example.com"})), Risk::Ask);
         assert_eq!(risk("open_app", json!({"name":"Блокнот"})), Risk::Free);
         assert_eq!(risk("open_app", json!({"name":"steam"})), Risk::Ask);
         assert_eq!(risk("click", json!({"window_id":1,"x":1,"y":1})), Risk::Ask);

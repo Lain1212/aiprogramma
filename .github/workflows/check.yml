@@ -1,0 +1,84 @@
+name: Check
+
+# Вид экранов, настоящий движок с маленькой моделью и настоящий поиск.
+# Релиз от этого не зависит: сеть и чужие сервисы иногда не отвечают.
+on:
+  push:
+    branches-ignore: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      MODEL: https://huggingface.co/unsloth/Qwen3.5-0.8B-MTP-GGUF/resolve/cf8a611f6ed2c2060046219a19f12cd3d5ecd67c
+      ENGINE: https://github.com/ggml-org/llama.cpp/releases/download/b13418/llama-b13418-bin-win-cpu-x64.zip
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Get source code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.100.1
+
+      - name: Keep built dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: check-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-${{ github.sha }}
+          restore-keys: check-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-
+
+      - name: Build tests
+        run: cargo test --locked --features preview --no-run
+
+      - name: Unit tests and pictures of every screen
+        shell: pwsh
+        run: |
+          New-Item previews -ItemType Directory -Force | Out-Null
+          $env:PREVIEW_DIR = "$PWD/previews"
+          cargo test --locked --features preview
+
+      - name: Upload pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: previews
+          path: previews
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Get the engine and a small model
+        if: always()
+        shell: pwsh
+        run: |
+          curl.exe -sSfL -o engine.zip $env:ENGINE
+          Expand-Archive engine.zip engine
+          curl.exe -sSfL -o model.gguf "$env:MODEL/Qwen3.5-0.8B-Q4_K_M.gguf"
+          curl.exe -sSfL -o mmproj.gguf "$env:MODEL/mmproj-F16.gguf"
+          $server = (Get-ChildItem engine -Recurse -Filter llama-server.exe | Select-Object -First 1).FullName
+          "TEST_SERVER=$server" >> $env:GITHUB_ENV
+          "TEST_GGUF=$PWD/model.gguf" >> $env:GITHUB_ENV
+          "TEST_MMPROJ=$PWD/mmproj.gguf" >> $env:GITHUB_ENV
+
+      - name: Real engine
+        if: always()
+        run: cargo test --locked --features preview real_server -- --ignored --nocapture --test-threads 1
+
+      - name: Real search
+        if: always()
+        run: cargo test --locked --features preview live_search -- --ignored --nocapture

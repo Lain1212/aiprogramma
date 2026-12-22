@@ -427,6 +427,7 @@ impl Snapshot {
         }
         Observation {
             target,
+            #[cfg(test)]
             element_labels: self
                 .elements
                 .iter()

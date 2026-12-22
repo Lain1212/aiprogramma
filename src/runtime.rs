@@ -25,11 +25,16 @@ use std::{
 };
 use tokio::time::{sleep, timeout};
 
+mod notes;
+use notes::Notes;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ready {
     pub ctx: usize,
     pub vision: bool,
     pub gpu: bool,
+    /// Не поместилась в видеопамять целиком и поэтому работает медленнее.
+    pub spills: bool,
 }
 
 #[derive(Debug)]
@@ -75,6 +80,8 @@ pub struct Config {
 struct Request {
     body: Value,
     cancel: Arc<AtomicBool>,
+    /// Только прочитать инструкции и запомнить их на диске.
+    warm: bool,
 }
 
 pub struct Session {
@@ -107,9 +114,17 @@ impl Session {
     }
 
     pub fn ask(&mut self, body: Value) -> Result<()> {
+        self.submit(body, false)
+    }
+
+    pub fn warm(&mut self, body: Value) -> Result<()> {
+        self.submit(body, true)
+    }
+
+    fn submit(&mut self, body: Value, warm: bool) -> Result<()> {
         self.cancel = Arc::default();
         self.tx
-            .send(Request { body, cancel: self.cancel.clone() })
+            .send(Request { body, cancel: self.cancel.clone(), warm })
             .map_err(|_| anyhow::anyhow!("Модель уже выключена"))
     }
 
@@ -141,9 +156,27 @@ impl Drop for Session {
 }
 
 const TICK: Duration = Duration::from_millis(100);
+/// Если инструкции читаются быстрее, файл на диске не нужен.
+const WORTH_KEEPING: f32 = 1.5;
+
+/// Ждёт работу, но не дольше, чем до просьбы остановиться.
+async fn unless<T>(stop: &AtomicBool, work: impl Future<Output = T>) -> Option<T> {
+    let mut work = Box::pin(work);
+    loop {
+        if stop.load(Ordering::Acquire) {
+            return None;
+        }
+        if let Ok(done) = timeout(TICK, &mut work).await {
+            return Some(done);
+        }
+    }
+}
 
 /// Узнаёт поддерживаемые флаги. Заодно проверяет, что все DLL на месте.
-async fn capabilities(exe: &Path, stop: &AtomicBool) -> Result<String> {
+async fn capabilities(exe: &Path, notes: Option<&Notes>, stop: &AtomicBool) -> Result<String> {
+    if let Some(text) = notes.and_then(Notes::flags) {
+        return Ok(text);
+    }
     let mut cmd = Command::new(exe);
     cmd.arg("--help").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut process = platform::Process::spawn(&mut cmd).context("Не удалось запустить движок")?;
@@ -166,10 +199,13 @@ async fn capabilities(exe: &Path, stop: &AtomicBool) -> Result<String> {
             "Версия llama.cpp не подходит. Очистите путь к движку в настройках, приложение скачает нужную."
         )
     }
+    if let Some(notes) = notes {
+        notes.save_flags(&text);
+    }
     Ok(text)
 }
 
-fn arguments(plan: &Plan, help: &str, port: u16, vision: Option<&Path>, tight: bool) -> Vec<String> {
+fn arguments(plan: &Plan, help: &str, port: u16, vision: Option<&Path>, tight: bool, keep: bool) -> Vec<String> {
     let has = |name: &str| {
         help.split(|c: char| c.is_whitespace() || c == ',').any(|word| word == name)
     };
@@ -209,6 +245,10 @@ fn arguments(plan: &Plan, help: &str, port: u16, vision: Option<&Path>, tight: b
     }
     if has("--ctx-checkpoints") {
         set("--ctx-checkpoints", if tight { "4" } else { "12" }.into());
+    }
+    if keep && has("--slot-save-path") {
+        // Относительно папки движка: пути с кириллицей понимают не все сборки.
+        set("--slot-save-path", notes::DIR.into());
     }
     if has("--no-warmup") {
         set("--no-warmup", String::new());
@@ -292,7 +332,7 @@ async fn healthy(client: &reqwest::Client, base: &str) {
         {
             return;
         }
-        sleep(Duration::from_millis(250)).await;
+        sleep(Duration::from_millis(60)).await;
     }
 }
 
@@ -302,6 +342,21 @@ struct Server {
     base: String,
     log: PathBuf,
     offset: u64,
+}
+
+impl Server {
+    /// Сохраняет прочитанное моделью в файл или возвращает обратно.
+    async fn slot(&self, action: &str, file: &str) -> Result<()> {
+        let response = self
+            .client
+            .post(format!("{}/slots/0?action={action}", self.base))
+            .json(&serde_json::json!({"filename": file}))
+            .timeout(Duration::from_secs(90))
+            .send()
+            .await?;
+        anyhow::ensure!(response.status().is_success(), "HTTP {}", response.status().as_u16());
+        Ok(())
+    }
 }
 
 enum Launch {
@@ -317,6 +372,7 @@ struct Launcher<'a> {
     out: &'a Outbox,
     stop: &'a AtomicBool,
     tight: bool,
+    notes: Option<&'a Notes>,
 }
 
 impl Launcher<'_> {
@@ -332,7 +388,7 @@ impl Launcher<'_> {
             .connect_timeout(Duration::from_secs(3))
             .build()?;
         let port = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
-        let args = arguments(plan, self.help, port, vision, self.tight);
+        let args = arguments(plan, self.help, port, vision, self.tight, self.notes.is_some());
         writeln!(file, "\n[LocalPC] {:?} {}", self.model.path, args.join(" "))?;
         let offset = file.metadata()?.len();
         let mut cmd = Command::new(self.exe);
@@ -389,7 +445,8 @@ async fn supervise(
     let ram = free.ram_total_gib - free.ram_used_gib;
     let vram = free.vram_total_gib.unwrap_or(0.) - free.vram_used_gib.unwrap_or(0.);
     let exe = engine::prepare(&config.server, vram >= 1.8, out, stop)?;
-    let help = capabilities(&exe, stop).await?;
+    let notes = Notes::open(&exe);
+    let help = capabilities(&exe, notes.as_ref(), stop).await?;
     // Metal на Mac тоже считается видеокартой, это нужно только для разработки.
     let gpu = if engine::has_cuda(&exe) { vram } else if cfg!(target_os = "macos") { ram } else { 0. };
     let plans = model.plans(ram, gpu, config.context);
@@ -401,6 +458,7 @@ async fn supervise(
         out,
         stop,
         tight: model.tight(ram, gpu),
+        notes: notes.as_ref(),
     };
     let mut pending: Option<Request> = None;
     let mut index = 0;
@@ -421,12 +479,24 @@ async fn supervise(
                 continue;
             }
         };
-        out.send(Event::Ready(Ready { ctx: plan.ctx, vision: vision.is_some(), gpu: plan.gpu }));
-        if serve(&mut server, &rx, &mut pending, out, stop).await? {
+        out.send(Event::Ready(Ready {
+            ctx: plan.ctx,
+            vision: vision.is_some(),
+            gpu: plan.gpu,
+            spills: plan.gpu && model.spills(gpu),
+        }));
+        // Прочитанное одной моделью не подходит другой и при другом запуске.
+        let place = format!("{:?} {} {plan:?} {vision:?}", model.path, model.gib);
+        let notes = notes.as_ref().map(|n| (n, place.as_str()));
+        if serve(&mut server, notes, &rx, &mut pending, out, stop).await? {
             return Ok(());
         }
         last = cause(&tail(&server.log, server.offset));
         index += 1;
+    }
+    if let Some(notes) = &notes {
+        // Вдруг движок переустановили поверх: в следующий раз проверим его заново.
+        notes.forget_flags();
     }
     if pending.is_some() {
         out.send(Event::Done(Err(Failure::Other(explain(last, &model)))));
@@ -437,6 +507,7 @@ async fn supervise(
 /// Обслуживает запросы. true — работа закончена, false — сервер упал.
 async fn serve(
     server: &mut Server,
+    notes: Option<(&Notes, &str)>,
     rx: &Receiver<Request>,
     pending: &mut Option<Request>,
     out: &Outbox,
@@ -462,6 +533,24 @@ async fn serve(
         let Some(request) = pending.as_ref() else {
             continue;
         };
+        let file = notes
+            .filter(|_| request.warm)
+            .map(|(notes, place)| (notes, notes::name(place, &request.body)));
+        if let Some((notes, file)) = &file
+            && notes.has(file)
+        {
+            match unless(stop, server.slot("restore", file)).await {
+                None => return Ok(true),
+                Some(Ok(())) => {
+                    notes.touch(file);
+                    *pending = None;
+                    out.send(Event::Done(Ok(Reply::default())));
+                    continue;
+                }
+                // Файл от другой версии или повреждён. Прочитаем заново.
+                Some(Err(_)) => notes.remove(file),
+            }
+        }
         let visible = std::cell::Cell::new(false);
         let moved = std::cell::Cell::new(Instant::now());
         let mut stream = Box::pin(chat::stream(&server.client, &server.base, &request.body, |d| {
@@ -498,6 +587,17 @@ async fn serve(
                 return Ok(false);
             }
         }
+        if let (Some((notes, file)), Ok(reply)) = (&file, &result)
+            && reply.reading > WORTH_KEEPING
+            && notes.room()
+        {
+            let Some(saved) = unless(stop, server.slot("save", notes::PART)).await else {
+                return Ok(true);
+            };
+            if saved.is_ok() {
+                notes.keep(file);
+            }
+        }
         *pending = None;
         out.send(Event::Done(result));
     }
@@ -509,19 +609,21 @@ mod tests {
     use serde_json::json;
 
     fn plan(gpu: bool) -> Plan {
-        Plan { ctx: 16384, gpu, margin: 1024, batch: 512, vision_on_gpu: false }
+        Plan { ctx: 16384, gpu, margin: 1024, batch: 512, vision_on_gpu: false, draft: false }
     }
 
     #[test]
     fn arguments_leave_layer_placement_to_llama_cpp() {
-        let help = "--fit-target --cache-ram, --no-warmup\n--no-ui, --no-webui --ctx-checkpoints,";
-        let args = arguments(&plan(true), help, 1, Some(Path::new("m.gguf")), true);
+        let help = "--fit-target --cache-ram, --no-warmup\n--no-ui, --no-webui --ctx-checkpoints, --slot-save-path PATH";
+        let args = arguments(&plan(true), help, 1, Some(Path::new("m.gguf")), true, true);
         let pair = |a: &str, b: &str| args.windows(2).any(|p| p == [a, b]);
         assert!(pair("--fit", "on") && pair("--ubatch-size", "512") && pair("--mmproj", "m.gguf"));
         assert!(pair("--cache-ram", "256") && args.contains(&"--no-mmproj-offload".into()));
         assert!(!args.iter().any(|a| a == "--gpu-layers" || a == "--threads" || a == "--no-webui"));
-        let cpu = arguments(&plan(false), "", 1, None, false);
+        assert!(pair("--slot-save-path", notes::DIR));
+        let cpu = arguments(&plan(false), "", 1, None, false, true);
         assert!(cpu.windows(2).any(|p| p == ["--gpu-layers", "0"]));
+        assert!(!cpu.contains(&"--slot-save-path".into()));
         assert!(cpu.contains(&"--no-mmproj".into()) && !cpu.contains(&"--cache-ram".into()));
     }
 
@@ -537,64 +639,85 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(60)).expect("событие")
     }
 
-    /// Настоящий сервер: зрение, остановка ответа, повторный запрос из кэша.
-    #[test]
-    #[ignore = "Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
-    fn real_server_streams_stops_and_reuses_the_prompt() {
+    fn real(context: usize) -> (Session, Receiver<Event>, Ready) {
         let get = |k: &str| std::env::var(k).unwrap();
         let (out, rx) = Outbox::new(|| ());
-        let mut session = Session::start(
-            Config {
-                model: get("TEST_GGUF"),
-                server: get("TEST_SERVER"),
-                mmproj: get("TEST_MMPROJ"),
-                context: 8192,
-            },
-            out,
-        )
-        .unwrap();
+        let config = Config {
+            model: get("TEST_GGUF"),
+            server: get("TEST_SERVER"),
+            mmproj: get("TEST_MMPROJ"),
+            context,
+        };
+        let session = Session::start(config, out).unwrap();
         loop {
             match wait(&rx) {
-                Event::Ready(r) => {
-                    assert!(r.vision && r.ctx == 8192);
-                    break;
-                }
+                Event::Ready(ready) => return (session, rx, ready),
                 Event::Exited(e) => panic!("{e}"),
                 _ => (),
             }
         }
-        let body = |text: &str| {
-            json!({"messages":[{"role":"system","content":"Отвечай кратко. ".repeat(80)},{"role":"user","content":text}],
-                "stream":true,"return_progress":true,"max_tokens":400,"chat_template_kwargs":{"enable_thinking":false}})
-        };
-        session.ask(body("Напиши длинный рассказ о море")).unwrap();
-        let mut stopped = false;
-        loop {
-            match wait(&rx) {
-                Event::Delta(Delta::Text(_)) if !stopped => {
-                    stopped = true;
-                    session.cancel();
-                }
-                Event::Done(r) => {
-                    assert_eq!(r, Err(Failure::Stopped));
-                    break;
-                }
-                _ => (),
-            }
-        }
-        session.ask(body("Сколько будет 2+2? Только число.")).unwrap();
+    }
+
+    fn body(system: &str, text: &str) -> Value {
+        json!({"messages":[{"role":"system","content":system},{"role":"user","content":text}],
+            "stream":true,"return_progress":true,"max_tokens":400,"chat_template_kwargs":{"enable_thinking":false}})
+    }
+
+    fn done(rx: &Receiver<Event>) -> (String, Result<Reply, Failure>) {
         let mut text = String::new();
         loop {
-            match wait(&rx) {
+            match wait(rx) {
                 Event::Delta(Delta::Text(t)) => text.push_str(&t),
-                Event::Done(r) => {
-                    let r = r.unwrap();
-                    println!("{text} {r:?}");
-                    assert!(text.contains('4') && r.cached_tokens > 200);
-                    break;
-                }
+                Event::Done(result) => return (text, result),
                 _ => (),
             }
         }
+    }
+
+    /// Настоящий сервер: зрение, остановка ответа, повторный запрос из кэша.
+    #[test]
+    #[ignore = "Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
+    fn real_server_streams_stops_and_reuses_the_prompt() {
+        let (mut session, rx, ready) = real(8192);
+        assert!(ready.vision && ready.ctx == 8192);
+        let system = "Отвечай кратко. ".repeat(80);
+        session.ask(body(&system, "Напиши длинный рассказ о море")).unwrap();
+        loop {
+            match wait(&rx) {
+                Event::Delta(Delta::Text(_)) => break session.cancel(),
+                Event::Done(r) => panic!("{r:?}"),
+                _ => (),
+            }
+        }
+        assert_eq!(done(&rx).1, Err(Failure::Stopped));
+        session.ask(body(&system, "Сколько будет 2+2? Только число.")).unwrap();
+        let (text, reply) = done(&rx);
+        let reply = reply.unwrap();
+        println!("{text} {reply:?}");
+        assert!(text.contains('4') && reply.cached_tokens > 200);
+    }
+
+    /// Инструкции, прочитанные один раз, после перезапуска берутся с диска.
+    #[test]
+    #[ignore = "Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
+    fn real_server_remembers_instructions_after_a_restart() {
+        // Каждый раз новые, чтобы файл не остался от прошлой проверки.
+        let system = format!("Проверка {}. {}", uuid::Uuid::new_v4(), "Отвечай кратко. ".repeat(400));
+        let mut times = Vec::new();
+        for _ in 0..2 {
+            let launch = Instant::now();
+            let (mut session, rx, _) = real(8192);
+            let loaded = launch.elapsed().as_secs_f32();
+            let start = Instant::now();
+            session.warm(body(&system, ".")).unwrap();
+            done(&rx).1.unwrap();
+            times.push(start.elapsed().as_secs_f32());
+            session.ask(body(&system, "Сколько будет 2+2? Только число.")).unwrap();
+            let (text, reply) = done(&rx);
+            let reply = reply.unwrap();
+            println!("загрузка {loaded:.1} с, инструкции {:.1} с, ответ {text:?} {reply:?}", times[times.len() - 1]);
+            assert!(text.contains('4') && reply.cached_tokens > 1000);
+        }
+        assert!(times[1] < times[0] / 4., "{times:?}");
     }
 }

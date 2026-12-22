@@ -11,6 +11,9 @@ use egui_phosphor::regular as icon;
 
 enum Act {
     Retry,
+    Edit(usize),
+    /// Рассуждения раскрыли или скрыли.
+    Thinking(bool),
     Decide(Decision),
 }
 
@@ -46,7 +49,8 @@ impl App {
     fn messages(&mut self, ui: &mut Ui) {
         let mut act = None;
         let id = self.current.id.clone();
-        ScrollArea::vertical()
+        let down = std::mem::take(&mut self.to_bottom);
+        let area = ScrollArea::vertical()
             .id_salt(&id)
             .auto_shrink(false)
             .stick_to_bottom(true)
@@ -63,9 +67,28 @@ impl App {
                     }
                 });
                 ui.add_space(24.);
+                if down {
+                    ui.scroll_to_cursor(Some(Align::BOTTOM));
+                }
             });
+        let below = area.content_size.y - area.state.offset.y - area.inner_rect.height();
+        if below > 240. {
+            let at = area.inner_rect.center_bottom() - vec2(0., 26.);
+            let rect = egui::Rect::from_center_size(at, vec2(34., 34.));
+            let response = ui.interact(rect, ui.id().with("down"), Sense::click());
+            let fill = if response.hovered() { theme::HOVER } else { theme::RAISED };
+            ui.painter().circle(at, 17., fill, Stroke::new(1_f32, theme::LINE));
+            let font = egui::FontId::proportional(16.);
+            ui.painter().text(at, egui::Align2::CENTER_CENTER, icon::ARROW_DOWN, font, theme::TEXT);
+            if response.on_hover_text("К последнему сообщению").clicked() {
+                self.to_bottom = true;
+                ui.ctx().request_repaint();
+            }
+        }
         match act {
             Some(Act::Retry) => self.retry(),
+            Some(Act::Edit(index)) => self.edit(index),
+            Some(Act::Thinking(open)) => self.settings.show_thinking = open,
             Some(Act::Decide(decision)) => {
                 self.with_agent(|a, chat, env| a.decide(chat, env, decision));
                 self.dirty.get_or_insert_with(std::time::Instant::now);
@@ -98,7 +121,7 @@ impl App {
     fn message(&mut self, ui: &mut Ui, index: usize, count: usize, act: &mut Option<Act>) {
         let message = &self.current.messages[index];
         match message.role {
-            Role::User => self.user(ui, index),
+            Role::User => self.user(ui, index, act),
             Role::Assistant => {
                 let live = index + 1 == count && self.working_here();
                 self.assistant(ui, index, index + 1 == count, live, act)
@@ -108,9 +131,10 @@ impl App {
         }
     }
 
-    fn user(&mut self, ui: &mut Ui, index: usize) {
+    fn user(&mut self, ui: &mut Ui, index: usize, act: &mut Option<Act>) {
         let images = self.current.messages[index].images.clone();
         ui.add_space(14.);
+        let top = ui.cursor().top();
         ui.with_layout(Layout::top_down(Align::Max), |ui| {
             for name in &images {
                 self.picture(ui, name, vec2(320., 220.));
@@ -130,8 +154,25 @@ impl App {
                     .inner_margin(Margin::symmetric(14, 9))
                     .show(ui, |ui| ui.label(galley));
             }
+            // Кнопки под сообщением видны, только пока на него наведён указатель.
+            let row = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 28.));
+            let zone = ui.max_rect().with_min_y(top).with_max_y(row.bottom());
+            let layout = Layout::right_to_left(Align::Center);
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.), layout, |ui| {
+                ui.set_min_height(28.);
+                if !ui.rect_contains_pointer(zone) {
+                    return;
+                }
+                ui.spacing_mut().item_spacing.x = 0.;
+                if self.agent.idle() && theme::quiet(ui, icon::PENCIL_SIMPLE, "Изменить").clicked() {
+                    *act = Some(Act::Edit(index));
+                }
+                let text = &self.current.messages[index].content;
+                if !text.is_empty() && theme::quiet(ui, icon::COPY, "Скопировать").clicked() {
+                    ui.ctx().copy_text(text.clone());
+                }
+            });
         });
-        ui.add_space(12.);
     }
 
     fn assistant(
@@ -144,11 +185,11 @@ impl App {
     ) {
         let message = &self.current.messages[index];
         if !message.thinking.is_empty() {
-            let busy = live && message.content.is_empty();
-            let title = if busy { "Размышляю…" } else { "Размышления" };
-            fold(ui, icon::BRAIN, title, theme::WEAK, |ui| {
-                ui.label(theme::weak(message.thinking.trim()));
-            });
+            let busy = live && message.content.is_empty() && !self.preparing();
+            let open = last && self.settings.show_thinking;
+            if let Some(open) = thoughts(ui, message, busy, open) {
+                *act = Some(Act::Thinking(open));
+            }
         }
         if !message.content.is_empty() {
             super::markdown::show(ui, &message.content);
@@ -196,10 +237,21 @@ impl App {
             Outcome::Denied => (icon::PROHIBIT, theme::WEAK),
         };
         let images = message.images.clone();
-        let arguments = self.call_of(index).map(|c| pretty(&c.arguments));
+        let call = self.call_of(index);
+        let online = call.is_some_and(|c| matches!(c.name.as_str(), "web_search" | "open_page"));
+        let arguments = call.map(|c| pretty(&c.arguments));
         let content = message.content.clone();
         let title = result.title.clone();
-        fold(ui, mark, &title, color, |ui| {
+        if online && result.outcome == Outcome::Ok {
+            step(ui, icon::GLOBE, &title, theme::WEAK, |ui| {
+                ScrollArea::vertical().max_height(360.).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    super::markdown::show_quiet(ui, &content);
+                });
+            });
+            return;
+        }
+        step(ui, mark, &title, color, |ui| {
             if let Some(text) = arguments.filter(|a| !a.is_empty()) {
                 code(ui, "Запрос", &text);
             }
@@ -240,13 +292,18 @@ impl App {
         }
     }
 
+    /// Модель уже закончила рассуждать и пишет вызов инструмента.
+    fn preparing(&self) -> bool {
+        matches!(self.agent.state, State::Thinking { tool: Some(_), .. })
+    }
+
     /// Чем помощник занят прямо сейчас.
     fn activity(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
         let started = self
             .current
             .messages
             .last()
-            .is_some_and(|m| m.role == Role::Assistant && !m.content.is_empty());
+            .is_some_and(|m| m.role == Role::Assistant && !(m.content.is_empty() && m.thinking.is_empty()));
         let text = match &self.agent.state {
             State::Idle => return,
             State::Asking(question) => return ask(ui, question, act),
@@ -267,7 +324,7 @@ impl App {
         };
         ui.add_space(4.);
         ui.horizontal(|ui| {
-            ui.add(egui::Spinner::new().size(14.).color(theme::WEAK));
+            theme::busy(ui);
             ui.label(theme::weak(text));
         });
         if self.agent.shortcut() {
@@ -295,26 +352,13 @@ fn pretty(arguments: &str) -> String {
         .join("\n")
 }
 
-/// Строка, которая раскрывается по нажатию.
-fn fold(ui: &mut Ui, mark: &str, title: &str, color: egui::Color32, body: impl FnOnce(&mut Ui)) {
-    let id = ui.id().with(title);
-    let mut open = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
-    let response = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 7.;
-            ui.label(RichText::new(mark).color(color).size(15.));
-            let text = theme::weak(title).size(14.);
-            ui.add(egui::Label::new(text).truncate().selectable(false));
-            ui.label(theme::weak(theme::chevron(open)).size(11.));
-        })
-        .response
-        .interact(Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if response.clicked() {
-        open = !open;
-        ui.data_mut(|d| d.insert_temp(id, open));
-    }
-    if open {
+/// Строка действия, под которой раскрываются подробности.
+fn step(ui: &mut Ui, mark: &str, title: &str, color: egui::Color32, body: impl FnOnce(&mut Ui)) {
+    let header = |ui: &mut Ui| {
+        theme::caption(ui, RichText::new(mark).color(color).size(15.));
+        theme::caption(ui, theme::weak(title).size(14.));
+    };
+    theme::unfold(ui, "step", false, header, |ui| {
         Frame::new()
             .stroke(Stroke::new(1_f32, theme::LINE))
             .corner_radius(CornerRadius::same(10))
@@ -323,7 +367,41 @@ fn fold(ui: &mut Ui, mark: &str, title: &str, color: egui::Color32, body: impl F
                 ui.set_width(ui.available_width());
                 body(ui)
             });
+    });
+}
+
+fn duration(seconds: f32) -> String {
+    match seconds.round().max(1.) as u32 {
+        s @ 0..60 => format!("{s} с"),
+        s => format!("{} мин {} с", s / 60, s % 60),
     }
+}
+
+/// Рассуждения модели. Возвращает, раскрыты ли они, если это поменяли.
+fn thoughts(ui: &mut Ui, message: &ChatMessage, busy: bool, open: bool) -> Option<bool> {
+    let name = if busy { "Рассуждает" } else { "Рассуждения" };
+    let title = match message.thought {
+        seconds if seconds > 0. => format!("{name} · {}", duration(seconds)),
+        _ => name.to_owned(),
+    };
+    let header = |ui: &mut Ui| {
+        theme::caption(ui, RichText::new(icon::BRAIN).color(theme::WEAK).size(15.));
+        theme::caption(ui, theme::weak(title).size(14.));
+        if busy {
+            theme::busy(ui);
+        }
+    };
+    theme::unfold(ui, "thoughts", open, header, |ui| {
+        let response = ui.horizontal(|ui| {
+            ui.add_space(12.);
+            ui.vertical(|ui| super::markdown::show_quiet(ui, message.thinking.trim()));
+        });
+        // Линия слева отделяет рассуждения от ответа.
+        let rect = response.response.rect;
+        let line = egui::Rect::from_min_size(rect.min + vec2(6., 0.), vec2(2., rect.height()));
+        ui.painter().rect_filled(line, CornerRadius::same(1), theme::LINE);
+        ui.add_space(6.);
+    })
 }
 
 fn code(ui: &mut Ui, title: &str, text: &str) {
@@ -377,4 +455,14 @@ fn ask(ui: &mut Ui, question: &Question, act: &mut Option<Act>) {
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn duration_is_readable() {
+        assert_eq!(super::duration(0.2), "1 с");
+        assert_eq!(super::duration(59.4), "59 с");
+        assert_eq!(super::duration(72.), "1 мин 12 с");
+    }
 }

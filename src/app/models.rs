@@ -89,6 +89,11 @@ impl App {
                     let place = if ready.gpu { "на видеокарте" } else { "на процессоре" };
                     let sight = if ready.vision { "видит картинки" } else { "без зрения" };
                     ui.label(format!("Работает {place}, {sight}"));
+                    if ready.spills {
+                        ui.label(theme::weak(
+                            "Модель не поместилась в видеокарту целиком, поэтому часть считает процессор. Модель поменьше ответит быстрее.",
+                        ));
+                    }
                     let words = ready.ctx * 6 / 10 / 1000;
                     let speed = if self.agent.speed > 0. {
                         format!(" · {:.0} токенов в секунду", self.agent.speed)

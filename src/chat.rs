@@ -29,6 +29,9 @@ pub struct Reply {
     pub prompt_tokens: usize,
     pub cached_tokens: usize,
     pub tokens_per_second: f32,
+    pub answer_tokens: usize,
+    /// Сколько секунд читался запрос.
+    pub reading: f32,
 }
 
 #[derive(Debug, PartialEq)]
@@ -88,7 +91,10 @@ impl Parser {
             let get = |k: &str| t[k].as_u64().unwrap_or(0) as usize;
             self.reply.cached_tokens = get("cache_n");
             self.reply.prompt_tokens = get("cache_n") + get("prompt_n");
-            self.reply.tokens_per_second = t["predicted_per_second"].as_f64().unwrap_or(0.) as f32;
+            self.reply.answer_tokens = get("predicted_n");
+            let get = |k: &str| t[k].as_f64().unwrap_or(0.) as f32;
+            self.reply.tokens_per_second = get("predicted_per_second");
+            self.reply.reading = get("prompt_ms") / 1000.;
         }
         let choice = &v["choices"][0];
         let delta = &choice["delta"];
@@ -213,7 +219,7 @@ mod tests {
             "data: {\"choices\":[],\"prompt_progress\":{\"total\":300,\"cache\":100,\"processed\":200}}\n\n",
             "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"думаю\"}}]}\n\n",
             "data: {\"choices\":[{\"delta\":{\"content\":\"Привет 🐈\"}}]}\r\n\r\n",
-            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"timings\":{\"cache_n\":90,\"prompt_n\":10,\"predicted_per_second\":12.5}}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"timings\":{\"cache_n\":90,\"prompt_n\":10,\"prompt_ms\":2500.0,\"predicted_n\":7,\"predicted_per_second\":12.5}}\n\n",
             "data: [DONE]\n\n",
         ));
         assert_eq!(
@@ -226,7 +232,7 @@ mod tests {
         );
         let reply = reply.unwrap();
         assert_eq!((reply.prompt_tokens, reply.cached_tokens), (100, 90));
-        assert_eq!(reply.tokens_per_second, 12.5);
+        assert_eq!((reply.tokens_per_second, reply.reading, reply.answer_tokens), (12.5, 2.5, 7));
     }
 
     #[test]

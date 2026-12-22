@@ -27,6 +27,16 @@ const PICTURES: usize = 4;
 /// Без этой строки маленькие модели ищут приложенную картинку инструментами.
 const SEEN: &str = "[Пользователь приложил картинку, ты её уже видишь. Инструменты для неё не нужны.]";
 
+/// Дата стоит у сообщения, а не в инструкциях: иначе каждую полночь модели
+/// пришлось бы перечитывать их заново.
+fn today(message: &ChatMessage) -> String {
+    let day = message.created_at.with_timezone(&chrono::Local).date_naive();
+    const NAMES: [&str; 7] =
+        ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"];
+    let name = NAMES[chrono::Datelike::weekday(&day).num_days_from_monday() as usize];
+    format!("[Сегодня {}, {name}]", day.format("%d.%m.%Y"))
+}
+
 fn last_user(messages: &[ChatMessage]) -> usize {
     messages.iter().rposition(|m| m.role == Role::User).unwrap_or(0)
 }
@@ -112,6 +122,7 @@ impl Window {
             }
         };
         let mut known = HashSet::new();
+        let mut date = String::new();
         for (i, m) in all.iter().enumerate().skip(self.start) {
             if i > current && i < self.steps {
                 continue;
@@ -125,6 +136,11 @@ impl Window {
                     }
                     if i == current && self.steps > current {
                         text.push_str(&done(&all[current..self.steps]));
+                    }
+                    let day = today(m);
+                    if day != date {
+                        text = format!("{day}\n\n{text}");
+                        date = day;
                     }
                     let images: Vec<_> = m
                         .images
@@ -395,6 +411,23 @@ mod tests {
         assert_eq!(roles, ["user", "assistant", "tool", "user"]);
         assert_eq!(out[1]["tool_calls"][0]["function"]["arguments"], "{}");
         assert_eq!(out[0]["content"][1]["text"], "b");
+    }
+
+    #[test]
+    fn date_is_told_once_a_day() {
+        let mut chat = ChatThread::blank();
+        for text in ["a", "b", "c"] {
+            chat.push(user(text));
+            chat.push(answer("ответ"));
+        }
+        let at = |s: &str| s.parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+        chat.messages[0].created_at = at("2026-12-22T12:00:00Z");
+        chat.messages[2].created_at = at("2026-12-22T12:05:00Z");
+        chat.messages[4].created_at = at("2026-12-23T12:00:00Z");
+        let out = show(&chat, chat.window);
+        assert_eq!(out[0]["content"], "[Сегодня 22.12.2026, вторник]\n\na");
+        assert_eq!(out[2]["content"], "b");
+        assert_eq!(out[4]["content"], "[Сегодня 23.12.2026, среда]\n\nc");
     }
 
     #[test]

@@ -34,6 +34,10 @@ pub struct AppSettings {
     pub auto_stop_minutes: u32,
     pub mode: Mode,
     pub think: bool,
+    /// Поиск в интернете и чтение страниц.
+    pub web: bool,
+    /// Рассуждения в переписке раскрыты. Помнит последний выбор.
+    pub show_thinking: bool,
     /// Пусто — рабочий стол.
     pub workspace: String,
 }
@@ -48,6 +52,8 @@ impl Default for AppSettings {
             auto_stop_minutes: 15,
             mode: Mode::Ask,
             think: false,
+            web: true,
+            show_thinking: true,
             workspace: String::new(),
         }
     }
@@ -87,12 +93,19 @@ pub struct ToolResult {
     pub observation: bool,
 }
 
+fn is_zero(seconds: &f32) -> bool {
+    *seconds == 0.
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: Role,
     pub content: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub thinking: String,
+    /// Сколько секунд модель рассуждала.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub thought: f32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calls: Vec<ToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -112,6 +125,7 @@ impl ChatMessage {
             role,
             content: content.into(),
             thinking: String::new(),
+            thought: 0.,
             calls: Vec::new(),
             tool: None,
             images: Vec::new(),
@@ -301,6 +315,7 @@ mod tests {
         let settings = s.load_settings();
         assert_eq!(settings.model_path, r"D:\m.gguf");
         assert_eq!((settings.context, settings.auto_stop_minutes), (0, 30));
+        assert!(settings.web && settings.show_thinking && !settings.think);
     }
 
     #[test]

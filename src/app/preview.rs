@@ -9,15 +9,17 @@ use crate::{
 use egui_kittest::{Harness, kittest::Queryable};
 
 fn shot(name: &str, size: [f32; 2], setup: impl FnOnce(&mut App)) {
-    click(name, size, "", setup)
+    click(name, size, "", 0, setup)
 }
 
-fn click(name: &str, size: [f32; 2], label: &str, setup: impl FnOnce(&mut App)) {
+/// Нажимает на надпись и снимает экран через `frames` кадров.
+fn click(name: &str, size: [f32; 2], label: &str, frames: usize, setup: impl FnOnce(&mut App)) {
     let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let mut harness = Harness::builder()
         .with_size(size)
         // Нажатия в тестовом рендере попадают в цель только без масштаба.
         .with_pixels_per_point(if label.is_empty() { 1.5 } else { 1. })
+        .with_step_dt(1. / 60.)
         .wgpu()
         .build_state(
             |ctx, app: &mut Option<App>| {
@@ -34,7 +36,7 @@ fn click(name: &str, size: [f32; 2], label: &str, setup: impl FnOnce(&mut App)) 
     harness.run_steps(6);
     if !label.is_empty() {
         harness.get_by_label_contains(label).click();
-        harness.run_steps(12);
+        harness.run_steps(frames);
     }
     let image = harness.render().unwrap();
     if let Some(out) = std::env::var_os("PREVIEW_DIR") {
@@ -60,7 +62,7 @@ fn step(chat: &mut ChatThread, title: &str, outcome: Outcome, args: &str, text: 
 
 fn fill(app: &mut App) {
     app.settings.model_path = "Models/Qwen3.5-9B-Q4_K_M.gguf".into();
-    app.agent.host.status = Status::Ready(Ready { ctx: 16384, vision: true, gpu: true });
+    app.agent.host.status = Status::Ready(Ready { ctx: 16384, vision: true, gpu: true, spills: false });
     for (title, days) in [("Почему тормозит Unity", 0), ("Рецепт борща", 1), ("Сортировка фотографий по папкам и датам", 20)] {
         let mut chat = ChatThread::blank();
         chat.push(message(Role::User, title));
@@ -75,8 +77,35 @@ fn fill(app: &mut App) {
         Role::Assistant,
         "Скрипт падал из-за **опечатки в пути**: папка называется `Backup`, а в коде написано `Bakup`.\n\n1. Исправил путь.\n2. Добавил проверку, что папка существует.\n\n```powershell\n$target = \"D:\\Backup\"\nif (!(Test-Path $target)) { New-Item $target -ItemType Directory }\n```\n\n| Файл | Что изменилось |\n|---|---|\n| backup.ps1 | путь и проверка |\n\nТеперь он отрабатывает без ошибок.",
     );
-    answer.thinking = "Сначала прочитаю файл.".into();
+    answer.thinking = THOUGHTS.into();
+    answer.thought = 12.;
     chat.push(answer);
+}
+
+const THOUGHTS: &str = "Пользователь просит починить скрипт. Сначала прочитаю файл и запущу его, чтобы увидеть ошибку.\n\nВ выводе **код 1** и путь `D:\\Bakup`. Такой папки нет, зато есть `D:\\Backup`:\n\n1. похоже на опечатку;\n2. проверки, что папка существует, тоже нет.\n\nИсправлю путь и добавлю проверку.";
+
+/// Модель ещё рассуждает.
+fn thinking(app: &mut App) {
+    fill(app);
+    app.current.push(message(Role::User, "А почему он вообще не писал об ошибке?"));
+    let mut answer = message(Role::Assistant, "");
+    answer.thinking = THOUGHTS.into();
+    answer.thought = 5.;
+    app.current.push(answer);
+    app.settings.think = true;
+    app.agent.chat_id = app.current.id.clone();
+    app.agent.state = State::Thinking { reading: None, tool: None };
+}
+
+fn online(app: &mut App) {
+    fill(app);
+    app.current = ChatThread::blank();
+    let chat = &mut app.current;
+    chat.push(message(Role::User, "Какая сейчас последняя версия Unity?"));
+    step(chat, "Ищу в интернете «последняя версия Unity LTS»", Outcome::Ok, r#"{"query":"последняя версия Unity LTS"}"#, "1. [Unity 6.7 LTS](https://unity.com/releases/editor/whats-new/6000.7.0) · 09.12.2026\n   Released on Dec 9, 2026. Поддерживается два года.\n\n2. [Поддержка версий Unity](https://unity.com/releases/unity-6/support)\n   Unity 6.0 LTS поддерживалась до октября 2026 года.");
+    let last = chat.messages.len() - 2;
+    chat.messages[last].calls[0].name = "web_search".into();
+    chat.push(message(Role::Assistant, "Последняя версия с долгой поддержкой — **Unity 6.7 LTS**, вышла 9 декабря 2026 года ([Unity](https://unity.com/releases/editor/whats-new/6000.7.0))."));
 }
 
 #[test]
@@ -109,9 +138,29 @@ fn preview() {
         app.page = Page::Settings;
         app.memory = "- Зовут Лёша\n- Работает в Unity".into();
     });
-    click("7-menu", [1120., 600.], "Q4_K_M", fill);
-    click("8-mode", [1120., 600.], "Спрашивать", fill);
-    click("9-steps", [1120., 860.], "powershell ./", fill);
+    click("7-menu", [1120., 600.], "Q4_K_M", 20, |app| {
+        fill(app);
+        app.agent.host.status =
+            Status::Ready(Ready { ctx: 16384, vision: true, gpu: true, spills: true });
+    });
+    click("8-mode", [1120., 600.], "Спрашивать", 20, fill);
+    click("9-steps", [1120., 860.], "powershell ./", 20, fill);
+    shot("10-thinking", [1120., 860.], thinking);
+    // Середина анимации и её конец.
+    click("11-closing", [1120., 860.], "Рассуждает", 6, thinking);
+    click("12-closed", [1120., 860.], "Рассуждает", 20, thinking);
+    click("13-web", [1120., 700.], "Ищу в интернете", 20, online);
+    shot("14-edit", [1120., 700.], |app| {
+        online(app);
+        app.edit(0);
+    });
+    shot("15-above", [1120., 500.], |app| {
+        for _ in 0..4 {
+            fill(app);
+        }
+        app.update = update::Check::found();
+        app.heights.clear();
+    });
     shot("6-small", [660., 560.], |app| {
         fill(app);
         app.agent.chat_id = app.current.id.clone();

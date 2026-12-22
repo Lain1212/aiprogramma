@@ -32,12 +32,19 @@ struct Reader {
     italic: usize,
     strike: usize,
     heading: f32,
+    /// Второстепенный текст: мельче и бледнее.
+    quiet: bool,
     link: Option<(usize, String)>,
 }
 
 impl Reader {
     fn format(&self, code: bool) -> TextFormat {
-        let size = if self.heading > 0. { self.heading } else { 15. };
+        let size = match (self.quiet, self.heading > 0.) {
+            (false, true) => self.heading,
+            (false, false) => 15.,
+            (true, _) => 14.,
+        };
+        let color = if self.quiet { theme::WEAK } else { theme::TEXT };
         let strong = self.bold > 0 || self.heading > 0.;
         let font = if code {
             FontId::monospace(size - 1.5)
@@ -50,11 +57,11 @@ impl Reader {
             font_id: font,
             // Подложка кода по высоте букв, а не всей строки.
             line_height: (!code).then(|| (size * 1.45).round()),
-            color: if self.link.is_some() { theme::LINK } else { theme::TEXT },
+            color: if self.link.is_some() { theme::LINK } else { color },
             background: if code { theme::RAISED } else { Color32::TRANSPARENT },
             italics: self.italic > 0,
             strikethrough: if self.strike > 0 {
-                Stroke::new(1_f32, theme::TEXT)
+                Stroke::new(1_f32, color)
             } else {
                 Stroke::NONE
             },
@@ -198,20 +205,29 @@ impl Reader {
     }
 }
 
-fn parse(text: &str) -> Vec<Block> {
+fn parse(text: &str, quiet: bool) -> Vec<Block> {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    Reader::default().blocks(&mut Parser::new_ext(text, options))
+    Reader { quiet, ..Reader::default() }.blocks(&mut Parser::new_ext(text, options))
 }
 
 pub(super) fn show(ui: &mut Ui, text: &str) {
+    render(ui, text, false);
+}
+
+/// То же для рассуждений и найденного в интернете.
+pub(super) fn show_quiet(ui: &mut Ui, text: &str) {
+    render(ui, text, true);
+}
+
+fn render(ui: &mut Ui, text: &str, quiet: bool) {
     ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 9.;
-        blocks(ui, parse(text));
+        ui.spacing_mut().item_spacing.y = if quiet { 7. } else { 9. };
+        blocks(ui, parse(text, quiet), quiet);
     });
 }
 
-fn blocks(ui: &mut Ui, blocks: Vec<Block>) {
+fn blocks(ui: &mut Ui, blocks: Vec<Block>, quiet: bool) {
     for (index, block) in blocks.into_iter().enumerate() {
         ui.push_id(index, |ui| match block {
             Block::Text(line) => self::line(ui, line),
@@ -222,19 +238,19 @@ fn blocks(ui: &mut Ui, blocks: Vec<Block>) {
             Block::Quote(inner) => {
                 let response = ui.horizontal(|ui| {
                     ui.add_space(8.);
-                    ui.vertical(|ui| self::blocks(ui, inner));
+                    ui.vertical(|ui| self::blocks(ui, inner, quiet));
                 });
                 let rect = response.response.rect;
                 let bar = egui::Rect::from_min_size(rect.min, vec2(3., rect.height()));
                 ui.painter().rect_filled(bar, CornerRadius::same(2), theme::LINE);
             }
-            Block::List(first, items) => list(ui, first, items),
+            Block::List(first, items) => list(ui, first, items, quiet),
             Block::Table(rows) => table(ui, rows),
         });
     }
 }
 
-fn list(ui: &mut Ui, first: Option<u64>, items: Vec<Vec<Block>>) {
+fn list(ui: &mut Ui, first: Option<u64>, items: Vec<Vec<Block>>, quiet: bool) {
     ui.spacing_mut().item_spacing.y = 5.;
     let width = if first.is_some() { 26. } else { 18. };
     for (index, item) in items.into_iter().enumerate() {
@@ -245,7 +261,7 @@ fn list(ui: &mut Ui, first: Option<u64>, items: Vec<Vec<Block>>) {
                 match first {
                     Some(n) => {
                         // Тот же формат, что у текста пункта: иначе строки не совпадут.
-                        let format = TextFormat { color: theme::WEAK, ..Reader::default().format(false) };
+                        let format = TextFormat { color: theme::WEAK, ..Reader { quiet, ..Reader::default() }.format(false) };
                         let number = format!("{}.", n + index as u64);
                         let number = ui.fonts_mut(|f| f.layout_job(LayoutJob::single_section(number, format)));
                         let at = egui::pos2(rect.right() - number.size().x, rect.top());
@@ -256,7 +272,7 @@ fn list(ui: &mut Ui, first: Option<u64>, items: Vec<Vec<Block>>) {
                         ui.painter().circle_filled(at, 2.5, theme::WEAK);
                     }
                 }
-                ui.vertical(|ui| blocks(ui, item));
+                ui.vertical(|ui| blocks(ui, item, quiet));
             });
         });
     }
@@ -366,17 +382,17 @@ mod tests {
     fn structure_survives_nesting() {
         let text = "# Заголовок\nтекст **важно**\n\n1. раз\n   - внутри\n2. два\n\n> цитата\n\n---\n\n```rs\nlet a;\n```\n\n|A|B|\n|-|-|\n|1|2|\n\nконец";
         assert_eq!(
-            outline(&parse(text)),
+            outline(&parse(text, false)),
             "Заголовок | текст важно | Some(1)[раз | None[внутри]; два] | q(цитата) | --- | <rs:let a;> | A,B/1,2 | конец"
         );
         // Незакрытый код во время печати ответа.
-        assert_eq!(outline(&parse("```py\nprint(1")), "<py:print(1>");
-        assert_eq!(outline(&parse("")), "");
+        assert_eq!(outline(&parse("```py\nprint(1", true)), "<py:print(1>");
+        assert_eq!(outline(&parse("", false)), "");
     }
 
     #[test]
     fn links_know_their_place() {
-        let blocks = parse("Смотри [сюда](https://a.b) и **[туда](file:///c)**");
+        let blocks = parse("Смотри [сюда](https://a.b) и **[туда](file:///c)**", false);
         let Block::Text(line) = &blocks[0] else { panic!() };
         assert_eq!(line.links[0], (7..11, "https://a.b".to_owned()));
         assert_eq!(line.links[1].0, 14..18);

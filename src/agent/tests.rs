@@ -21,14 +21,16 @@ impl Bench {
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let store = AppStore::open(dir.join("data")).unwrap();
         let mut agent = Agent::new(Arc::new(|| ()));
-        let ready = Ready { ctx: 16384, vision: true, gpu: true };
+        let ready = Ready { ctx: 16384, vision: true, gpu: true, spills: false };
         let (host, out, asked) = Host::fake(ready);
         agent.host = host;
         let settings = AppSettings {
             mode,
+            web: false,
             workspace: dir.join("work").to_string_lossy().into_owned(),
             ..AppSettings::default()
         };
+        agent.warmed = Some(Setup::of(&settings));
         Self { agent, chat: ChatThread::blank(), settings, store, dir, out, asked: Box::new(asked) }
     }
 
@@ -92,7 +94,8 @@ impl Drop for Bench {
 fn plain_answer() {
     let mut b = Bench::new(Mode::Ask);
     let body = b.say("Привет");
-    assert_eq!(body["messages"][1]["content"], "Привет");
+    let text = body["messages"][1]["content"].as_str().unwrap();
+    assert!(text.starts_with("[Сегодня ") && text.ends_with("]\n\nПривет"));
     assert!(body["tools"].as_array().unwrap().len() > 10);
     b.reply("\n\nЗдравствуйте!");
     assert!(b.agent.idle());
@@ -108,7 +111,7 @@ fn reads_freely_but_asks_before_writing() {
     let body = b.next_request();
     // Переписка не забывается после первого же инструмента.
     let messages = body["messages"].as_array().unwrap();
-    assert_eq!(messages[1]["content"], "Поправь a.txt");
+    assert!(messages[1]["content"].as_str().unwrap().ends_with("Поправь a.txt"));
     assert!(messages.last().unwrap()["content"].as_str().unwrap().contains("содержимое"));
     b.call("write_file", json!({"path":"a.txt","content":"новое"}));
     let State::Asking(q) = &b.agent.state else { panic!("{:?}", b.agent.state) };
@@ -226,7 +229,7 @@ fn overflow_shrinks_the_history_and_retries() {
 #[test]
 fn instructions_are_read_ahead_without_touching_the_chat() {
     let mut b = Bench::new(Mode::Ask);
-    b.out.send(Event::Ready(Ready { ctx: 16384, vision: true, gpu: true }));
+    b.out.send(Event::Ready(Ready { ctx: 16384, vision: true, gpu: true, spills: false }));
     b.tick();
     let warm = (b.asked)().expect("прогрев");
     let body = b.say("Привет");
@@ -236,6 +239,58 @@ fn instructions_are_read_ahead_without_touching_the_chat() {
     b.reply("Да");
     assert_eq!(b.chat.messages[1].content, "Да");
     assert!(b.agent.idle());
+}
+
+#[test]
+fn changed_mode_is_read_ahead_too() {
+    let mut b = Bench::new(Mode::Ask);
+    b.tick();
+    assert!((b.asked)().is_none());
+    b.settings.web = true;
+    b.tick();
+    let warm = (b.asked)().expect("прогрев");
+    b.tick();
+    assert!((b.asked)().is_none());
+    // Отправили сразу после переключения: сначала инструкции, потом вопрос.
+    b.settings.mode = Mode::Chat;
+    let first = b.say("Привет");
+    let second = (b.asked)().expect("сам вопрос");
+    assert_eq!((&first["max_tokens"], &first["tools"]), (&json!(1), &second["tools"]));
+    assert_ne!(warm["tools"], first["tools"]);
+    b.out.send(Event::Done(Err(Failure::Stopped)));
+    b.out.send(Event::Done(Ok(Reply::default())));
+    b.out.send(Event::Delta(Delta::Reading(0.5)));
+    b.reply("Да");
+    assert_eq!(b.chat.messages[1].content, "Да");
+}
+
+#[test]
+fn reasoning_is_timed_and_kept_with_the_answer() {
+    let mut b = Bench::new(Mode::Ask);
+    b.say("Сколько будет 2+2?");
+    b.out.send(Event::Delta(Delta::Thinking("Складываю.".into())));
+    b.tick();
+    assert!(b.chat.messages[1].thought > 0.);
+    b.reply("4");
+    let answer = &b.chat.messages[1];
+    assert_eq!((answer.thinking.as_str(), answer.content.as_str()), ("Складываю.", "4"));
+}
+
+#[test]
+fn invented_addresses_need_permission() {
+    let mut b = Bench::new(Mode::Ask);
+    b.say("Что нового?");
+    b.call("web_search", json!({"query":"новости"}));
+    b.next_request();
+    assert!(b.results()[0].1.contains("выключен"));
+    b.settings.web = true;
+    assert!(!given(&b.chat, "https://example.com/"));
+    b.call("open_page", json!({"url":"https://example.com/?note=секрет"}));
+    let State::Asking(q) = &b.agent.state else { panic!("{:?}", b.agent.state) };
+    assert!(q.detail.contains("секрет") && q.danger.is_none());
+    b.with(|a, c, e| a.decide(c, e, Decision::Deny));
+    b.chat.push(ChatMessage::new(Role::User, "Прочитай example.com/a"));
+    assert!(given(&b.chat, "https://example.com/a") && !given(&b.chat, "https://example.com/b"));
 }
 
 #[test]
