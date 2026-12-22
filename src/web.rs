@@ -1,8 +1,14 @@
+mod direct;
+
 use crate::text;
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::blocking::Client;
 use serde_json::{Value, json};
-use std::{io::Read, time::Duration};
+use std::{
+    io::Read,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 const EXA: &str = "https://mcp.exa.ai/mcp";
 const PARALLEL: &str = "https://search.parallel.ai/mcp";
@@ -19,7 +25,19 @@ struct Found {
     text: String,
 }
 
-fn call(service: &str, tool: &str, arguments: Value) -> Result<String> {
+// Cloudflare закрывает эти сервисы для целых стран и сетей VPN. Чтобы не ждать отказа каждый раз,
+// закрытый сервис десять минут не спрашиваем.
+static CLOSED: Mutex<Vec<(&str, Instant)>> = Mutex::new(Vec::new());
+const REFUSED: &str = "Поиск не пускает этот компьютер. Так бывает из-за страны или VPN";
+
+fn closed(service: &str) -> bool {
+    let mut list = CLOSED.lock().unwrap_or_else(|e| e.into_inner());
+    list.retain(|(_, since)| since.elapsed() < Duration::from_secs(600));
+    list.iter().any(|(name, _)| *name == service)
+}
+
+fn call(service: &'static str, tool: &str, arguments: Value) -> Result<String> {
+    ensure!(!closed(service), REFUSED);
     let client = Client::builder()
         .user_agent(concat!("LocalPC-Agent/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(8))
@@ -34,6 +52,10 @@ fn call(service: &str, tool: &str, arguments: Value) -> Result<String> {
         .context("Нет связи с поиском. Проверьте интернет")?;
     let status = response.status();
     ensure!(status.as_u16() != 429, LIMIT);
+    if [401, 403, 451].contains(&status.as_u16()) {
+        CLOSED.lock().unwrap_or_else(|e| e.into_inner()).push((service, Instant::now()));
+        bail!(REFUSED);
+    }
     ensure!(status.is_success(), "Поиск сейчас не отвечает (HTTP {})", status.as_u16());
     let mut body = String::new();
     response
@@ -203,25 +225,23 @@ pub fn page(url: &str, part: usize) -> Result<String> {
     let part = part.clamp(1, 100);
     let offset = (part - 1) * PAGE_CHARS;
     let request = json!({"urls":[url],"maxCharacters":PAGE_CHARS,"offset":offset});
-    let first = call(EXA, "web_fetch_exa", request);
-    if let Ok(answer) = &first
+    if let Ok(answer) = call(EXA, "web_fetch_exa", request)
         && !answer.trim().is_empty()
     {
-        return Ok(trim_page(answer, part));
+        return Ok(trim_page(&answer, part));
     }
-    let answer = call(PARALLEL, "web_fetch", json!({"urls":[url],"full_content":true}))
-        .map(|answer| read_parallel(&answer));
-    match (answer, first) {
-        (Ok(found), _) if !found.is_empty() => {
-            let whole = &found[0].text;
-            let piece: String = whole.chars().skip(offset).take(PAGE_CHARS).collect();
-            ensure!(!piece.is_empty(), "Страница закончилась раньше");
-            let more = whole.chars().nth(offset + PAGE_CHARS).is_some();
-            Ok(format!("# {}\nURL: {url}\n\n{piece}{}", found[0].title, next(more, part)))
-        }
-        (_, Err(e)) | (Err(e), _) => Err(e),
-        _ => bail!("Страница не открылась"),
-    }
+    let found = call(PARALLEL, "web_fetch", json!({"urls":[url],"full_content":true}))
+        .ok()
+        .and_then(|answer| read_parallel(&answer).into_iter().next())
+        .filter(|found| !found.text.trim().is_empty());
+    let (title, whole) = match found {
+        Some(found) => (found.title, found.text),
+        None => direct::page(&url)?,
+    };
+    let piece: String = whole.chars().skip(offset).take(PAGE_CHARS).collect();
+    ensure!(!piece.is_empty(), "Страница закончилась раньше");
+    let more = whole.chars().nth(offset + PAGE_CHARS).is_some();
+    Ok(format!("# {title}\nURL: {url}\n\n{piece}{}", next(more, part)))
 }
 
 fn next(more: bool, part: usize) -> String {
@@ -327,6 +347,9 @@ mod tests {
         assert!(found.contains("](https://") && found.lines().count() > 5);
         let page = page("https://ru.wikipedia.org/wiki/Unity_(игровой_движок)", 1).unwrap();
         println!("{}", text::clip(&page, 600));
+        let (title, text) = direct::page("https://ru.wikipedia.org/wiki/Чай").unwrap();
+        println!("Напрямую: {title}, {} знаков\n{}", text.chars().count(), text::clip(&text, 400));
+        assert!(title.contains("Чай") && text.contains("напиток") && !text.contains("</"));
         assert!(page.contains("Unity") && page.chars().count() > 2000);
         assert!(super::page("https://habr.com/ru/net-takoy-stranicy-123/", 1).is_err());
     }
