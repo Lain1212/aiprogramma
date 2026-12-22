@@ -659,7 +659,7 @@ impl Agent {
                     if env.settings.browser {
                         "Страницы, где нужен вход, открывай через browser"
                     } else {
-                        "Открой страницу в обычном браузере через Start-Process 'адрес' и работай в его окне через look, click и type_text"
+                        "Открой страницу в обычном браузере через open_site и работай в его окне через look, click и type_text"
                     }
                 );
                 Ok(tool)
@@ -690,7 +690,8 @@ impl Agent {
             }
             let risk = match &tool {
                 Tool::Page { url, .. } if given(&chat.messages, url) => Risk::Free,
-                Tool::Browse(browser::Request { action: browser::Action::Open { url }, .. })
+                Tool::Site { url }
+                | Tool::Browse(browser::Request { action: browser::Action::Open { url }, .. })
                     if !browser::local(url) && given(&chat.messages, url) =>
                 {
                     Risk::Free
@@ -770,6 +771,9 @@ impl Agent {
         if matches!(tool, Tool::Open { .. }) {
             self.turn.window = None;
             self.turn.halt = Some("Не выполнялось. Программа открывается, вызови look.");
+        }
+        if matches!(tool, Tool::Site { .. }) {
+            self.turn.window = None;
         }
         self.state = State::Working(tool.title());
         let vision = self.host.ready().is_some_and(|r| r.vision);

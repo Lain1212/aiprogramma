@@ -50,6 +50,7 @@ pub enum Tool {
     Delete { path: PathBuf },
     Remember { note: String },
     Open { name: String },
+    Site { url: String },
     Search { query: String },
     Page { url: String, part: usize },
     Play { query: String, latest: bool },
@@ -185,6 +186,14 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
                     look — слово в тексте страницы, scroll — up, чтобы вернуться"),
                 "then_enter":b("Для type: true — потом нажать Enter")}),
             &["do"],
+        ));
+    }
+    if windows || browser {
+        all.push(function(
+            "open_site",
+            "Открыть сайт в обычном браузере пользователя. Больше ничего делать не нужно",
+            json!({"url":s("Адрес, например https://youtube.com")}),
+            &["url"],
         ));
     }
     if web && (windows || browser) {
@@ -428,6 +437,7 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
             web::address(&a.url)?;
             Tool::Page { url: a.url, part: a.part.get("part")?.unwrap_or(1) }
         }
+        "open_site" => Tool::Site { url: browser::address(&a.url)? },
         "play_video" => {
             anyhow::ensure!(!a.query.trim().is_empty(), "Не хватает поля query");
             Tool::Play { query: a.query.trim().to_owned(), latest: a.latest }
@@ -578,6 +588,7 @@ impl Tool {
             Self::Window { order: Arrange::Close, .. } => Risk::Ask,
             Self::Window { .. } => Risk::Free,
             Self::Open { .. } | Self::Page { .. } => Risk::Ask,
+            Self::Site { url } => policy::visit(url),
             Self::Desktop(action) if action.needs_confirmation() || action.advanced() => Risk::Ask,
             Self::Desktop(_) => Risk::Free,
             Self::Browse(request) => match (&request.action, &request.aim) {
@@ -610,6 +621,7 @@ impl Tool {
             Self::Delete { path } => format!("Удаляю в корзину {}", short(path)),
             Self::Remember { note } => format!("Запоминаю: {}", crate::text::clip(note, 80)),
             Self::Open { name } => format!("Открываю {name}"),
+            Self::Site { url } => format!("Открываю сайт {}", web::site(url)),
             Self::Window { name, order } => {
                 let how = match order {
                     Arrange::Minimize => "Сворачиваю",
@@ -654,7 +666,7 @@ impl Tool {
             Self::Remember { note } => note.clone(),
             Self::Open { name } | Self::Skill { name } | Self::Window { name, .. } => name.clone(),
             Self::Search { query } | Self::Play { query, .. } => query.clone(),
-            Self::Page { url, .. } => url.clone(),
+            Self::Page { url, .. } | Self::Site { url } => url.clone(),
             Self::Helpers { tasks } => tasks.join("\n\n"),
             Self::Desktop(action) => action.summary(),
             Self::Browse(request) => page_detail(request),
@@ -683,6 +695,10 @@ impl Tool {
                 Ok(Output::done("Записано в память".into()))
             }
             Self::Open { name } => open(name, cancel),
+            Self::Site { url } => {
+                webbrowser::open(url).context("Не удалось открыть браузер")?;
+                Ok(Output::done("Открыто в обычном браузере пользователя".into()))
+            }
             Self::Window { name, order } => {
                 let (text, done) = computer::arrange(name, *order, cancel)?;
                 Ok(Output { settled: done, ..Output::text(text) })
@@ -875,6 +891,8 @@ mod tests {
         enter.aim(Some(9)).unwrap();
         assert_eq!(enter.keyboard(), Some(9));
         assert!(get("focus_window", json!({})).is_err());
+        assert_eq!(get("open_site", json!({"url":"ozon.ru"})).unwrap(), Tool::Site { url: "https://ozon.ru/".into() });
+        assert!(get("open_site", json!({"url":"file:///C:/a.exe"})).is_err());
         assert!(get("window", json!({"name":"chrome"})).is_err());
         assert!(get("click", json!({"window_id":-1})).is_err());
         assert!(get("click", json!({"window_id":"окно"})).is_err());
@@ -1003,6 +1021,8 @@ mod tests {
         assert_eq!(risk("web_search", json!({"query":"погода"})), Risk::Free);
         assert_eq!(risk("use_skill", json!({"name":"pdf"})), Risk::Free);
         assert_eq!(risk("open_page", json!({"url":"example.com"})), Risk::Ask);
+        assert_eq!(risk("open_site", json!({"url":"example.com"})), Risk::Ask);
+        assert!(matches!(risk("open_site", json!({"url":"http://192.168.0.1"})), Risk::Danger(_)));
         assert_eq!(risk("open_app", json!({"name":"Блокнот"})), Risk::Free);
         assert_eq!(risk("open_app", json!({"name":"steam"})), Risk::Ask);
         assert_eq!(risk("click", json!({"window_id":1,"x":1,"y":1})), Risk::Ask);

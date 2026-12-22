@@ -156,7 +156,7 @@ fn mark(tool: &str) -> &'static str {
         "move_path" => icon::FOLDER_OPEN,
         "delete_path" => icon::TRASH,
         "remember" => icon::BOOKMARK_SIMPLE,
-        "web_search" | "open_page" | "browser" => icon::GLOBE,
+        "web_search" | "open_page" | "open_site" | "browser" => icon::GLOBE,
         "play_video" => icon::PLAY_CIRCLE,
         "look" | "list_windows" => icon::EYE,
         "click" | "drag" | "scroll" => icon::CURSOR_CLICK,

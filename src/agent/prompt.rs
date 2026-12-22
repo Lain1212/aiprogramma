@@ -137,8 +137,7 @@ pub(super) fn instructions(setup: &Setup, vision: bool, memory: &str) -> String 
         }
         if windows || browser {
             text.push_str(
-                "- Если просят просто открыть сайт, это обычный браузер пользователя: выполни \
-                 Start-Process 'https://адрес'. Какие браузеры установлены, не проверяй.\n",
+                "- Если просят просто открыть сайт, сразу вызови open_site.\n",
             );
         }
         if browser {
@@ -157,7 +156,7 @@ pub(super) fn instructions(setup: &Setup, vision: bool, memory: &str) -> String 
         } else if windows {
             text.push_str(
                 "- Команды и скрытый браузер не видят, куда вошёл пользователь. Корзину, почту и другие \
-                 личные страницы открывай в его браузере: Start-Process 'адрес', потом look. ",
+                 личные страницы открывай в его браузере: open_site, потом look. ",
             );
         }
         if browser || windows {

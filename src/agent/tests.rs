@@ -675,7 +675,7 @@ fn the_browser_belongs_to_the_main_model_and_can_be_switched_off() {
     let mut b = bench(Mode::Auto, |s| s.web = true);
     let body = b.say("Привет");
     assert!(named(&body) && system(&body).contains("через browser"));
-    assert!(!system(&body).contains("в его браузере: Start-Process"));
+    assert!(!system(&body).contains("в его браузере: open_site"));
     b.call("ask_helpers", json!({"tasks":["Узнай цену чая"]}));
     let body = b.next_request();
     assert!(!named(&body), "{body}");
@@ -683,7 +683,7 @@ fn the_browser_belongs_to_the_main_model_and_can_be_switched_off() {
     assert!(b.next_request()["messages"].to_string().contains("только ищет"));
     let mut b = bench(Mode::Auto, |s| s.browser = false);
     let body = b.say("Привет");
-    assert!(!named(&body) && system(&body).contains("в его браузере: Start-Process"));
+    assert!(!named(&body) && system(&body).contains("в его браузере: open_site"));
     b.call("browser", json!({"do":"look"}));
     b.next_request();
     assert!(b.results()[0].1.contains("выключен в настройках"));
