@@ -14,6 +14,7 @@ mod sidebar;
 mod steps;
 mod theme;
 mod thread;
+mod viewer;
 mod voice;
 mod welcome;
 
@@ -144,6 +145,7 @@ pub struct App {
     confirm_disband: Option<String>,
     renaming: Option<(String, String)>,
     drafting: Option<Project>,
+    viewer: Option<viewer::Viewer>,
     shown: Shown,
     fresh_from: thread::Arrival,
     searching: bool,
@@ -220,6 +222,7 @@ impl App {
             confirm_disband: None,
             renaming: None,
             drafting: None,
+            viewer: None,
             shown: Shown::default(),
             fresh_from: Default::default(),
             searching: false,
@@ -572,6 +575,7 @@ impl App {
         self.rename(ctx);
         self.disband(ctx);
         self.project_window(ctx);
+        self.viewer(ctx);
         self.header(ctx);
         match self.page {
             Page::Chat => self.chat_page(ctx),
@@ -620,7 +624,8 @@ impl App {
         let modal = self.confirm_delete.is_some()
             || self.confirm_disband.is_some()
             || self.renaming.is_some()
-            || self.drafting.is_some();
+            || self.drafting.is_some()
+            || self.viewer.is_some();
         let popup = modal || egui::Popup::is_any_open(ctx);
         if !popup && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if self.talk.busy() {

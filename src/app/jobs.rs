@@ -35,6 +35,7 @@ pub(super) enum Kind {
     PickProject,
     PickDraft,
     Export,
+    SavePicture,
     Update,
     Plugin(Option<usize>),
     Voice,
@@ -106,6 +107,9 @@ impl App {
             }
             (Kind::Export, Ok(Some(path))) => {
                 self.notice = Some(format!("Чат сохранён: {}", path.display()))
+            }
+            (Kind::SavePicture, Ok(Some(path))) => {
+                self.notice = Some(format!("Картинка сохранена: {}", path.display()))
             }
             (Kind::Update, Ok(Some(path))) => {
                 self.fresh = Some(path);

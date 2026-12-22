@@ -5,7 +5,6 @@ use super::{
 };
 use crate::{
     agent::{Decision, State},
-    platform,
     storage::{ChatMessage, Role},
 };
 use egui::{
@@ -273,10 +272,11 @@ impl App {
             let image = egui::Image::new(texture)
                 .fit_to_exact_size(fit(texture.size_vec2(), max))
                 .corner_radius(CornerRadius::same(10));
-            opened = ui.add(image.sense(Sense::click())).on_hover_text("Открыть").clicked();
+            let shown = ui.add(image.sense(Sense::click()));
+            opened = shown.on_hover_cursor(egui::CursorIcon::ZoomIn).clicked();
         }
-        if opened && let Some(path) = self.store.image_path(name) {
-            self.report(|_| platform::open_picture(&path));
+        if opened {
+            self.view_picture(ui.ctx(), name);
         }
     }
 

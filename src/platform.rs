@@ -55,16 +55,12 @@ mod imp {
         process::CommandExt,
     };
     use windows_sys::Win32::{
-        Storage::{
-            FileSystem::{
-                FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ,
-                GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, MOVEFILE_WRITE_THROUGH,
-                MoveFileExW, SetFileAttributesW,
-            },
-            Packaging::Appx::GetPackagesByPackageFamily,
+        Storage::FileSystem::{
+            FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ,
+            GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, MOVEFILE_WRITE_THROUGH,
+            MoveFileExW, SetFileAttributesW,
         },
         System::{
-            Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
             JobObjects::*,
             SystemInformation::{
                 GetLogicalProcessorInformationEx, RelationProcessorCore,
@@ -74,12 +70,6 @@ mod imp {
                 PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
                 ProcessPowerThrottling, SetProcessInformation,
             },
-        },
-        UI::{
-            Shell::{
-                SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
-            },
-            WindowsAndMessaging::SW_SHOWNORMAL,
         },
     };
 
@@ -218,63 +208,6 @@ mod imp {
         Ok(())
     }
 
-    pub fn open_picture(path: &Path) -> Result<()> {
-        // Без «Фото» Windows на такую ссылку предложила бы поискать программу.
-        if installed("Microsoft.Windows.Photos_8wekyb3d8bbwe")
-            && let Some(text) = path.to_str()
-        {
-            let mut link = String::from("ms-photos:viewer?fileName=");
-            for byte in text.bytes() {
-                match byte {
-                    b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
-                        link.push(byte as char)
-                    }
-                    _ => link.push_str(&format!("%{byte:02X}")),
-                }
-            }
-            if start(link.as_ref()) {
-                return Ok(());
-            }
-        }
-        anyhow::ensure!(start(path.as_os_str()), "Не удалось открыть {}", path.display());
-        Ok(())
-    }
-
-    fn installed(family: &str) -> bool {
-        let family = wide(family.as_ref());
-        let (mut count, mut length) = (0, 0);
-        // SAFETY: строка завершена нулём, без буферов функция только считает пакеты.
-        unsafe {
-            GetPackagesByPackageFamily(
-                family.as_ptr(),
-                &mut count,
-                std::ptr::null_mut(),
-                &mut length,
-                std::ptr::null_mut(),
-            )
-        };
-        count > 0
-    }
-
-    fn start(what: &std::ffi::OsStr) -> bool {
-        let (what, open) = (wide(what), wide("open".as_ref()));
-        // SAFETY: нулевая структура допустима, строки живут до конца вызова, COM закрывается после удачной подготовки.
-        unsafe {
-            let ready = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) >= 0;
-            let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
-            info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
-            info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
-            info.lpVerb = open.as_ptr();
-            info.lpFile = what.as_ptr();
-            info.nShow = SW_SHOWNORMAL;
-            let started = ShellExecuteExW(&mut info) != 0;
-            if ready {
-                CoUninitialize();
-            }
-            started
-        }
-    }
-
     pub fn drives() -> Vec<Drive> {
         const FIXED: u32 = 3;
         // SAFETY: функция без параметров.
@@ -344,9 +277,6 @@ mod imp {
         Command::new("open").arg(path).spawn().context("open")?;
         Ok(())
     }
-    pub fn open_picture(path: &Path) -> Result<()> {
-        open_path(path)
-    }
     pub fn drives() -> Vec<Drive> {
         Vec::new()
     }
@@ -397,16 +327,5 @@ mod tests {
         let drives = drives();
         let system = std::env::var("SystemDrive").unwrap() + "\\";
         assert!(drives.iter().any(|d| d.root == Path::new(&system) && d.free > 0), "{drives:?}");
-    }
-
-    #[test]
-    #[ignore = "открывает настоящее окно"]
-    fn live_picture_opens() {
-        let dir = std::env::temp_dir().join("Мои картинки & снимки #1");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("снимок 100%.png");
-        image::RgbaImage::from_pixel(400, 300, image::Rgba([255, 140, 0, 255])).save(&path).unwrap();
-        open_picture(&path).unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(8));
     }
 }
