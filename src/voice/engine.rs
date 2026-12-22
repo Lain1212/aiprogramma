@@ -19,10 +19,11 @@ use std::{
 };
 
 const PROGRAM: Asset = Asset {
-    name: "audio-v0.9.9-bin-windows-x64-cpu.zip",
-    url: "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.9/audio-v0.9.9-bin-windows-x64-cpu.zip",
-    bytes: 40_423_811,
-    sha256: "a1c073ad7432b6be30cea5c0067faeb474f53464fcc0bbc9a615c4bb1debfd52",
+    // Сборка без «portable» собрана под процессор сервера и на других падает.
+    name: "audio-v0.9.9-bin-windows-x64-cpu-portable.zip",
+    url: "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.9/audio-v0.9.9-bin-windows-x64-cpu-portable.zip",
+    bytes: 42_075_187,
+    sha256: "ff5bd6f59d5ab11b765f0b1253df74da63b4edf153845d68064ddfa2decc410f",
 };
 const EARS: Asset = Asset {
     name: "gigaam-v4-rnnt-q8_0.gguf",
