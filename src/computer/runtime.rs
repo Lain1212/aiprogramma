@@ -212,12 +212,12 @@ fn plain_file(path: &Path) -> Result<()> {
 }
 
 fn runtime_dir(local: &Path, create: bool) -> Result<PathBuf> {
-    ensure!(
-        local.is_absolute(),
-        "LOCALAPPDATA должен быть абсолютным путём"
-    );
+    ensure!(local.is_absolute(), "Нужен полный путь к папке Runtime");
+    if create {
+        fs::create_dir_all(local)?;
+    }
     let mut dir = local.to_owned();
-    for component in ["LocalPC-Agent", "ComputerUse", "qwen"] {
+    for component in ["ComputerUse", "qwen"] {
         dir.push(component);
         if create && !dir.try_exists()? {
             fs::create_dir(&dir)?;
@@ -332,58 +332,18 @@ fn install(
     Ok(exe)
 }
 
-fn local_app_data() -> Result<PathBuf> {
+/// Проверенный драйвер из папки Runtime. Если его нет или файлы повреждены,
+/// ставится заново: сначала из архива рядом с приложением, потом из интернета.
+pub fn ensure() -> Result<PathBuf> {
     ensure!(
         cfg!(target_arch = "x86_64"),
-        "Пакет Computer Use рассчитан на Windows x64"
+        "Управление окнами работает только на Windows x64"
     );
-    Ok(PathBuf::from(
-        env::var_os("LOCALAPPDATA").context("Не задан LOCALAPPDATA")?,
-    ))
-}
-
-pub fn installed() -> Result<PathBuf> {
-    detect(&local_app_data()?)
-}
-
-pub fn ensure() -> Result<PathBuf> {
-    installed().or_else(|_| repair())
-}
-
-/// Offline first. The portable ZIP sits next to the existing llama.cpp Runtime.
-pub fn repair() -> Result<PathBuf> {
-    let bundle = env::current_exe()?
-        .with_file_name("Runtime")
-        .join("ComputerUse")
-        .join(Release::pinned()?.filename());
-    install(&local_app_data()?, Some(&bundle), Release::download)
-}
-
-/// Explicit network refresh. Never execute an unreviewed newer release.
-pub fn update() -> Result<PathBuf> {
-    install(&local_app_data()?, None, Release::download)
-}
-
-/// Only called on explicit confirmation, after the MCP child has stopped.
-pub fn uninstall() -> Result<()> {
-    uninstall_at(&local_app_data()?)
-}
-
-fn uninstall_at(local: &Path) -> Result<()> {
-    let dir = runtime_dir(local, false)?;
-    let owner = lock(&dir, false)?;
-    for item in fs::read_dir(&dir)? {
-        let item = item?;
-        if managed_payload(&item.file_name()) {
-            let path = item.path();
-            plain_file(&path)?;
-            fs::remove_file(&path).context("Закройте процессы CUA перед удалением")?;
-        }
-    }
-    drop(owner);
-    fs::remove_file(dir.join(OWNER))?;
-    fs::remove_dir(dir)?;
-    Ok(())
+    let base = crate::paths::runtime();
+    detect(&base).or_else(|_| {
+        let bundle = base.join("ComputerUse").join(Release::pinned()?.filename());
+        install(&base, Some(&bundle), Release::download)
+    })
 }
 
 #[cfg(test)]
@@ -448,7 +408,6 @@ mod tests {
         drop(owner);
         let other = dir.join("other.dll");
         fs::write(&other, b"foreign")?;
-        assert!(uninstall_at(&local).is_err());
         assert!(lock(&dir, true).is_err());
         assert_eq!(fs::read(other)?, b"foreign");
         assert!(!managed_payload(std::ffi::OsStr::new(

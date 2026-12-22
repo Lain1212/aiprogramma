@@ -5,12 +5,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Debug)]
+/// Сведения из заголовка GGUF, нужные для запуска.
+#[derive(Clone, Debug, Default)]
 pub struct Model {
     pub path: PathBuf,
     pub gib: f64,
-    pub layers: usize,
-    pub moe: bool,
+    pub trained_context: usize,
+    /// Байт памяти диалога на один токен при f16.
+    pub kv_bytes: f64,
 }
 
 pub(crate) fn number(r: &mut impl Read, n: usize) -> Result<u64> {
@@ -108,8 +110,7 @@ pub fn inspect(name: &str) -> Result<Model> {
     if tensors == 0 || fields > 100_000 {
         bail!("Повреждён заголовок GGUF")
     }
-    let mut layers = 0;
-    let mut experts = 0;
+    let mut meta = Meta::default();
     for _ in 0..fields {
         let n = number(&mut r, 8)?;
         if n > 4096 {
@@ -121,15 +122,33 @@ pub fn inspect(name: &str) -> Result<Model> {
         if ty == 9 {
             let t = number(&mut r, 4)?;
             let count = number(&mut r, 8)?;
-            skip(&mut r, t, count)?;
+            // У гибридных моделей число голов задано для каждого слоя.
+            if key.ends_with(b".attention.head_count_kv") && matches!(t, 4 | 5) && count <= 1024 {
+                for _ in 0..count {
+                    meta.kv_heads += number(&mut r, 4)?;
+                }
+                meta.kv_heads_total = true;
+            } else {
+                skip(&mut r, t, count)?;
+            }
             continue;
         }
         let val = skip(&mut r, ty, 1)?.unwrap_or(0);
-        if key.ends_with(b".block_count") {
-            layers = val
-        }
-        if key.ends_with(b".expert_count") {
-            experts = val
+        let ends = |s: &str| key.ends_with(s.as_bytes());
+        if ends(".block_count") {
+            meta.layers = val
+        } else if ends(".context_length") {
+            meta.context = val
+        } else if ends(".embedding_length") {
+            meta.embedding = val
+        } else if ends(".attention.head_count") {
+            meta.heads = val
+        } else if ends(".attention.head_count_kv") {
+            meta.kv_heads = val
+        } else if ends(".attention.key_length") {
+            meta.key = val
+        } else if ends(".attention.value_length") {
+            meta.value = val
         }
         if key == b"split.count" && val > 1 && val != parts as u64 {
             bail!("GGUF требует {val} частей. Сохраните исходные имена файлов.")
@@ -138,127 +157,95 @@ pub fn inspect(name: &str) -> Result<Model> {
     if r.stream_position()? >= len {
         bail!("Файл GGUF обрезан")
     }
-    let lower = stem.to_lowercase();
     Ok(Model {
         path: std::path::absolute(path)?,
-        gib: total as f64 / 1073741824.,
-        layers: if (1..=1024).contains(&layers) {
-            layers as usize
+        gib: total as f64 / GIB,
+        trained_context: if (512..=1 << 24).contains(&meta.context) {
+            meta.context as usize
         } else {
-            40
+            8192
         },
-        moe: experts > 1 || lower.contains("a3b") || lower.contains("moe"),
+        kv_bytes: meta.kv_bytes(),
     })
 }
 
+const GIB: f64 = 1073741824.;
+
+#[derive(Default)]
+struct Meta {
+    layers: u64,
+    context: u64,
+    embedding: u64,
+    heads: u64,
+    kv_heads: u64,
+    kv_heads_total: bool,
+    key: u64,
+    value: u64,
+}
+
+impl Meta {
+    fn kv_bytes(&self) -> f64 {
+        let heads = self.heads.max(1);
+        let size = |n: u64| if n > 0 { n } else { self.embedding / heads } as f64;
+        let total = match (self.kv_heads, self.kv_heads_total) {
+            (n, true) => n as f64,
+            (0, false) => (heads * self.layers) as f64,
+            (n, false) => (n * self.layers) as f64,
+        };
+        // Поломанные метаданные не должны давать ни ноль, ни бесконечность.
+        (total * (size(self.key) + size(self.value)) * 2.).clamp(1024., 4e6)
+    }
+}
+
+/// Один вариант запуска. Раскладку слоёв по видеопамяти считает сам llama.cpp
+/// (`--fit`): он знает точные размеры тензоров, а приложение может только гадать.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
     pub ctx: usize,
-    pub gpu: usize,
-    pub cpu_moe: usize,
+    pub gpu: bool,
+    /// Сколько видеопамяти оставить системе, МиБ.
+    pub margin: usize,
     pub batch: usize,
-    pub threads: usize,
-    pub fit_mib: Option<usize>,
+    pub vision_on_gpu: bool,
 }
+
 impl Model {
-    /// Multimodal MoE weights may include large, unevenly sized embeddings
-    /// (e.g. Qwen4's second shard). Let llama.cpp measure actual tensor sizes.
-    pub fn session_plans(
-        &self,
-        ram: f64,
-        vram: f64,
-        manual: Option<(usize, usize)>,
-        vision: bool,
-    ) -> Vec<Plan> {
-        let mut plans = self.plans(ram, vram, manual);
-        if self.moe && vision && manual.is_none() && vram >= 4.0 {
-            let mut first = plans[0].clone();
-            first.fit_mib = Some(if vram >= 8.0 { 2560 } else { 1024 });
-            first.ctx = if vram >= 7.0 && ram >= 10.0 {
-                12288
-            } else {
-                8192
-            };
-            first.batch = 128;
-            first.threads = first.threads.min(8);
-            plans.insert(0, first);
-        }
-        plans
+    /// Памяти хватает впритык: лишние кэши в RAM только навредят.
+    pub fn tight(&self, ram: f64, vram: f64) -> bool {
+        self.gib > (ram + (vram - 1.).max(0.)) * 0.8
     }
 
-    pub fn plans(&self, ram: f64, vram: f64, manual: Option<(usize, usize)>) -> Vec<Plan> {
-        let threads = std::thread::available_parallelism()
-            .map_or(2, |x| x.get().saturating_sub(2).clamp(1, 12));
-        let tight = self.gib > ram * 0.75;
-        let budget = (vram - 1.6).max(0.) * 0.86;
-        let layers = self.layers;
-        let fraction = (budget / self.gib.max(0.01)).min(1.);
-        let (ctx, gpu) = manual.unwrap_or_else(|| {
-            let gpu = if fraction >= 1. {
-                layers + 1
-            } else if self.moe && fraction > 0.16 {
-                layers
-            } else {
-                (fraction * layers as f64) as usize
-            };
-            (
-                if tight {
-                    4096
-                } else if ram < 12. {
-                    4096
-                } else {
-                    8192
-                },
-                gpu,
-            )
-        });
-        let gpu = if vram > 0. { gpu.min(layers + 1) } else { 0 };
-        // For MoE, reserve a share of VRAM for non-expert tensors on all layers.
-        let experts = ((fraction - 0.16).max(0.) / 0.84 * layers as f64).floor() as usize;
-        let cpu_moe = if self.moe && gpu > 0 && fraction < 1. && manual.is_none() {
-            layers.saturating_sub(experts)
+    fn context(&self, ram: f64, vram: f64, wanted: usize) -> usize {
+        if wanted > 0 {
+            return wanted.clamp(2048, self.trained_context.max(2048));
+        }
+        let kv = |ctx: usize| self.kv_bytes * ctx as f64 / GIB;
+        // Память диалога лежит там же, где слои: на видеокарте либо в RAM.
+        let pool = if vram > 2. { vram } else { ram };
+        let ctx = if !self.tight(ram, vram) && kv(32768) < pool * 0.12 {
+            32768
+        } else if kv(16384) < pool * 0.25 {
+            16384
         } else {
-            0
+            8192
         };
-        let first = Plan {
-            fit_mib: None,
-            ctx: ctx.clamp(512, 32768),
-            gpu,
-            cpu_moe,
-            batch: if tight { 32 } else { 128 },
-            threads,
+        ctx.min(self.trained_context)
+    }
+
+    /// Варианты по убыванию скорости. Следующий берётся, если предыдущему не хватило памяти.
+    pub fn plans(&self, ram: f64, vram: f64, wanted: usize) -> Vec<Plan> {
+        let ctx = self.context(ram, vram, wanted);
+        let less = (ctx / 2).max(4096).min(ctx);
+        let cpu = |ctx| Plan { ctx, gpu: false, margin: 0, batch: 256, vision_on_gpu: false };
+        let mut plans = if vram > 0. {
+            vec![
+                Plan { ctx, gpu: true, margin: 1024, batch: 512, vision_on_gpu: true },
+                Plan { ctx: less, gpu: true, margin: 2560, batch: 256, vision_on_gpu: false },
+            ]
+        } else {
+            vec![Plan { batch: 512, ..cpu(ctx) }]
         };
-        let second_ctx = (first.ctx / 2).clamp(512, 4096);
-        let third_ctx = (second_ctx / 2).clamp(512, 2048);
-        let second = Plan {
-            fit_mib: None,
-            ctx: second_ctx,
-            gpu: gpu / 2,
-            cpu_moe: if self.moe && gpu > 1 { layers } else { 0 },
-            batch: 16,
-            threads,
-        };
-        let mut plans = vec![
-            first,
-            second,
-            Plan {
-                ctx: third_ctx,
-                fit_mib: None,
-                gpu: 0,
-                cpu_moe: 0,
-                batch: 16,
-                threads,
-            },
-            Plan {
-                ctx: 512,
-                fit_mib: None,
-                gpu: 0,
-                cpu_moe: 0,
-                batch: 16,
-                threads,
-            },
-        ];
-        plans.dedup();
+        plans.push(cpu(less.min(8192)));
         plans
     }
 }
@@ -266,61 +253,36 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn plans_for_35b() {
-        let m = Model {
-            path: PathBuf::new(),
-            gib: 22.6,
-            layers: 40,
-            moe: true,
-        };
-        let plans = m.plans(11., 7., None);
-        assert_eq!(plans.len(), 4);
-        assert_eq!(plans[0].ctx, 4096);
-        assert_eq!(plans[1].ctx, 2048);
-        assert_eq!(plans[2].ctx, 1024);
-        assert_eq!(plans[3].ctx, 512);
-        assert!(plans[0].gpu > 0 && plans[0].cpu_moe > 0 && plans[0].cpu_moe < 40);
-        assert!(plans[1].gpu < plans[0].gpu && plans[1].cpu_moe > plans[0].cpu_moe);
-        assert_eq!(plans[2].gpu, 0);
-        assert_eq!(plans[3].gpu, 0);
-        assert!(m.plans(11., 0., None).iter().all(|p| p.gpu == 0));
-        let vision = m.session_plans(15., 9., None, true);
-        assert_eq!((vision[0].ctx, vision[0].fit_mib), (12288, Some(2560)));
-        assert_eq!(vision[1..], m.plans(15., 9., None));
-        assert!(
-            m.session_plans(15., 9., Some((8192, 5)), true)[0]
-                .fit_mib
-                .is_none()
-        );
-        assert!(
-            m.session_plans(15., 0., None, true)
-                .iter()
-                .all(|p| p.gpu == 0 && p.fit_mib.is_none())
-        );
-    }
-    #[test]
-    fn default_context_is_8192_when_memory_is_not_tight() {
-        let m = Model {
-            path: PathBuf::new(),
-            gib: 4.0,
-            layers: 32,
-            moe: false,
-        };
-        let plans = m.plans(16.0, 0.0, None);
-        assert_eq!(plans[0].ctx, 8192);
+
+    fn moe35() -> Model {
+        // 40 слоёв, 4 KV-головы по 128.
+        Model { gib: 22.6, trained_context: 262144, kv_bytes: 81920., ..Default::default() }
     }
 
     #[test]
-    fn manual_context_is_clamped_to_32768() {
-        let m = Model {
-            path: PathBuf::new(),
-            gib: 4.0,
-            layers: 32,
-            moe: false,
-        };
-        let plans = m.plans(16.0, 0.0, Some((65536, 0)));
-        assert_eq!(plans[0].ctx, 32768);
+    fn a_model_that_fits_the_gpu_is_not_limited_by_free_ram() {
+        // Раньше при 20 ГиБ свободной RAM такая модель получала 1024 токена.
+        let m = Model { gib: 18., trained_context: 131072, kv_bytes: 81920., ..Default::default() };
+        let plans = m.plans(20., 23., 0);
+        assert_eq!((plans[0].ctx, plans[0].batch, plans[0].gpu), (32768, 512, true));
+    }
+
+    #[test]
+    fn big_moe_on_a_small_gpu_keeps_a_usable_context_and_batch() {
+        let plans = moe35().plans(11., 7., 0);
+        assert!(moe35().tight(11., 7.));
+        assert_eq!((plans[0].ctx, plans[0].batch), (16384, 512));
+        assert_eq!((plans[1].ctx, plans[1].vision_on_gpu), (8192, false));
+        assert!(!plans[2].gpu && plans[2].ctx >= 4096);
+        assert!(moe35().plans(11., 0., 0).iter().all(|p| !p.gpu));
+    }
+
+    #[test]
+    fn context_respects_the_user_and_the_model() {
+        assert_eq!(moe35().plans(11., 7., 4096)[0].ctx, 4096);
+        let small = Model { gib: 1., trained_context: 4096, kv_bytes: 1024., ..Default::default() };
+        assert!(small.plans(16., 0., 0).iter().all(|p| p.ctx == 4096));
+        assert_eq!(small.plans(16., 0., 65536)[0].ctx, 4096);
     }
 
     #[test]
@@ -335,5 +297,13 @@ mod tests {
         let e = inspect(first.to_str().unwrap()).unwrap_err().to_string();
         assert!(e.contains("00002-of-00002.gguf"), "{e}");
         std::fs::remove_dir_all(dir).unwrap()
+    }
+
+    #[test]
+    #[ignore = "Set TEST_GGUF"]
+    fn reads_a_real_header() {
+        let m = inspect(&std::env::var("TEST_GGUF").unwrap()).unwrap();
+        println!("{m:?} {:?}", m.plans(12., 8., 0));
+        assert!(m.gib > 0.1 && m.trained_context >= 8192 && m.kv_bytes > 1024.);
     }
 }

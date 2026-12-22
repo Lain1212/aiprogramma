@@ -1,0 +1,196 @@
+//! Всё, что зависит от Windows. Вариант для других систем нужен только
+//! для разработки и тестов.
+use anyhow::{Context, Result};
+use std::{
+    fs::{File, Metadata, OpenOptions},
+    io,
+    path::Path,
+    process::{Child, Command},
+};
+
+/// Дочерний процесс вместе со всеми потомками. При уничтожении (и при падении
+/// приложения) Windows закрывает всё дерево.
+pub struct Process {
+    pub child: Child,
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.kill_tree();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use super::*;
+    use std::os::windows::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
+    };
+    use windows_sys::Win32::{
+        Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW},
+        System::{JobObjects::*, Threading::CREATE_NO_WINDOW},
+    };
+
+    impl Process {
+        pub fn spawn(cmd: &mut Command) -> Result<Self> {
+            let child = cmd.creation_flags(CREATE_NO_WINDOW).spawn()?;
+            // Структура владеет процессом до привязки: при ошибке он будет закрыт.
+            let mut process = Self { child, job: None };
+            // SAFETY: безымянный объект задания, владелец один.
+            let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if raw.is_null() {
+                return Err(io::Error::last_os_error().into());
+            }
+            let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+            limit(&job, true)?;
+            // SAFETY: оба дескриптора живы на время вызова.
+            if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.child.as_raw_handle()) }
+                == 0
+            {
+                return Err(io::Error::last_os_error())
+                    .context("Windows не разрешила контролировать процесс");
+            }
+            process.job = Some(job);
+            Ok(process)
+        }
+
+        pub fn kill_tree(&mut self) {
+            // Закрытие последнего дескриптора завершает потомков.
+            self.job = None;
+            let _ = self.child.kill();
+        }
+
+        /// Команда завершилась сама. Программы, которые она открыла, остаются жить.
+        pub fn release(&mut self) {
+            if let Some(job) = self.job.take() {
+                let _ = limit(&job, false);
+            }
+        }
+    }
+
+    fn limit(job: &OwnedHandle, kill: bool) -> Result<()> {
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        if kill {
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        }
+        // SAFETY: размер и класс структуры соответствуют друг другу.
+        if unsafe {
+            SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                size_of_val(&info) as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error().into());
+        }
+        Ok(())
+    }
+
+    pub fn is_link(meta: &Metadata) -> bool {
+        meta.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+    }
+
+    /// Пока файл открыт, другие процессы могут его только читать.
+    pub fn deny_writers(options: &mut OpenOptions) -> &mut OpenOptions {
+        options.share_mode(1)
+    }
+
+    /// В отличие от fs::rename никогда не заменяет существующий файл.
+    pub fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
+        let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+        let (from, to) = (wide(from), wide(to));
+        // SAFETY: строки завершены нулём и живут до конца вызова.
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn shell(script: &str) -> Command {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let mut cmd = Command::new(
+            Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        );
+        cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
+        // Иначе PowerShell 5 отдаёт кириллицу в кодировке старой консоли.
+        cmd.arg(format!(
+            "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$OutputEncoding=[Console]::OutputEncoding;$ProgressPreference='SilentlyContinue'\n{script}"
+        ));
+        cmd
+    }
+
+    pub fn open_path(path: &Path) -> Result<()> {
+        let root = std::env::var_os("SystemRoot").context("Нет SystemRoot")?;
+        let app = if path.is_dir() { "explorer.exe" } else { r"System32\notepad.exe" };
+        Command::new(Path::new(&root).join(app)).arg(path).spawn()?;
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+
+    impl Process {
+        pub fn spawn(cmd: &mut Command) -> Result<Self> {
+            Ok(Self { child: cmd.process_group(0).spawn()? })
+        }
+        pub fn kill_tree(&mut self) {
+            if matches!(self.child.try_wait(), Ok(None)) {
+                let _ = Command::new("/bin/kill")
+                    .args(["-9", &format!("-{}", self.child.id())])
+                    .status();
+            }
+        }
+        pub fn release(&mut self) {}
+    }
+
+    pub fn is_link(meta: &Metadata) -> bool {
+        meta.is_symlink()
+    }
+    pub fn deny_writers(options: &mut OpenOptions) -> &mut OpenOptions {
+        options
+    }
+    pub fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
+        std::fs::hard_link(from, to)?;
+        std::fs::remove_file(from)
+    }
+    pub fn shell(script: &str) -> Command {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", script]);
+        cmd
+    }
+    pub fn open_path(path: &Path) -> Result<()> {
+        Command::new("open").arg(path).spawn().context("open")?;
+        Ok(())
+    }
+}
+
+pub use imp::*;
+
+/// Запись целиком или никак: сбой питания не оставит половину файла.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    use io::Write;
+    let dir = path.parent().context("Нет папки назначения")?;
+    let tmp = dir.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
+    let result = (|| -> io::Result<()> {
+        let mut file = File::create_new(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.with_context(|| format!("Не удалось записать {}", path.display()))
+}

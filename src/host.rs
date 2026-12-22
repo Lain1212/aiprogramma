@@ -1,0 +1,156 @@
+//! Модель глазами приложения: выключена, загружается, готова, упала.
+use crate::{
+    chat::{Delta, Failure, Reply},
+    runtime::{Config, Event, Outbox, Ready, Session},
+};
+use anyhow::Result;
+use serde_json::Value;
+use std::{
+    sync::{Arc, mpsc::Receiver},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Status {
+    Off,
+    Loading(String, Option<f32>),
+    Ready(Ready),
+    Failed(String),
+}
+
+pub enum Signal {
+    Ready,
+    Delta(Delta),
+    Done(Result<Reply, Failure>),
+    Down(String),
+}
+
+pub struct Host {
+    session: Option<Session>,
+    rx: Option<Receiver<Event>>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    pub status: Status,
+    used: Instant,
+    /// Отменённые ответы, хвост которых ещё может прийти.
+    stale: usize,
+    busy: bool,
+}
+
+impl Host {
+    pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self {
+            session: None,
+            rx: None,
+            wake,
+            status: Status::Off,
+            used: Instant::now(),
+            stale: 0,
+            busy: false,
+        }
+    }
+
+    pub fn start(&mut self, config: Config) {
+        self.stop();
+        let wake = self.wake.clone();
+        let (out, rx) = Outbox::new(move || wake());
+        match Session::start(config, out) {
+            Ok(session) => {
+                self.session = Some(session);
+                self.rx = Some(rx);
+                self.status = Status::Loading("Запускаю модель".into(), None);
+            }
+            Err(e) => self.status = Status::Failed(format!("{e:#}")),
+        }
+        self.used = Instant::now();
+    }
+
+    pub fn stop(&mut self) {
+        self.session = None;
+        self.rx = None;
+        self.stale = 0;
+        self.busy = false;
+        self.status = Status::Off;
+    }
+
+    pub fn ready(&self) -> Option<&Ready> {
+        match &self.status {
+            Status::Ready(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    pub fn running(&self) -> bool {
+        self.session.is_some()
+    }
+
+    pub fn ask(&mut self, body: Value) -> Result<()> {
+        self.used = Instant::now();
+        let Some(session) = &mut self.session else { anyhow::bail!("Модель выключена") };
+        session.ask(body)?;
+        self.busy = true;
+        Ok(())
+    }
+
+    /// Запрос ради кэша: ответ никому не нужен.
+    pub fn warm(&mut self, body: Value) {
+        if self.ask(body).is_ok() {
+            self.busy = false;
+            self.stale += 1;
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        if self.busy
+            && let Some(session) = &self.session
+        {
+            session.cancel();
+            self.stale += 1;
+            self.busy = false;
+        }
+    }
+
+    pub fn poll(&mut self) -> Option<Signal> {
+        loop {
+            match self.rx.as_ref()?.try_recv().ok()? {
+                Event::Progress(label, part) => self.status = Status::Loading(label, part),
+                Event::Ready(ready) => {
+                    self.status = Status::Ready(ready);
+                    self.used = Instant::now();
+                    return Some(Signal::Ready);
+                }
+                Event::Delta(_) if self.stale > 0 => (),
+                Event::Done(_) if self.stale > 0 => self.stale -= 1,
+                Event::Delta(delta) => return Some(Signal::Delta(delta)),
+                Event::Done(result) => {
+                    self.busy = false;
+                    self.used = Instant::now();
+                    return Some(Signal::Done(result));
+                }
+                Event::Exited(error) => {
+                    self.stop();
+                    self.status = Status::Failed(error.clone());
+                    return Some(Signal::Down(error));
+                }
+            }
+        }
+    }
+
+    /// Освобождает память, если моделью давно не пользовались.
+    pub fn rest(&mut self, minutes: u32) {
+        let limit = Duration::from_secs(u64::from(minutes) * 60);
+        if minutes > 0 && !self.busy && self.ready().is_some() && self.used.elapsed() > limit {
+            self.stop();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn fake(ready: Ready) -> (Self, Outbox, impl Fn() -> Option<Value>) {
+        let mut host = Self::new(Arc::new(|| ()));
+        let (session, asked) = Session::fake();
+        let (out, rx) = Outbox::new(|| ());
+        host.session = Some(session);
+        host.rx = Some(rx);
+        host.status = Status::Ready(ready);
+        (host, out, asked)
+    }
+}

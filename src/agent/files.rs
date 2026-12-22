@@ -1,0 +1,316 @@
+//! Работа с файлами от имени модели.
+use super::Output;
+use crate::platform::write_atomic;
+use anyhow::{Context, Result, bail, ensure};
+use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1251};
+use std::{
+    fmt::Write,
+    fs,
+    path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+const MAX_FILE: u64 = 20 * 1024 * 1024;
+const MAX_CHARS: usize = 12_000;
+
+/// Полный путь без `..`, переменных и сетевых адресов.
+pub fn resolve(raw: &str, workspace: &Path) -> Result<PathBuf> {
+    let mut text = raw.trim().trim_matches(['"', '\'']).to_owned();
+    ensure!(!text.is_empty() && !text.contains('\0'), "Не указан путь");
+    if text == "~" || text.starts_with("~/") || text.starts_with("~\\") {
+        text.replace_range(..1, &super::policy::home().to_string_lossy());
+    }
+    while let Some(start) = text.find('%') {
+        let end = text[start + 1..].find('%').map(|i| start + 1 + i);
+        let value = end.and_then(|end| std::env::var(&text[start + 1..end]).ok());
+        match (end, value) {
+            (Some(end), Some(value)) if !value.contains('%') => {
+                text.replace_range(start..=end, &value)
+            }
+            _ => break,
+        }
+    }
+    // Обращение к чужому серверу выдаёт ему учётные данные Windows.
+    ensure!(
+        !text.starts_with("\\\\") && !text.starts_with("//"),
+        "Сетевые пути не поддерживаются"
+    );
+    if cfg!(windows) {
+        ensure!(!text.chars().skip(2).any(|c| c == ':'), "Некорректный путь");
+    }
+    let full = std::path::absolute(workspace.join(&text))?;
+    let mut clean = PathBuf::new();
+    for part in full.components() {
+        match part {
+            Component::ParentDir => {
+                clean.pop();
+            }
+            Component::CurDir => (),
+            other => clean.push(other),
+        }
+    }
+    Ok(clean)
+}
+
+fn load(path: &Path) -> Result<Vec<u8>> {
+    let meta = fs::metadata(path).with_context(|| format!("Нет файла {}", path.display()))?;
+    ensure!(meta.is_file(), "{} — не файл. Для папок есть list_files", path.display());
+    ensure!(meta.len() <= MAX_FILE, "Файл слишком большой: {} МБ", meta.len() / 1_048_576);
+    fs::read(path).with_context(|| format!("Не удалось прочитать {}", path.display()))
+}
+
+fn decode(bytes: &[u8]) -> Result<(String, &'static Encoding, bool)> {
+    if let Some((encoding, _)) = Encoding::for_bom(bytes) {
+        return Ok((encoding.decode(bytes).0.into_owned(), encoding, true));
+    }
+    if let Ok(text) = std::str::from_utf8(bytes)
+        && !text.contains('\0')
+    {
+        return Ok((text.to_owned(), UTF_8, false));
+    }
+    ensure!(!bytes.contains(&0), "Это не текстовый файл");
+    let (text, _, bad) = WINDOWS_1251.decode(bytes);
+    ensure!(!bad, "Не удалось определить кодировку файла");
+    Ok((text.into_owned(), WINDOWS_1251, false))
+}
+
+fn encode(text: &str, encoding: &'static Encoding, bom: bool) -> Result<Vec<u8>> {
+    if encoding == UTF_16LE || encoding == UTF_16BE {
+        let little = encoding == UTF_16LE;
+        let units = std::iter::once(0xFEFF).chain(text.encode_utf16());
+        return Ok(units
+            .flat_map(|u| if little { u.to_le_bytes() } else { u.to_be_bytes() })
+            .collect());
+    }
+    if encoding == WINDOWS_1251 {
+        let (bytes, _, lost) = encoding.encode(text);
+        // Символов вроде эмодзи в этой кодировке нет: переводим файл в UTF-8.
+        return Ok(if lost { text.as_bytes().to_vec() } else { bytes.into_owned() });
+    }
+    let mut out = if bom { b"\xEF\xBB\xBF".to_vec() } else { Vec::new() };
+    out.extend(text.as_bytes());
+    Ok(out)
+}
+
+pub fn is_image(path: &Path) -> bool {
+    path.extension().is_some_and(|x| {
+        ["png", "jpg", "jpeg"].iter().any(|e| x.eq_ignore_ascii_case(e))
+    })
+}
+
+pub fn read(path: &Path, from: usize, count: usize) -> Result<Output> {
+    let bytes = load(path)?;
+    if is_image(path) {
+        return Ok(Output {
+            text: format!("Картинка {}", path.display()),
+            image: Some(crate::images::shrink(&bytes)?),
+            ..Output::default()
+        });
+    }
+    let (text, ..) = decode(&bytes)?;
+    let total = text.lines().count();
+    let from = from.max(1);
+    let mut body = String::new();
+    let mut last = from - 1;
+    for line in text.lines().skip(from - 1).take(count.clamp(1, 2000)) {
+        if !body.is_empty() && body.len() + line.len() > MAX_CHARS * 2 {
+            break;
+        }
+        body.push_str(&crate::text::clip(line, MAX_CHARS));
+        body.push('\n');
+        last += 1;
+    }
+    let mut out = format!("{} · строки {}–{} из {total}\n", path.display(), from.min(last), last);
+    out.push_str(&body);
+    if last < total {
+        let _ = write!(out, "[дальше: from_line={}]", last + 1);
+    }
+    Ok(Output::text(out))
+}
+
+pub fn write(path: &Path, content: &str) -> Result<Output> {
+    ensure!(!path.is_dir(), "{} — это папка", path.display());
+    let existed = path.exists();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("Не удалось создать {}", parent.display()))?;
+    }
+    write_atomic(path, content.as_bytes())?;
+    Ok(Output::text(format!(
+        "{} {} · строк: {}",
+        if existed { "Перезаписан" } else { "Создан" },
+        path.display(),
+        content.lines().count()
+    )))
+}
+
+pub fn edit(path: &Path, old: &str, new: &str, all: bool) -> Result<Output> {
+    let (text, encoding, bom) = decode(&load(path)?)?;
+    ensure!(!old.is_empty(), "Пустой old_text. Для нового файла есть write_file");
+    // Модель всегда пишет \n, а файлы Windows часто хранят \r\n.
+    let windows = text.contains("\r\n");
+    let fix = |s: &str| {
+        let s = s.replace("\r\n", "\n");
+        if windows { s.replace('\n', "\r\n") } else { s }
+    };
+    let (old, new) = (fix(old), fix(new));
+    let found = text.matches(&old).count();
+    if found == 0 {
+        bail!("Такого текста в файле нет. Прочитай файл ещё раз и скопируй фрагмент точно")
+    }
+    ensure!(
+        found == 1 || all,
+        "Фрагмент встречается {found} раз. Добавь соседние строки или all=true"
+    );
+    ensure!(old != new, "Новый текст совпадает со старым");
+    write_atomic(path, &encode(&text.replace(&old, &new), encoding, bom)?)?;
+    Ok(Output::text(format!("Изменён {} · замен: {found}", path.display())))
+}
+
+fn size(bytes: u64) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} Б"),
+        1024..1_048_576 => format!("{} КБ", bytes / 1024),
+        1_048_576..1_073_741_824 => format!("{:.1} МБ", bytes as f64 / 1_048_576.),
+        _ => format!("{:.1} ГБ", bytes as f64 / 1_073_741_824.),
+    }
+}
+
+pub fn list(path: &Path, find: &str, cancel: &AtomicBool) -> Result<Output> {
+    ensure!(path.is_dir(), "Нет папки {}", path.display());
+    let find = find.trim().trim_matches('*').to_lowercase();
+    let mut rows = Vec::new();
+    let mut pending = vec![(path.to_owned(), 0)];
+    let mut seen = 0;
+    while let Some((dir, depth)) = pending.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if depth == 0 => return Err(e).context("Нет доступа к папке"),
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            ensure!(!cancel.load(Ordering::Acquire), "Остановлено");
+            seen += 1;
+            let Ok(meta) = entry.path().symlink_metadata() else { continue };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if find.is_empty() || name.to_lowercase().contains(&find) {
+                let shown = entry.path();
+                let shown = shown.strip_prefix(path).unwrap_or(&shown).display().to_string();
+                rows.push((!meta.is_dir(), shown, meta.len()));
+            }
+            // Ссылки не обходим: они могут замкнуться в кольцо.
+            if !find.is_empty() && meta.is_dir() && !crate::platform::is_link(&meta) && depth < 8 {
+                pending.push((entry.path(), depth + 1));
+            }
+        }
+        if rows.len() >= 1000 || seen > 200_000 {
+            break;
+        }
+    }
+    rows.sort();
+    let mut out = format!("{} · найдено: {}\n", path.display(), rows.len());
+    for (i, (file, name, bytes)) in rows.iter().enumerate() {
+        if i == 300 || out.len() > MAX_CHARS {
+            out.push_str("[список сокращён, уточни find]");
+            break;
+        }
+        if *file {
+            let _ = writeln!(out, "{name} · {}", size(*bytes));
+        } else {
+            let _ = writeln!(out, "{name}{}", std::path::MAIN_SEPARATOR);
+        }
+    }
+    Ok(Output::text(out))
+}
+
+pub fn relocate(from: &Path, to: &Path) -> Result<Output> {
+    ensure!(from.exists(), "Нет {}", from.display());
+    let to = if to.is_dir() { to.join(from.file_name().context("Нет имени")?) } else { to.into() };
+    ensure!(!to.exists(), "{} уже существует", to.display());
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if fs::rename(from, &to).is_err() {
+        // На другой диск можно только скопировать.
+        ensure!(from.is_file(), "Не удалось переместить папку. Возможно, она занята");
+        fs::copy(from, &to).context("Не удалось скопировать файл")?;
+        fs::remove_file(from).context("Файл скопирован, но исходный удалить не удалось")?;
+    }
+    Ok(Output::text(format!("Перемещено в {}", to.display())))
+}
+
+pub fn delete(path: &Path) -> Result<Output> {
+    ensure!(path.symlink_metadata().is_ok(), "Нет {}", path.display());
+    ensure!(path.parent().is_some_and(|p| p.parent().is_some()), "Корневые папки удалять нельзя");
+    trash::delete(path).map_err(|e| anyhow::anyhow!("Не удалось отправить в корзину: {e}"))?;
+    Ok(Output::text(format!("{} в корзине", path.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("Файлы {}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn paths_are_absolute_without_tricks() {
+        let work = std::env::temp_dir();
+        assert_eq!(resolve("a/../b.txt", &work).unwrap(), work.join("b.txt"));
+        assert_eq!(resolve("\"b.txt\"", &work).unwrap(), work.join("b.txt"));
+        assert!(resolve("~/x", &work).unwrap().starts_with(super::super::policy::home()));
+        for bad in ["", "\\\\server\\share", "//server/share", "\\\\.\\PhysicalDrive0"] {
+            assert!(resolve(bad, &work).is_err(), "{bad}");
+        }
+        assert!(resolve("50% готово.txt", &work).unwrap().ends_with("50% готово.txt"));
+    }
+
+    #[test]
+    fn edit_keeps_encoding_and_line_endings() {
+        let dir = dir();
+        let path = dir.join("старый.txt");
+        fs::write(&path, WINDOWS_1251.encode("раз\r\nдва\r\nтри").0).unwrap();
+        assert!(read(&path, 1, 100).unwrap().text.contains("два"));
+        edit(&path, "раз\nдва", "раз\nДВА", false).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), WINDOWS_1251.encode("раз\r\nДВА\r\nтри").0.as_ref());
+        let wide = encode("a\r\nb", UTF_16LE, true).unwrap();
+        fs::write(&path, &wide).unwrap();
+        edit(&path, "b", "я", false).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), encode("a\r\nя", UTF_16LE, true).unwrap());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn edit_needs_one_exact_place() {
+        let dir = dir();
+        let path = dir.join("a.rs");
+        write(&path, "x = 1\nx = 1\n").unwrap();
+        assert!(edit(&path, "x = 1", "x = 2", false).unwrap_err().to_string().contains("2 раз"));
+        assert!(edit(&path, "y", "z", false).is_err());
+        edit(&path, "x = 1", "x = 2", true).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "x = 2\nx = 2\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reading_is_paged_and_listing_searches_deep() {
+        let dir = dir();
+        let text: String = (1..=50).map(|i| format!("строка {i}\n")).collect();
+        write(&dir.join("sub/deep/Notes.txt"), &text).unwrap();
+        let page = read(&dir.join("sub/deep/Notes.txt"), 11, 10).unwrap().text;
+        assert!(page.contains("строки 11–20 из 50") && page.contains("from_line=21"));
+        assert!(!page.contains("строка 21"));
+        let stop = AtomicBool::new(false);
+        assert!(list(&dir, "", &stop).unwrap().text.contains("sub"));
+        assert!(list(&dir, "*notes*", &stop).unwrap().text.contains("Notes.txt"));
+        fs::write(dir.join("b.bin"), [0, 159, 146, 150]).unwrap();
+        assert!(read(&dir.join("b.bin"), 1, 10).is_err());
+        relocate(&dir.join("b.bin"), &dir.join("sub")).unwrap();
+        assert!(dir.join("sub/b.bin").is_file());
+        assert!(relocate(&dir.join("sub/b.bin"), &dir.join("sub/deep/Notes.txt")).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

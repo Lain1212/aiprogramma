@@ -73,6 +73,7 @@ if ($signature -ne 'Valid' -and !($release.unsigned -and $signature -eq 'NotSign
 }
 Copy-Item -LiteralPath $Exe -Destination "$app/LocalPC-Agent.exe"
 Copy-Item -LiteralPath "$repo/README.md" -Destination $app
+Copy-Item -LiteralPath "$repo/DESIGN.md" -Destination $app
 $notices = (New-Item -ItemType Directory -Path "$app/third_party/qwen" -Force).FullName
 foreach ($part in 'LICENSE','LICENSE-CUA.txt','LICENSE-MPL-2.0.txt','NOTICE','NOTICE-NATIVE-RUNTIME.md','README.md','release.json') {
     Copy-Item -LiteralPath "$repo/third_party/qwen/$part" -Destination $notices

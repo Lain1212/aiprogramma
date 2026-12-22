@@ -423,7 +423,7 @@ fn auto_requires_window_consent_then_rechecks_before_input() -> Result<()> {
             action(json!({"op":"type_text","window_id":87,"text":"ok","element_index":12}));
         cmd.bind_observation(Some(&desktop.last.as_ref().unwrap().id));
         assert_eq!(
-            desktop.prepare(&cmd, Approval::CheckAuto)?,
+            desktop.prepare(&cmd, Approval::Check)?,
             Some(Consent::OfferWindow)
         );
         assert!(d.calls.iter().all(|(name, _)| name != "type_text"));
@@ -461,18 +461,18 @@ fn auto_denies_stale_duplicate_and_other_windows() -> Result<()> {
     let mut cmd = action(json!({"op":"type_text","text":"ok","window_id":87}));
     cmd.bind_observation(Some(&desktop.last.as_ref().unwrap().id));
     desktop.prepare(&cmd, Approval::GrantWindow)?;
-    assert_eq!(desktop.prepare(&cmd, Approval::CheckAuto)?, None);
+    assert_eq!(desktop.prepare(&cmd, Approval::Check)?, None);
     desktop.uncertain_input = Some("ok".into());
     assert_eq!(
-        desktop.prepare(&cmd, Approval::CheckAuto)?,
+        desktop.prepare(&cmd, Approval::Check)?,
         Some(Consent::Once)
     );
-    assert!(!desktop.auto_active());
+    assert!(!desktop.grant.is_some());
     desktop.uncertain_input = None;
     desktop.prepare(&cmd, Approval::GrantWindow)?;
     desktop.last.as_mut().unwrap().window.pid += 1;
     assert_eq!(
-        desktop.prepare(&cmd, Approval::CheckAuto)?,
+        desktop.prepare(&cmd, Approval::Check)?,
         Some(Consent::OfferWindow)
     );
     assert!(
@@ -536,7 +536,7 @@ fn native_calc_auto_policy() -> Result<()> {
     let first =
         candidate(json!({"op":"type_text","text":"Товар\nЧай\nКофе\nКакао\n","foreground":true}));
     ensure!(
-        desktop.prepare(&first, Approval::CheckAuto)? == Some(Consent::OfferWindow),
+        desktop.prepare(&first, Approval::Check)? == Some(Consent::OfferWindow),
         "No grant"
     );
     desktop.prepare(&first, Approval::GrantWindow)?;
@@ -547,7 +547,7 @@ fn native_calc_auto_policy() -> Result<()> {
     ] {
         ensure!(
             desktop
-                .prepare(&candidate(action), Approval::CheckAuto)?
+                .prepare(&candidate(action), Approval::Check)?
                 .is_none(),
             "Extra prompt"
         );
@@ -556,13 +556,13 @@ fn native_calc_auto_policy() -> Result<()> {
     if state.surface["screenshot_width"] == 1568 && state.surface["screenshot_height"] == 849 {
         let click = candidate(json!({"op":"click","x":120,"y":155,"foreground":true}));
         ensure!(
-            desktop.prepare(&click, Approval::CheckAuto)?.is_none(),
+            desktop.prepare(&click, Approval::Check)?.is_none(),
             "B1 was rejected"
         );
         eprintln!("Verified B1 on a live Calc window");
     }
     let save = candidate(json!({"op":"press_key","key":"ctrl+s"}));
-    ensure!(desktop.prepare(&save, Approval::CheckAuto)? == Some(Consent::Once));
+    ensure!(desktop.prepare(&save, Approval::Check)? == Some(Consent::Once));
     Ok(())
 }
 
@@ -611,7 +611,7 @@ fn native_calc_auto_navigation() -> Result<()> {
         command.bind_observation(Some(
             &desktop.last.as_ref().context("missing observation")?.id,
         ));
-        let consent = desktop.prepare(&command, Approval::CheckAuto)?;
+        let consent = desktop.prepare(&command, Approval::Check)?;
         if i == 0 {
             ensure!(
                 consent == Some(Consent::OfferWindow),
@@ -625,17 +625,17 @@ fn native_calc_auto_navigation() -> Result<()> {
         eprintln!(
             "Calc {key} received screenshot={} auto={}",
             outcome.image.is_some(),
-            desktop.auto_active()
+            desktop.grant.is_some()
         );
         ensure!(
-            desktop.auto_active() && outcome.image.is_some(),
+            desktop.grant.is_some() && outcome.image.is_some(),
             "disconnected"
         );
     }
     let mut save = action(json!({"op":"press_key","window_id":id,"key":"ctrl+s"}));
     save.bind_observation(Some(&desktop.last.as_ref().unwrap().id));
     ensure!(
-        desktop.prepare(&save, Approval::CheckAuto)? == Some(Consent::Once),
+        desktop.prepare(&save, Approval::Check)? == Some(Consent::Once),
         "unexpected save"
     );
     Ok(())

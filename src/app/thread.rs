@@ -1,0 +1,380 @@
+//! Переписка: сообщения, действия помощника, вопросы пользователю.
+use super::{App, theme};
+use crate::{
+    agent::{Decision, Question, State},
+    storage::{ChatMessage, Outcome, Role, ToolCall},
+};
+use egui::{
+    Align, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Ui, vec2,
+};
+use egui_phosphor::regular as icon;
+
+enum Act {
+    Retry,
+    Decide(Decision),
+}
+
+impl App {
+    pub(super) fn chat_page(&mut self, ctx: &egui::Context) {
+        self.header(ctx);
+        self.composer(ctx);
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::BACK)).show(ctx, |ui| {
+            if self.current.messages.is_empty() {
+                self.welcome(ui);
+            } else {
+                self.messages(ui);
+            }
+        });
+    }
+
+    fn welcome(&mut self, ui: &mut Ui) {
+        ui.add_space(ui.available_height() * 0.36);
+        ui.vertical_centered(|ui| {
+            if self.settings.model_path.is_empty() {
+                ui.label(theme::title("Осталось выбрать модель", 26.));
+                ui.label(theme::weak("Она скачается один раз и будет работать без интернета."));
+                ui.add_space(10.);
+                if theme::primary(ui, "Выбрать модель").clicked() {
+                    self.page = super::Page::Models;
+                }
+            } else {
+                ui.label(theme::title("Чем помочь?", 26.));
+            }
+        });
+    }
+
+    fn messages(&mut self, ui: &mut Ui) {
+        let mut act = None;
+        let id = self.current.id.clone();
+        ScrollArea::vertical()
+            .id_salt(&id)
+            .auto_shrink(false)
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                ui.add_space(18.);
+                theme::column(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.;
+                    let count = self.current.messages.len();
+                    for index in 0..count {
+                        self.sized(ui, index, count, &mut act);
+                    }
+                    if self.working_here() {
+                        self.activity(ui, &mut act);
+                    }
+                });
+                ui.add_space(24.);
+            });
+        match act {
+            Some(Act::Retry) => self.retry(),
+            Some(Act::Decide(decision)) => {
+                self.with_agent(|a, chat, env| a.decide(chat, env, decision));
+                self.dirty.get_or_insert_with(std::time::Instant::now);
+            }
+            None => (),
+        }
+    }
+
+    /// Сообщения за пределами экрана не раскладываются заново: в длинном
+    /// чате это экономит процессор на каждом слове ответа.
+    fn sized(&mut self, ui: &mut Ui, index: usize, count: usize, act: &mut Option<Act>) {
+        let width = ui.available_width();
+        let top = ui.cursor().top();
+        if index + 2 < count
+            && let Some((w, h)) = self.heights.get(&index)
+            && *w == width
+        {
+            let clip = ui.clip_rect();
+            if top + h < clip.top() - 300. || top > clip.bottom() + 300. {
+                ui.allocate_space(vec2(width, *h));
+                return;
+            }
+        }
+        let response = ui.scope(|ui| {
+            ui.push_id(index, |ui| self.message(ui, index, count, act));
+        });
+        self.heights.insert(index, (width, response.response.rect.height()));
+    }
+
+    fn message(&mut self, ui: &mut Ui, index: usize, count: usize, act: &mut Option<Act>) {
+        let message = &self.current.messages[index];
+        match message.role {
+            Role::User => self.user(ui, index),
+            Role::Assistant => {
+                let live = index + 1 == count && self.working_here();
+                self.assistant(ui, index, index + 1 == count, live, act)
+            }
+            Role::Tool => self.tool(ui, index),
+            Role::System => (),
+        }
+    }
+
+    fn user(&mut self, ui: &mut Ui, index: usize) {
+        let images = self.current.messages[index].images.clone();
+        ui.add_space(14.);
+        ui.with_layout(Layout::top_down(Align::Max), |ui| {
+            for name in &images {
+                self.picture(ui, name, vec2(320., 220.));
+            }
+            let text = &self.current.messages[index].content;
+            if !text.is_empty() {
+                // Пузырь по ширине текста, но не шире четырёх пятых колонки.
+                let galley = egui::WidgetText::from(text.as_str()).into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Wrap),
+                    ui.available_width() * 0.8 - 28.,
+                    egui::TextStyle::Body,
+                );
+                Frame::new()
+                    .fill(theme::RAISED)
+                    .corner_radius(CornerRadius::same(16))
+                    .inner_margin(Margin::symmetric(14, 9))
+                    .show(ui, |ui| ui.label(galley));
+            }
+        });
+        ui.add_space(12.);
+    }
+
+    fn assistant(
+        &mut self,
+        ui: &mut Ui,
+        index: usize,
+        last: bool,
+        live: bool,
+        act: &mut Option<Act>,
+    ) {
+        let message = &self.current.messages[index];
+        if !message.thinking.is_empty() {
+            let busy = live && message.content.is_empty();
+            let title = if busy { "Размышляю…" } else { "Размышления" };
+            fold(ui, icon::BRAIN, title, theme::WEAK, |ui| {
+                ui.label(theme::weak(message.thinking.trim()));
+            });
+        }
+        if !message.content.is_empty() {
+            super::markdown::show(ui, &message.content);
+        }
+        if let Some(notice) = &message.notice {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icon::INFO).color(theme::WARN));
+                ui.label(theme::weak(notice));
+            });
+        }
+        if !live && message.calls.is_empty() && (!message.content.is_empty() || last) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.;
+                if !message.content.is_empty()
+                    && theme::quiet(ui, icon::COPY, "Скопировать").clicked()
+                {
+                    ui.ctx().copy_text(message.content.clone());
+                }
+                if last
+                    && self.agent.idle()
+                    && theme::quiet(ui, icon::ARROW_CLOCKWISE, "Ответить заново").clicked()
+                {
+                    *act = Some(Act::Retry);
+                }
+            });
+        }
+    }
+
+    fn call_of(&self, index: usize) -> Option<&ToolCall> {
+        let id = &self.current.messages[index].tool.as_ref()?.call_id;
+        self.current.messages[..index]
+            .iter()
+            .rev()
+            .take(20)
+            .flat_map(|m| &m.calls)
+            .find(|c| c.id == *id)
+    }
+
+    fn tool(&mut self, ui: &mut Ui, index: usize) {
+        let message: &ChatMessage = &self.current.messages[index];
+        let Some(result) = &message.tool else { return };
+        let (mark, color) = match result.outcome {
+            Outcome::Ok => (icon::CHECK, theme::GOOD),
+            Outcome::Failed => (icon::WARNING, theme::WARN),
+            Outcome::Denied => (icon::PROHIBIT, theme::WEAK),
+        };
+        let images = message.images.clone();
+        let arguments = self.call_of(index).map(|c| pretty(&c.arguments));
+        let content = message.content.clone();
+        let title = result.title.clone();
+        fold(ui, mark, &title, color, |ui| {
+            if let Some(text) = arguments.filter(|a| !a.is_empty()) {
+                code(ui, "Запрос", &text);
+            }
+            for name in &images {
+                self.picture(ui, name, vec2(560., 360.));
+            }
+            code(ui, "Результат", content.trim());
+        });
+    }
+
+    pub(super) fn picture(&mut self, ui: &mut Ui, name: &str, max: egui::Vec2) {
+        if !self.pictures.contains_key(name) {
+            let decoded = self
+                .store
+                .image_path(name)
+                .and_then(|p| std::fs::read(p).ok())
+                .and_then(|bytes| image::load_from_memory(&bytes).ok());
+            let Some(decoded) = decoded else {
+                ui.label(theme::weak("Картинка не найдена"));
+                return;
+            };
+            let rgba = decoded.thumbnail(1120, 1120).to_rgba8();
+            let size = [rgba.width() as usize, rgba.height() as usize];
+            let pixels = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+            let texture = ui.ctx().load_texture(name, pixels, egui::TextureOptions::LINEAR);
+            self.pictures.insert(name.to_owned(), texture);
+        }
+        if let Some(texture) = self.pictures.get(name) {
+            let image = egui::Image::new(texture)
+                .fit_to_exact_size(fit(texture.size_vec2(), max))
+                .corner_radius(CornerRadius::same(10));
+            let response = ui.add(image.sense(Sense::click())).on_hover_text("Открыть");
+            if response.clicked()
+                && let Some(path) = self.store.image_path(name)
+            {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(format!("file://{}", path.display())));
+            }
+        }
+    }
+
+    /// Чем помощник занят прямо сейчас.
+    fn activity(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        let started = self
+            .current
+            .messages
+            .last()
+            .is_some_and(|m| m.role == Role::Assistant && !m.content.is_empty());
+        let text = match &self.agent.state {
+            State::Idle => return,
+            State::Asking(question) => return ask(ui, question, act),
+            State::Waiting => match &self.agent.host.status {
+                crate::host::Status::Loading(label, Some(part)) => {
+                    format!("{label} · {:.0}%", part * 100.)
+                }
+                crate::host::Status::Loading(label, None) => label.clone(),
+                _ => "Запускаю модель".into(),
+            },
+            State::Thinking { tool: Some(_), .. } => "Готовлю действие".into(),
+            State::Thinking { reading: Some(part), .. } if *part < 0.98 => {
+                format!("Читаю · {:.0}%", part * 100.)
+            }
+            State::Thinking { .. } if started => return,
+            State::Thinking { .. } => "Думаю".into(),
+            State::Working(title) => title.clone(),
+        };
+        ui.add_space(4.);
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(14.).color(theme::WEAK));
+            ui.label(theme::weak(text));
+        });
+        if self.agent.shortcut() {
+            ui.label(theme::weak("Ctrl+Alt+F8 остановит управление из любой программы").size(12.));
+        }
+    }
+}
+
+fn fit(size: egui::Vec2, max: egui::Vec2) -> egui::Vec2 {
+    size * (max.x / size.x).min(max.y / size.y).min(1.)
+}
+
+fn pretty(arguments: &str) -> String {
+    let Ok(serde_json::Value::Object(fields)) = serde_json::from_str(arguments) else {
+        return arguments.to_owned();
+    };
+    fields
+        .iter()
+        .map(|(key, value)| match value.as_str() {
+            Some(text) if text.contains('\n') => format!("{key}:\n{text}"),
+            Some(text) => format!("{key}: {text}"),
+            None => format!("{key}: {value}"),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Строка, которая раскрывается по нажатию.
+fn fold(ui: &mut Ui, mark: &str, title: &str, color: egui::Color32, body: impl FnOnce(&mut Ui)) {
+    let id = ui.id().with(title);
+    let mut open = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+    let response = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 7.;
+            ui.label(RichText::new(mark).color(color).size(15.));
+            let text = theme::weak(title).size(14.);
+            ui.add(egui::Label::new(text).truncate().selectable(false));
+            ui.label(theme::weak(theme::chevron(open)).size(11.));
+        })
+        .response
+        .interact(Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(id, open));
+    }
+    if open {
+        Frame::new()
+            .stroke(Stroke::new(1_f32, theme::LINE))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                body(ui)
+            });
+    }
+}
+
+fn code(ui: &mut Ui, title: &str, text: &str) {
+    ui.label(theme::weak(title).size(12.));
+    ScrollArea::vertical().id_salt(title).max_height(260.).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(text).monospace().size(12.5));
+    });
+}
+
+fn ask(ui: &mut Ui, question: &Question, act: &mut Option<Act>) {
+    ui.add_space(8.);
+    let border = if question.danger.is_some() { theme::BAD } else { theme::LINE };
+    theme::card().stroke(Stroke::new(1_f32, border)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(theme::title("Разрешить действие?", 16.));
+        if let Some(why) = question.danger {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icon::WARNING).color(theme::BAD));
+                ui.label(RichText::new(why).color(theme::BAD));
+            });
+        }
+        if !question.detail.contains(&question.title) {
+            ui.label(&question.title);
+        }
+        if question.detail != question.title {
+            Frame::new()
+                .fill(theme::SIDE)
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ScrollArea::vertical().max_height(220.).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(&question.detail).monospace().size(12.5));
+                    });
+                });
+        }
+        ui.add_space(4.);
+        ui.horizontal_wrapped(|ui| {
+            if theme::primary(ui, "Разрешить").clicked() {
+                *act = Some(Act::Decide(Decision::Once));
+            }
+            if question.danger.is_none() {
+                let more = if question.window { "Разрешить в этом окне" } else { "До конца задачи" };
+                if theme::second(ui, more).clicked() {
+                    *act = Some(Act::Decide(Decision::More));
+                }
+            }
+            if theme::second(ui, "Отклонить").clicked() {
+                *act = Some(Act::Decide(Decision::Deny));
+            }
+        });
+    });
+}

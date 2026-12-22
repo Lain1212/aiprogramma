@@ -87,17 +87,17 @@ fn hold(driver: &mut dyn Rpc, window: &Window, key: &str, ms: u64) -> Result<Val
 fn recheck_element(before: &Snapshot, now: &Snapshot, index: u32, args: &mut Value) -> Result<()> {
     ensure!(
         !before.degraded && !now.degraded && before.driver_id.is_some() && now.driver_id.is_some(),
-        "Нет надёжной привязки UIA. Запроси screenshot окна"
+        "Нет надёжной привязки UIA. Вызови look"
     );
     let old = before
         .element(index)
         .context("Элемента нет в исходном дереве")?;
     let fresh = now
         .element(index)
-        .context("Элемент исчез. Обнови inspect")?;
+        .context("Элемент исчез. Вызови look")?;
     ensure!(
         fresh == old && fresh["enabled"] != false,
-        "Элемент изменился или недоступен. Обнови inspect"
+        "Элемент изменился или недоступен. Вызови look"
     );
     let mut parent = old["parent_index"].as_u64();
     for _ in 0..32 {
@@ -110,7 +110,7 @@ fn recheck_element(before: &Snapshot, now: &Snapshot, index: u32, args: &mut Val
             .context("Не удалось проверить родительский элемент")?;
         ensure!(
             Some(ancestor) == now.element(p),
-            "Окружение элемента изменилось. Обнови inspect"
+            "Окружение элемента изменилось. Вызови look"
         );
         parent = ancestor["parent_index"].as_u64();
     }
@@ -125,7 +125,7 @@ fn recheck_pixels(before: &Snapshot, now: &Snapshot, points: &[(u32, u32)]) -> R
         let bytes = snapshot
             .image
             .as_ref()
-            .context("Нужен screenshot этого окна, не всего экрана")?;
+            .context("Нужен look с window_id, а не снимок всего экрана")?;
         Ok(image::load_from_memory_with_format(
             bytes,
             image::ImageFormat::Png,
@@ -136,7 +136,7 @@ fn recheck_pixels(before: &Snapshot, now: &Snapshot, points: &[(u32, u32)]) -> R
     let (w, h) = current.dimensions();
     ensure!(
         (w, h) == previous.dimensions(),
-        "Изменился размер снимка. Повтори screenshot"
+        "Изменился размер снимка. Вызови look ещё раз"
     );
     for &(x, y) in points {
         ensure!(x < w && y < h, "Точка вне снимка окна {w}×{h}");
@@ -144,7 +144,7 @@ fn recheck_pixels(before: &Snapshot, now: &Snapshot, points: &[(u32, u32)]) -> R
             for col in x.saturating_sub(12)..w.min(x.saturating_add(13)) {
                 ensure!(
                     previous.get_pixel(col, row) == current.get_pixel(col, row),
-                    "Область действия изменилась. Повтори screenshot"
+                    "Область действия изменилась. Вызови look ещё раз"
                 );
             }
         }
@@ -217,7 +217,7 @@ fn dispatch(
                         role,
                         "Edit" | "Document" | "ComboBox" | "Spinner" | "TextBox" | "DataItem"
                     ),
-                    "Элемент {i} с ролью {role} не является полем ввода. Обнови inspect и найди Edit"
+                    "Элемент {i} с ролью {role} не является полем ввода. Вызови look и найди Edit"
                 );
             }
             args["text"] = json!(text);
@@ -375,7 +375,7 @@ impl Desktop {
         };
         ensure!(
             before.window.id == id && before.id == *token,
-            "Устаревший snapshot_id или другое окно. Повтори inspect"
+            "Снимок устарел или это другое окно. Вызови look"
         );
         let window = state::resolve(driver, Some(id))?;
         window.check_target()?;
@@ -385,7 +385,7 @@ impl Desktop {
                 && window.app == before.window.app
                 && window.title == before.window.title
                 && window.bounds == before.window.bounds,
-            "Окно изменилось или свёрнуто. Перепроверь list_windows и inspect"
+            "Окно изменилось или свёрнуто. Вызови list_windows и look"
         );
         let image = before.image.is_some();
         let now = Snapshot::capture(driver, window, image)?;
@@ -395,7 +395,7 @@ impl Desktop {
                     && !now.degraded
                     && before.driver_id.is_some()
                     && now.driver_id.is_some()),
-            "Нет надёжного наблюдения окна. Сначала запроси screenshot окна"
+            "Нет надёжного наблюдения окна. Сначала вызови look с window_id"
         );
         if matches!(
             action,
@@ -413,7 +413,7 @@ impl Desktop {
         ) {
             ensure!(
                 before.elements == now.elements,
-                "Состояние ввода изменилось. Обнови inspect"
+                "Состояние ввода изменилось. Вызови look"
             );
         }
         if self.grant.is_some() {
@@ -445,7 +445,7 @@ impl Desktop {
         // delivery. Always read back from the same HWND and owning process.
         thread::sleep(Duration::from_millis(120));
         let window = state::resolve(driver, Some(id))
-            .context("После ввода окно недоступно. Запроси list_windows")?;
+            .context("После ввода окно недоступно. Вызови list_windows")?;
         ensure!(
             window.pid == before.window.pid && window.app == before.window.app,
             "После ввода изменился владелец окна"

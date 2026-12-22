@@ -1,0 +1,548 @@
+//! Инструменты модели: описание, разбор вызова, уровень риска, запуск.
+use super::{
+    Output, files,
+    policy::{self, Places, Risk},
+    shell,
+};
+use crate::{
+    computer::{Button, DesktopAction, Direction},
+    storage::{Mode, ToolCall},
+};
+use anyhow::{Result, anyhow};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tool {
+    Command { command: String, dir: PathBuf, seconds: u64 },
+    Read { path: PathBuf, from: usize, lines: usize },
+    Write { path: PathBuf, content: String },
+    Edit { path: PathBuf, old: String, new: String, all: bool },
+    List { path: PathBuf, find: String },
+    Move { from: PathBuf, to: PathBuf },
+    Delete { path: PathBuf },
+    Remember { note: String },
+    /// Программа из меню «Пуск», которой нет среди известных драйверу.
+    Open { name: String },
+    Desktop(DesktopAction),
+}
+
+fn function(name: &str, about: &str, fields: Value, required: &[&str]) -> Value {
+    json!({"type":"function","function":{"name":name,"description":about,
+        "parameters":{"type":"object","properties":fields,"required":required}}})
+}
+
+pub fn schemas(mode: Mode) -> Vec<Value> {
+    let s = |about: &str| json!({"type":"string","description":about});
+    let n = |about: &str| json!({"type":"integer","description":about});
+    let b = |about: &str| json!({"type":"boolean","description":about});
+    let mut all = vec![function(
+        "remember",
+        "Запомнить факт о пользователе или его просьбу на будущее. Только важное и надолго",
+        json!({"note":s("Один короткий факт")}),
+        &["note"],
+    )];
+    if mode == Mode::Chat {
+        return all;
+    }
+    let window = "ID окна из list_windows или последнего look";
+    let element = "Номер element_index из последнего look. Надёжнее координат";
+    let front = "true, только если обычный ввод не сработал";
+    let shell = if cfg!(windows) { "PowerShell" } else { "sh" };
+    all.extend([
+        function(
+            "run_command",
+            &format!("Выполнить команду {shell} и получить вывод. Не для окон и не для ожидания ввода"),
+            json!({"command":s("Команда"),"dir":s("Папка запуска, по умолчанию рабочая"),
+                "timeout":n("Секунд до прерывания, по умолчанию 120")}),
+            &["command"],
+        ),
+        function(
+            "read_file",
+            "Прочитать текстовый файл или посмотреть картинку",
+            json!({"path":s("Путь"),"from_line":n("С какой строки"),"lines":n("Сколько строк")}),
+            &["path"],
+        ),
+        function(
+            "write_file",
+            "Создать файл или полностью заменить его содержимое",
+            json!({"path":s("Путь"),"content":s("Всё содержимое файла")}),
+            &["path", "content"],
+        ),
+        function(
+            "edit_file",
+            "Заменить фрагмент в существующем файле. Сначала прочитай файл",
+            json!({"path":s("Путь"),"old_text":s("Точный фрагмент из файла"),
+                "new_text":s("Чем заменить"),"all":b("Заменить все совпадения")}),
+            &["path", "old_text", "new_text"],
+        ),
+        function(
+            "list_files",
+            "Показать папку или найти файлы по части имени во всех вложенных папках",
+            json!({"path":s("Папка"),"find":s("Часть имени для поиска")}),
+            &["path"],
+        ),
+        function(
+            "move_path",
+            "Переместить или переименовать файл или папку",
+            json!({"from":s("Откуда"),"to":s("Куда")}),
+            &["from", "to"],
+        ),
+        function(
+            "delete_path",
+            "Отправить файл или папку в корзину",
+            json!({"path":s("Путь")}),
+            &["path"],
+        ),
+        function(
+            "open_app",
+            "Открыть программу по названию",
+            json!({"name":s("Например: блокнот, chrome, калькулятор, steam")}),
+            &["name"],
+        ),
+        function("list_windows", "Показать открытые окна и их ID", json!({}), &[]),
+        function(
+            "look",
+            "Посмотреть на экран. С window_id показывает окно и номера его элементов, это нужно перед вводом",
+            json!({"window_id":n(window),"find":s("Показать только элементы с этим текстом")}),
+            &[],
+        ),
+        function(
+            "focus_window",
+            "Развернуть окно и вывести вперёд",
+            json!({"window_id":n(window)}),
+            &["window_id"],
+        ),
+        function(
+            "click",
+            "Нажать мышью в окне. Нужен element_index или точка x, y",
+            json!({"window_id":n(window),"element_index":n(element),
+                "x":n("Пиксель последнего снимка окна"),"y":n("Пиксель последнего снимка окна"),
+                "count":n("2 для двойного клика"),
+                "button":{"type":"string","enum":["left","right","middle"]},"foreground":b(front)}),
+            &["window_id"],
+        ),
+        function(
+            "type_text",
+            "Ввести текст в поле окна",
+            json!({"window_id":n(window),"text":s("Текст"),"element_index":n(element),"foreground":b(front)}),
+            &["window_id", "text"],
+        ),
+        function(
+            "press_key",
+            "Нажать клавишу или сочетание",
+            json!({"window_id":n(window),"key":s("Например: enter, ctrl+s, alt+f4"),"foreground":b(front)}),
+            &["window_id", "key"],
+        ),
+        function(
+            "scroll",
+            "Прокрутить окно",
+            json!({"window_id":n(window),"direction":{"type":"string","enum":["up","down","left","right"]},
+                "amount":n("Шагов, от 1 до 50"),"element_index":n(element)}),
+            &["window_id", "direction"],
+        ),
+        function(
+            "drag",
+            "Перетащить мышью между двумя точками последнего снимка окна",
+            json!({"window_id":n(window),"from_x":n("x"),"from_y":n("y"),"to_x":n("x"),"to_y":n("y")}),
+            &["window_id", "from_x", "from_y", "to_x", "to_y"],
+        ),
+    ]);
+    all
+}
+
+/// Небольшие модели часто присылают числа строками.
+#[derive(Clone, Copy, Default)]
+struct Num(Option<i64>);
+
+impl<'de> Deserialize<'de> for Num {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Value::deserialize(d)?;
+        let n = match &v {
+            Value::Null => return Ok(Self(None)),
+            Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f.round() as i64)),
+            Value::String(s) if s.trim().is_empty() => return Ok(Self(None)),
+            Value::String(s) => s.trim().parse().ok(),
+            _ => None,
+        };
+        n.map(|n| Self(Some(n))).ok_or_else(|| serde::de::Error::custom("нужно целое число"))
+    }
+}
+
+impl Num {
+    fn get<T: TryFrom<i64>>(self, name: &str) -> Result<Option<T>> {
+        self.0
+            .map(|n| T::try_from(n).map_err(|_| anyhow!("Недопустимое значение {name}: {n}")))
+            .transpose()
+    }
+    fn need<T: TryFrom<i64>>(self, name: &str) -> Result<T> {
+        self.get(name)?.ok_or_else(|| anyhow!("Не хватает поля {name}"))
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Args {
+    command: String,
+    dir: String,
+    timeout: Num,
+    path: String,
+    from_line: Num,
+    lines: Num,
+    content: Option<String>,
+    old_text: String,
+    new_text: Option<String>,
+    all: bool,
+    find: String,
+    from: String,
+    to: String,
+    note: String,
+    name: String,
+    window_id: Num,
+    element_index: Num,
+    x: Num,
+    y: Num,
+    count: Num,
+    button: Option<Button>,
+    foreground: bool,
+    text: String,
+    key: String,
+    direction: Option<Direction>,
+    amount: Num,
+    from_x: Num,
+    from_y: Num,
+    to_x: Num,
+    to_y: Num,
+}
+
+fn known_app(name: &str) -> Option<&'static str> {
+    let name = name.trim().to_lowercase();
+    Some(match name.trim_end_matches(".exe") {
+        "notepad" | "блокнот" => "notepad",
+        "explorer" | "проводник" => "explorer",
+        "excel" | "microsoft excel" => "excel",
+        "word" | "winword" | "microsoft word" => "word",
+        "calc" | "calculator" | "калькулятор" => "calc",
+        "paint" | "mspaint" => "paint",
+        "settings" | "параметры" | "настройки" => "settings",
+        "edge" | "msedge" | "microsoft edge" => "edge",
+        "chrome" | "google chrome" | "хром" => "chrome",
+        "firefox" | "mozilla firefox" => "firefox",
+        "zen" | "zen browser" => "zen",
+        "libreoffice calc" | "libreoffice_calc" => "libreoffice_calc",
+        "libreoffice writer" | "libreoffice_writer" => "libreoffice_writer",
+        _ => return None,
+    })
+}
+
+pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
+    let raw = if call.arguments.trim().is_empty() { "{}" } else { &call.arguments };
+    let a: Args = serde_json::from_str(raw).map_err(|e| anyhow!("Ошибка в аргументах: {e}"))?;
+    let path = |s: &str| files::resolve(s, workspace);
+    let window = || a.window_id.need::<u64>("window_id");
+    let snapshot_id = String::new();
+    Ok(match call.name.as_str() {
+        "run_command" => Tool::Command {
+            dir: if a.dir.trim().is_empty() { workspace.to_owned() } else { path(&a.dir)? },
+            seconds: a.timeout.get("timeout")?.unwrap_or(120),
+            command: a.command,
+        },
+        "read_file" => Tool::Read {
+            path: path(&a.path)?,
+            from: a.from_line.get("from_line")?.unwrap_or(1),
+            lines: a.lines.get("lines")?.unwrap_or(400),
+        },
+        "write_file" => Tool::Write {
+            path: path(&a.path)?,
+            content: a.content.ok_or_else(|| anyhow!("Не хватает поля content"))?,
+        },
+        "edit_file" => Tool::Edit {
+            path: path(&a.path)?,
+            old: a.old_text,
+            new: a.new_text.ok_or_else(|| anyhow!("Не хватает поля new_text"))?,
+            all: a.all,
+        },
+        "list_files" => Tool::List {
+            path: if a.path.trim().is_empty() { workspace.to_owned() } else { path(&a.path)? },
+            find: a.find,
+        },
+        "move_path" => Tool::Move { from: path(&a.from)?, to: path(&a.to)? },
+        "delete_path" => Tool::Delete { path: path(&a.path)? },
+        "remember" => Tool::Remember { note: a.note },
+        "open_app" => match known_app(&a.name) {
+            Some(app) => Tool::Desktop(DesktopAction::Launch { app: app.into() }),
+            None => {
+                anyhow::ensure!(!a.name.trim().is_empty(), "Не хватает поля name");
+                Tool::Open { name: a.name.trim().to_owned() }
+            }
+        },
+        "list_windows" => Tool::Desktop(DesktopAction::ListWindows),
+        "look" => Tool::Desktop(match (a.window_id.get("window_id")?, a.find.trim()) {
+            (Some(window_id), query) if !query.is_empty() => {
+                DesktopAction::FindElement { window_id, query: query.to_owned() }
+            }
+            (None, _) if !vision => DesktopAction::ListWindows,
+            (window_id, _) if vision => DesktopAction::Screenshot { window_id },
+            (window_id, _) => DesktopAction::Inspect { window_id },
+        }),
+        "focus_window" => Tool::Desktop(DesktopAction::Focus { window_id: window()? }),
+        "click" => Tool::Desktop(DesktopAction::Click {
+            window_id: window()?,
+            snapshot_id,
+            element_index: a.element_index.get("element_index")?,
+            // Модель часто присылает и номер, и точку. Номер точнее.
+            x: a.x.get("x")?.filter(|_| a.element_index.0.is_none()),
+            y: a.y.get("y")?.filter(|_| a.element_index.0.is_none()),
+            count: a.count.get("count")?,
+            button: a.button,
+            foreground: a.foreground,
+        }),
+        "type_text" => Tool::Desktop(DesktopAction::TypeText {
+            window_id: window()?,
+            snapshot_id,
+            text: a.text,
+            element_index: a.element_index.get("element_index")?,
+            foreground: a.foreground,
+        }),
+        "press_key" => Tool::Desktop(DesktopAction::PressKey {
+            window_id: window()?,
+            snapshot_id,
+            key: a.key,
+            foreground: a.foreground,
+        }),
+        "scroll" => Tool::Desktop(DesktopAction::Scroll {
+            window_id: window()?,
+            snapshot_id,
+            direction: a.direction.ok_or_else(|| anyhow!("Не хватает поля direction"))?,
+            amount: a.amount.get("amount")?,
+            element_index: a.element_index.get("element_index")?,
+            x: None,
+            y: None,
+            foreground: a.foreground,
+        }),
+        "drag" => Tool::Desktop(DesktopAction::Drag {
+            window_id: window()?,
+            snapshot_id,
+            from_x: a.from_x.need("from_x")?,
+            from_y: a.from_y.need("from_y")?,
+            to_x: a.to_x.need("to_x")?,
+            to_y: a.to_y.need("to_y")?,
+            duration_ms: None,
+            foreground: true,
+        }),
+        other => anyhow::bail!("Нет инструмента {other}"),
+    })
+}
+
+fn short(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+impl Tool {
+    pub fn risk(&self, places: &Places) -> Risk {
+        match self {
+            Self::Command { command, .. } => policy::command(command),
+            Self::Read { path, .. } | Self::List { path, .. } => places.read(path),
+            Self::Write { path, .. } | Self::Edit { path, .. } | Self::Delete { path } => {
+                places.write(path)
+            }
+            Self::Move { from, to } => match (places.write(from), places.write(to)) {
+                (Risk::Danger(why), _) | (_, Risk::Danger(why)) => Risk::Danger(why),
+                _ => Risk::Ask,
+            },
+            Self::Remember { .. } => Risk::Free,
+            Self::Open { .. } => Risk::Ask,
+            Self::Desktop(action) if action.needs_confirmation() || action.advanced() => Risk::Ask,
+            Self::Desktop(_) => Risk::Free,
+        }
+    }
+
+    /// Одна строка для карточки в переписке.
+    pub fn title(&self) -> String {
+        match self {
+            Self::Command { command, .. } => {
+                let line = command.split_whitespace().collect::<Vec<_>>().join(" ");
+                crate::text::clip(&line, 90)
+            }
+            Self::Read { path, .. } => format!("Читаю {}", short(path)),
+            Self::Write { path, .. } => format!("Записываю {}", short(path)),
+            Self::Edit { path, .. } => format!("Меняю {}", short(path)),
+            Self::List { path, find } if find.is_empty() => format!("Смотрю папку {}", short(path)),
+            Self::List { path, find } => format!("Ищу «{find}» в {}", short(path)),
+            Self::Move { from, to } => format!("Перемещаю {} → {}", short(from), short(to)),
+            Self::Delete { path } => format!("Удаляю в корзину {}", short(path)),
+            Self::Remember { note } => format!("Запоминаю: {}", crate::text::clip(note, 80)),
+            Self::Open { name } => format!("Открываю {name}"),
+            Self::Desktop(action) => window_title(action),
+        }
+    }
+
+    /// Всё, что пользователь должен увидеть до разрешения.
+    pub fn detail(&self) -> String {
+        match self {
+            Self::Command { command, dir, .. } => format!("{command}\n\nПапка: {}", dir.display()),
+            Self::Write { path, content } => {
+                let note = if path.exists() { "\nФайл уже есть и будет заменён целиком." } else { "" };
+                format!("{}{note}\n\n{content}", path.display())
+            }
+            Self::Edit { path, old, new, .. } => {
+                format!("{}\n\nБыло:\n{old}\n\nСтанет:\n{new}", path.display())
+            }
+            Self::Read { path, .. } | Self::List { path, .. } | Self::Delete { path } => {
+                path.display().to_string()
+            }
+            Self::Move { from, to } => format!("{}\n→ {}", from.display(), to.display()),
+            Self::Remember { note } => note.clone(),
+            Self::Open { name } => name.clone(),
+            Self::Desktop(action) => action.summary(),
+        }
+    }
+
+    pub fn run(
+        &self,
+        memory: &Path,
+        vision: bool,
+        cancel: &AtomicBool,
+    ) -> Result<Output> {
+        match self {
+            Self::Command { command, dir, seconds } => shell::run(command, dir, *seconds, cancel),
+            Self::Read { path, .. } if files::is_image(path) && !vision => {
+                anyhow::bail!("Эта модель не видит картинки")
+            }
+            Self::Read { path, from, lines } => files::read(path, *from, *lines),
+            Self::Write { path, content } => files::write(path, content),
+            Self::Edit { path, old, new, all } => files::edit(path, old, new, *all),
+            Self::List { path, find } => files::list(path, find, cancel),
+            Self::Move { from, to } => files::relocate(from, to),
+            Self::Delete { path } => files::delete(path),
+            Self::Remember { note } => {
+                crate::storage::remember(memory, note)?;
+                Ok(Output::text("Записано в память".into()))
+            }
+            Self::Open { name } => open(name, cancel),
+            Self::Desktop(_) => anyhow::bail!("Действие с окном выполняет другой модуль"),
+        }
+    }
+}
+
+/// Ищет ярлык в меню «Пуск». Кавычки удваиваются, включая типографские:
+/// PowerShell считает их обычными, и название иначе стало бы частью команды.
+fn open(name: &str, cancel: &AtomicBool) -> Result<Output> {
+    if !cfg!(windows) {
+        anyhow::bail!("Открывать программы можно только в Windows")
+    }
+    let quoted = name.replace(['\'', '‘', '’', '‚', '‛'], "''");
+    let script = format!(
+        "$n='{quoted}'\n$a=@(Get-StartApps | Where-Object {{ $_.Name.IndexOf($n,[StringComparison]::OrdinalIgnoreCase) -ge 0 }} | Sort-Object {{ $_.Name.Length }})\n\
+         if(!$a){{ Write-Output \"Программа не найдена в меню Пуск\"; cmd /c exit 1 }} else {{ Start-Process ('shell:AppsFolder\\'+$a[0].AppID); Write-Output ('Открыта: '+$a[0].Name+'. Окно появится в list_windows') }}"
+    );
+    shell::run(&script, &policy::home(), 30, cancel)
+}
+
+fn window_title(action: &DesktopAction) -> String {
+    use DesktopAction::*;
+    match action {
+        Displays | Screenshot { window_id: None } => "Смотрю на экран".into(),
+        ListWindows => "Смотрю список окон".into(),
+        Inspect { .. } | Screenshot { .. } => "Смотрю на окно".into(),
+        FindElement { query, .. } => format!("Ищу в окне «{}»", crate::text::clip(query, 60)),
+        FindApplication { query } => format!("Ищу программу {query}"),
+        VerifyElement { .. } => "Проверяю окно".into(),
+        Launch { app } => format!("Открываю {app}"),
+        Focus { .. } => "Открываю окно".into(),
+        SetWindowFrame { .. } => "Двигаю окно".into(),
+        Click { count: Some(2), .. } => "Двойной клик".into(),
+        Click { button: Some(Button::Right), .. } => "Клик правой кнопкой".into(),
+        Click { .. } => "Клик".into(),
+        TypeText { text, .. } => format!("Ввожу «{}»", crate::text::clip(text, 60)),
+        PressKey { key, .. } | HoldKey { key, .. } => format!("Нажимаю {key}"),
+        Scroll { .. } => "Прокручиваю".into(),
+        MoveCursor { .. } => "Двигаю указатель".into(),
+        Drag { .. } => "Перетаскиваю".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(name: &str, args: Value) -> ToolCall {
+        ToolCall { id: "1".into(), name: name.into(), arguments: args.to_string() }
+    }
+    fn get(name: &str, args: Value) -> Result<Tool> {
+        parse(&call(name, args), &std::env::temp_dir(), true)
+    }
+
+    #[test]
+    fn every_described_tool_can_be_called() {
+        for schema in schemas(Mode::Auto) {
+            let f = &schema["function"];
+            let mut args = json!({});
+            for key in f["parameters"]["required"].as_array().unwrap() {
+                let field = &f["parameters"]["properties"][key.as_str().unwrap()];
+                args[key.as_str().unwrap()] = match field["type"].as_str().unwrap() {
+                    "integer" => json!(3),
+                    _ if field["enum"].is_array() => field["enum"][0].clone(),
+                    _ => json!("текст"),
+                };
+            }
+            let name = f["name"].as_str().unwrap();
+            get(name, args).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+        assert_eq!(schemas(Mode::Chat).len(), 1);
+    }
+
+    #[test]
+    fn tolerates_strings_but_not_nonsense() {
+        let tool = get("click", json!({"window_id":"42","element_index":7,"x":1,"y":2})).unwrap();
+        let Tool::Desktop(DesktopAction::Click { window_id, element_index, x, .. }) = tool else {
+            panic!()
+        };
+        assert_eq!((window_id, element_index, x), (42, Some(7), None));
+        assert!(get("click", json!({"window_id":-1})).is_err());
+        assert!(get("click", json!({"window_id":"окно"})).is_err());
+        assert!(get("write_file", json!({"path":"a"})).is_err());
+        assert!(get("format_disk", json!({})).is_err());
+        let broken = ToolCall { arguments: "{\"path\":".into(), ..call("read_file", json!({})) };
+        assert!(parse(&broken, &std::env::temp_dir(), true).is_err());
+    }
+
+    #[test]
+    fn looking_depends_on_vision() {
+        let look = |args: Value, vision| parse(&call("look", args), Path::new("/"), vision).unwrap();
+        assert_eq!(
+            look(json!({}), true),
+            Tool::Desktop(DesktopAction::Screenshot { window_id: None })
+        );
+        assert_eq!(look(json!({}), false), Tool::Desktop(DesktopAction::ListWindows));
+        assert_eq!(
+            look(json!({"window_id":5}), false),
+            Tool::Desktop(DesktopAction::Inspect { window_id: Some(5) })
+        );
+    }
+
+    #[test]
+    fn risk_levels() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let places = Places::new(dir.to_str().unwrap());
+        let risk = |name: &str, args: Value| {
+            parse(&call(name, args), &places.workspace, true).unwrap().risk(&places)
+        };
+        assert_eq!(risk("read_file", json!({"path":"a.txt"})), Risk::Free);
+        assert_eq!(risk("write_file", json!({"path":"a.txt","content":""})), Risk::Ask);
+        assert_eq!(risk("look", json!({"window_id":1})), Risk::Free);
+        assert_eq!(risk("open_app", json!({"name":"Блокнот"})), Risk::Free);
+        assert_eq!(risk("open_app", json!({"name":"steam"})), Risk::Ask);
+        assert_eq!(risk("click", json!({"window_id":1,"x":1,"y":1})), Risk::Ask);
+        assert!(matches!(risk("move_path", json!({"from":"a","to":"~/.ssh/a"})), Risk::Danger(_)));
+        std::fs::remove_dir(dir).unwrap();
+    }
+}

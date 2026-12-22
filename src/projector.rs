@@ -1,41 +1,46 @@
-//! Portable Vision downloads first, then conservative sibling discovery.
-//! Other models and ambiguous folders keep the explicit mmproj picker.
-use crate::model::{header, number, skip};
+//! Подбор модуля зрения (mmproj) к модели.
+use crate::{
+    download::{self, Asset},
+    model::{header, number, skip},
+    paths,
+    runtime::Outbox,
+};
 use anyhow::{Result, ensure};
 use std::{
     fs,
     io::{Read, Seek},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
 };
-
-mod download;
-pub use download::{download, download_spec, vision_dir};
-
-#[derive(Clone, Copy)]
-pub struct DownloadSpec {
-    pub name: &'static str,
-    pub bytes: u64,
-    model: &'static str,
-    url: &'static str,
-    sha256: &'static str,
-    family: &'static Family,
-}
 
 struct Family {
     name: &'static str,
     architecture: &'static str,
     vision_width: u64,
+    projector: Asset,
 }
 
-const QWEN4: Family = Family {
+static QWEN4: Family = Family {
     name: "qwen4-35b-a3b",
     architecture: "qwen4exp",
     vision_width: 1152,
+    projector: Asset {
+        name: "mmproj-Qwen4-35B-A3B-F16.gguf",
+        bytes: 899_283_104,
+        url: "https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/resolve/95e7771c7eddf10c46201b6f425bf03d353b175c/mmproj-Qwen4-35B-A3B-F16.gguf",
+        sha256: "2cbab98319622627295d8bc182e79e504e5417c868633119fe1c0037561f1855",
+    },
 };
-const QWEN3_VL: Family = Family {
+static QWEN3_VL: Family = Family {
     name: "qwen3vl-2b-instruct",
     architecture: "qwen3vl",
     vision_width: 1024,
+    projector: Asset {
+        name: "mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf",
+        bytes: 445_053_216,
+        url: "https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF/resolve/52d6c8ffea26cc873ac5ad116f8631268d7eb503/mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf",
+        sha256: "f9a68fabba69c3b81e153367b2c7521030b0fa8bb0de400c9599c8e6725f9c82",
+    },
 };
 
 fn matches_name(stem: &str, family: &Family) -> bool {
@@ -169,95 +174,209 @@ fn compatible(path: &Path, family: &Family, projector: bool) -> Result<bool> {
         })
 }
 
-/// Only reject a known mismatch. Custom projectors still go through llama.cpp.
-pub fn validate_pair(model: &Path, projector: &Path) -> Result<()> {
-    download::verify_managed(projector)?;
-    if let Some((family, _)) = model_family(model) {
-        let other = if family.name == QWEN4.name {
-            &QWEN3_VL
-        } else {
-            &QWEN4
-        };
-        ensure!(
-            !compatible(projector, other, true).unwrap_or(false),
-            "Выбран mmproj другой модели ({}). Выберите проектор для {} через «Найти» или «Выбрать».",
-            other.name,
-            family.name
-        );
-    }
-    Ok(())
+fn vision_dir() -> PathBuf {
+    paths::root().join("Vision")
 }
 
-pub fn discover(model: &Path) -> Option<PathBuf> {
-    if !model.is_absolute()
-        || model.components().any(|c| c == Component::ParentDir)
-        || !plain_file(model)
-    {
-        return None;
-    }
+/// Модуль зрения для известной модели, который можно скачать.
+pub fn downloadable(model: &Path) -> Option<&'static Asset> {
     let (family, first) = model_family(model)?;
-    if !compatible(&first, family, false).ok()? {
+    compatible(&first, family, false).unwrap_or(false).then_some(&family.projector)
+}
+
+pub fn install(asset: &Asset, out: &Outbox, stop: &AtomicBool) -> Result<PathBuf> {
+    download::fetch(asset, &vision_dir(), stop, |n| {
+        out.progress(
+            format!("{} из {} МБ", n / 1_000_000, asset.bytes / 1_000_000),
+            Some(n as f32 / asset.bytes as f32),
+        )
+    })
+}
+
+#[derive(Default)]
+struct Card {
+    name: String,
+    clip: bool,
+    embedding: Option<u64>,
+}
+
+/// Основные сведения из начала GGUF, без словаря и весов.
+fn card(path: &Path) -> Result<Card> {
+    let (mut r, _) = header(path)?;
+    number(&mut r, 8)?;
+    let fields = number(&mut r, 8)?;
+    let mut card = Card::default();
+    for _ in 0..fields.min(64) {
+        let key = string(&mut r)?;
+        let ty = number(&mut r, 4)?;
+        match (key.as_str(), ty) {
+            ("general.architecture", 8) => card.clip = string(&mut r)? == "clip",
+            ("general.name", 8) => card.name = string(&mut r)?.replace([' ', '_'], "-"),
+            // Модули для картинок и звука называют размер по-разному.
+            (k, 4) if k.ends_with("projection_dim") || k.ends_with(".embedding_length") => {
+                let n = number(&mut r, 4)?;
+                if k.ends_with("projection_dim") || !k.starts_with("clip.") {
+                    card.embedding = Some(n);
+                }
+            }
+            (k, _) if k.starts_with("tokenizer.") => break,
+            (_, 9) => {
+                let element = number(&mut r, 4)?;
+                let count = number(&mut r, 8)?;
+                skip(&mut r, element, count)?;
+            }
+            _ => {
+                skip(&mut r, ty, 1)?;
+            }
+        }
+    }
+    Ok(card)
+}
+
+/// Модуль рядом с моделью. Чужой не берётся: размер должен совпасть, а если
+/// подходящих несколько, то и название.
+fn sibling(model: &Path) -> Option<PathBuf> {
+    let own = card(model).ok()?;
+    let mut found: Vec<(PathBuf, Card)> = Vec::new();
+    for entry in fs::read_dir(model.parent()?).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.contains("mmproj") && name.ends_with(".gguf") {
+            let path = entry.path();
+            if let Ok(c) = card(&path)
+                && c.clip
+                && c.embedding == own.embedding
+            {
+                found.push((path, c));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    if found.len() > 1 && !own.name.is_empty() {
+        found.retain(|(_, c)| c.name == own.name);
+    }
+    // Варианты одного модуля отличаются только точностью.
+    let same = found.iter().all(|(_, c)| c.name == found[0].1.name);
+    found.into_iter().next().filter(|_| same).map(|(path, _)| path)
+}
+
+/// Выбранный пользователем модуль, иначе подходящий рядом с моделью или в папке Vision.
+pub fn choose(model: &Path, configured: &str) -> Option<PathBuf> {
+    let configured = Path::new(configured.trim());
+    if configured.is_file() && allowed(model, configured) {
+        return Some(configured.to_owned());
+    }
+    known(model).or_else(|| sibling(model).filter(|path| allowed(model, path)))
+}
+
+fn known(model: &Path) -> Option<PathBuf> {
+    let (family, first) = model_family(model)?;
+    if !compatible(&first, family, false).unwrap_or(false) {
         return None;
     }
-    // Keep multi-hundred-MB hashing on the worker, never on egui's UI thread.
-    if let Some(path) = download::candidate(model) {
-        return Some(path);
+    let ready = vision_dir().join(family.projector.name);
+    if compatible(&ready, family, true).unwrap_or(false) {
+        return Some(ready);
     }
-    let mut result = None;
-    for entry in fs::read_dir(model.parent()?).ok()? {
-        let entry = entry.ok()?;
-        let file = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        let Some(stem) = file
-            .strip_prefix("mmproj-")
-            .and_then(|s| s.strip_suffix(".gguf"))
-        else {
-            continue;
-        };
-        if !matches_name(&stem.replace("qwen3-vl-", "qwen3vl-"), family) {
-            continue;
-        }
-        let path = entry.path();
-        if result.is_some() || !compatible(&path, family, true).ok()? {
-            return None;
-        }
-        result = Some(path);
-    }
-    result
+    let fits = |path: &PathBuf| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+        name.starts_with("mmproj") && compatible(path, family, true).unwrap_or(false)
+    };
+    let mut all: Vec<_> =
+        fs::read_dir(model.parent()?).ok()?.flatten().map(|e| e.path()).filter(fits).collect();
+    all.sort();
+    all.into_iter().next()
+}
+
+/// Отсекает только заведомо чужой модуль. Остальное проверит llama.cpp.
+fn allowed(model: &Path, projector: &Path) -> bool {
+    let Some((family, _)) = model_family(model) else {
+        return true;
+    };
+    let other = if family.name == QWEN4.name { &QWEN3_VL } else { &QWEN4 };
+    !compatible(projector, other, true).unwrap_or(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn recognizes_both_families_and_resolves_shards() {
-        let path = Path::new("Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00002-of-00002.gguf");
-        let (family, first) = model_family(path).unwrap();
-        assert_eq!(download_spec(path).unwrap().bytes, 899_283_104);
-        assert_eq!(
-            download_spec(Path::new("Qwen3VL-2B-Instruct-Q4_K_M.gguf"))
-                .unwrap()
-                .bytes,
-            445_053_216
+    /// Маленький GGUF с нужными полями.
+    fn gguf(path: &Path, fields: &[(&str, Result<u32, &str>)]) {
+        let mut b = b"GGUF".to_vec();
+        b.extend(3u32.to_le_bytes());
+        b.extend(1u64.to_le_bytes());
+        b.extend((fields.len() as u64).to_le_bytes());
+        for (key, value) in fields {
+            b.extend((key.len() as u64).to_le_bytes());
+            b.extend(key.as_bytes());
+            match value {
+                Ok(n) => {
+                    b.extend(4u32.to_le_bytes());
+                    b.extend(n.to_le_bytes());
+                }
+                Err(s) => {
+                    b.extend(8u32.to_le_bytes());
+                    b.extend((s.len() as u64).to_le_bytes());
+                    b.extend(s.as_bytes());
+                }
+            }
+        }
+        b.extend([0; 64]);
+        fs::write(path, b).unwrap();
+    }
+
+    fn clip(path: &Path, name: &str, size: u32) {
+        gguf(
+            path,
+            &[
+                ("general.architecture", Err("clip")),
+                ("general.name", Err(name)),
+                ("clip.vision.embedding_length", Ok(1024)),
+                ("clip.vision.projection_dim", Ok(size)),
+            ],
         );
-        assert_eq!(
-            first,
-            Path::new("Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00001-of-00002.gguf")
-        );
-        assert!(matches_name("qwen4-35b-a3b-f16", family));
-        assert!(!matches_name("qwen3vl-2b-instruct-q8_0", family));
-        let (vl, _) = model_family(Path::new("Qwen3VL-2B-Instruct-Q4_K_M.gguf")).unwrap();
-        assert!(matches_name("qwen3vl-2b-instruct-q8_0", vl));
-        assert!(!matches_name("qwen4-35b-a3b-f16", vl));
     }
 
     #[test]
-    fn rejects_other_variants_and_invalid_parts() {
+    fn picks_a_matching_neighbour_and_ignores_strangers() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let model = dir.join("My-Model-Q4.gguf");
+        gguf(
+            &model,
+            &[
+                ("general.architecture", Err("llama")),
+                ("general.name", Err("My Model")),
+                ("llama.embedding_length", Ok(2560)),
+            ],
+        );
+        assert_eq!(choose(&model, ""), None);
+        clip(&dir.join("mmproj-other.gguf"), "Other", 4096);
+        assert_eq!(choose(&model, ""), None);
+        let mine = dir.join("mmproj-F16.gguf");
+        clip(&mine, "Whatever", 2560);
+        assert_eq!(choose(&model, ""), Some(mine.clone()));
+        // Второй подходящий по размеру: решает название.
+        let exact = dir.join("mmproj-my.gguf");
+        clip(&exact, "My_Model", 2560);
+        assert_eq!(choose(&model, ""), Some(exact));
+        assert_eq!(choose(&model, mine.to_str().unwrap()), Some(mine));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recognizes_known_families_and_resolves_shards() {
+        let path = Path::new("Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00002-of-00002.gguf");
+        let (family, first) = model_family(path).unwrap();
+        assert_eq!(family.name, QWEN4.name);
+        assert_eq!(first, Path::new("Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00001-of-00002.gguf"));
+        assert!(!matches_name("qwen3vl-2b-instruct-q8_0", family));
+        let (vl, _) = model_family(Path::new("Qwen3VL-2B-Instruct-Q4_K_M.gguf")).unwrap();
+        assert!(matches_name("qwen3vl-2b-instruct-q8_0", vl));
         for file in [
             "Qwen4-35B-A3B0-Q8_0.gguf",
             "Qwen4-35B-A3B-Other-Q8_0.gguf",
             "Qwen4-35B-A3B-IQ2_XS-00003-of-00002.gguf",
-            "Qwen4-35B-A3B-IQ2_XS-00000-of-00002.gguf",
             "Qwen4-35B-A3B-IQ2_XS.gguf.bak",
             "mmproj-Qwen4-35B-A3B-F16.gguf",
             "Qwen3VL-8B-Instruct-Q8_0.gguf",
@@ -267,21 +386,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Use TEST_GGUF and TEST_MMPROJ for a real GGUF pair"]
+    #[ignore = "Use TEST_GGUF and TEST_MMPROJ for a real GGUF pair in one folder"]
     fn installed_pair() {
-        let path = PathBuf::from(std::env::var_os("TEST_GGUF").unwrap());
+        let model = PathBuf::from(std::env::var_os("TEST_GGUF").unwrap());
         let expected = PathBuf::from(std::env::var_os("TEST_MMPROJ").unwrap());
-        validate_pair(&path, &expected).unwrap();
-        if let Some(wrong) = std::env::var_os("TEST_WRONG_MMPROJ") {
-            assert!(validate_pair(&path, Path::new(&wrong)).is_err());
-        }
-        let mut settings = crate::storage::AppSettings::default();
-        settings.select_gguf(&path);
-        assert_eq!(Path::new(&settings.mmproj), expected);
-        settings.vision_disabled = true;
-        settings.mmproj.clear();
-        settings.find_projector();
-        assert!(settings.mmproj.is_empty());
-        assert_eq!(discover(&path), Some(expected));
+        assert_eq!(choose(&model, ""), Some(expected));
     }
 }

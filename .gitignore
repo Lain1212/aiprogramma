@@ -1,2 +1,8 @@
-# Local projectors downloaded by the portable application.
+/target/
+/artifacts/
+/qa-*/
+# Папки приложения, если запускать его из корня репозитория.
+/Data/
+/Models/
+/Runtime/
 /Vision/

@@ -112,7 +112,7 @@ pub(super) fn resolve(driver: &mut dyn Rpc, window_id: Option<u64>) -> Result<Wi
         return entries
             .into_iter()
             .find(|w| w.id == id)
-            .context("Окно закрыто или недоступно. Запроси list_windows");
+            .context("Окно закрыто или недоступно. Вызови list_windows");
     }
     let pid = active_pid(driver)?.context("Активное приложение не определено. Укажи window_id")?;
     entries
@@ -247,7 +247,7 @@ pub(super) fn display(driver: &mut dyn Rpc, image: bool) -> Result<Observation> 
     let mut obs = Observation::info(
         "Основной монитор",
         format!(
-            "Основной монитор {width}×{height} px, масштаб {}×. На других мониторах используй screenshot с window_id.",
+            "Основной монитор {width}×{height} px, масштаб {}×. На других мониторах используй look с window_id.",
             s["scale_factor"]
         ),
     );
@@ -369,7 +369,7 @@ impl Snapshot {
         );
         if self.degraded {
             out.push_str(
-                "UIA неполно или недоступно. Запроси screenshot окна для визуальной проверки.\n",
+                "UIA неполно или недоступно. Проверь окно по снимку.\n",
             );
         } else if self.partial {
             out.push_str("Дерево получено частично.\n");
@@ -418,7 +418,7 @@ impl Snapshot {
             out.push('\n');
             count += 1;
             if out.len() >= TEXT_LIMIT {
-                out.push_str("Показана часть UIA. Уточни через find_element.");
+                out.push_str("Показана часть UIA. Уточни через look с find.");
                 break;
             }
         }

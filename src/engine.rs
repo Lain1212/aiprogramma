@@ -1,156 +1,191 @@
-use crate::runtime::RuntimeEvent;
-use anyhow::{Context, Result, anyhow};
-use reqwest::blocking::Client;
-use sha2::{Digest, Sha256};
+//! Поиск и установка llama.cpp. Всё ставится в папку Runtime рядом с приложением.
+use crate::{
+    download::{self, Asset},
+    paths,
+    runtime::Outbox,
+};
+use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, File},
-    io::{Cursor, Read, Write},
+    io::Read,
     path::{Path, PathBuf},
-    sync::mpsc::Sender,
-    thread,
-    time::Duration,
+    sync::atomic::{AtomicBool, Ordering},
 };
-use zip::ZipArchive;
-pub const ENGINE_VERSION: &str = "b13418";
-const CPU: &[(&str, &str)] = &[(
-    "llama-b13418-bin-win-cpu-x64.zip",
-    "04e64b1c07fb7ef70a332fcb6ed44accbc444ef56600b3b4046cfdbf870d36b9",
-)];
-const CUDA: &[(&str, &str)] = &[
-    (
-        "llama-b13418-bin-win-cuda-12.4-x64.zip",
-        "cf3b381c1ecfa6bbbc8b77b981eb7c2086aec6a9a7db4ed8962a9ec1e2be0e1b",
-    ),
-    (
-        "cudart-llama-bin-win-cuda-12.4-x64.zip",
-        "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6",
-    ),
+
+/// Проверенная сборка. Флаги запуска сверены с документацией этой версии.
+pub const VERSION: &str = "b13418";
+
+const CPU: &[Asset] = &[Asset {
+    name: "llama-b13418-bin-win-cpu-x64.zip",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13418/llama-b13418-bin-win-cpu-x64.zip",
+    bytes: 27_602_208,
+    sha256: "04e64b1c07fb7ef70a332fcb6ed44accbc444ef56600b3b4046cfdbf870d36b9",
+}];
+const CUDA: &[Asset] = &[
+    Asset {
+        name: "llama-b13418-bin-win-cuda-12.4-x64.zip",
+        url: "https://github.com/ggml-org/llama.cpp/releases/download/b13418/llama-b13418-bin-win-cuda-12.4-x64.zip",
+        bytes: 390_178_095,
+        sha256: "cf3b381c1ecfa6bbbc8b77b981eb7c2086aec6a9a7db4ed8962a9ec1e2be0e1b",
+    },
+    Asset {
+        name: "cudart-llama-bin-win-cuda-12.4-x64.zip",
+        url: "https://github.com/ggml-org/llama.cpp/releases/download/b13418/cudart-llama-bin-win-cuda-12.4-x64.zip",
+        bytes: 391_443_627,
+        sha256: "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6",
+    },
 ];
 
-pub fn runtime_root() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_owned))
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("Runtime")
-}
+const SERVER: &str = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
 
-fn pe(path: &Path, min: u64) -> bool {
+fn is_program(path: &Path, min: u64) -> bool {
     let Ok(mut f) = File::open(path) else {
         return false;
     };
-    let mut magic = [0; 2];
-    f.metadata().is_ok_and(|m| m.is_file() && m.len() >= min)
-        && f.read_exact(&mut magic).is_ok()
-        && magic == *b"MZ"
-}
-pub fn valid(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|x| x.eq_ignore_ascii_case("llama-server.exe"))
-        && pe(path, 4096)
-        && (pe(&path.with_file_name("llama-server-impl.dll"), 1024 * 1024)
-            || pe(path, 2 * 1024 * 1024))
-}
-pub fn resolve_server(configured: &str, roots: &[PathBuf]) -> Option<String> {
-    let path = Path::new(configured.trim().trim_matches('"'));
-    let found = if valid(path) {
-        Some(path.to_owned())
-    } else {
-        path.parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| p.join("llama-server.exe"))
-            .filter(|p| valid(p))
-            .or_else(|| roots.iter().find_map(|root| find_server_executable(root)))
-    }?;
-    Some(
-        std::path::absolute(found)
-            .ok()?
-            .to_string_lossy()
-            .into_owned(),
-    )
-}
-pub fn locate(configured: &str) -> Option<String> {
-    let mut roots = vec![
-        runtime_root(),
-        Path::new(crate::storage::APP_ROOT).join("Runtime"),
-        PathBuf::from(r"D:\AI\llama-server"),
-        PathBuf::from(r"D:\AI\Runtime"),
-        PathBuf::from(r"D:\AI\llama.cpp"),
-    ];
-    if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
-        roots.push(PathBuf::from(dir).join("LocalPC-Agent/Runtime"))
+    if !f.metadata().is_ok_and(|m| m.is_file() && m.len() >= min) {
+        return false;
     }
-    resolve_server(configured, &roots).or_else(|| {
-        let path = std::env::var_os("PATH")?;
-        std::env::split_paths(&path)
-            .filter(|p| p.is_absolute())
-            .map(|p| p.join("llama-server.exe"))
-            .find(|p| valid(p))
-            .map(|p| p.to_string_lossy().into_owned())
-    })
+    let mut magic = [0; 2];
+    !cfg!(windows) || (f.read_exact(&mut magic).is_ok() && magic == *b"MZ")
 }
 
-pub fn download_engine(
-    sender: Sender<RuntimeEvent>,
-    runtime_root: PathBuf,
-    cuda: bool,
-) -> Result<()> {
-    thread::Builder::new().name("installer".into()).spawn(move || {
-        let result = (|| -> Result<String> {
-            let id=uuid::Uuid::new_v4();
-            let folder=format!(".partial-{id}");
-            let runtime_root=if fs::create_dir_all(&runtime_root).and_then(|_|fs::create_dir(runtime_root.join(&folder))).is_ok(){runtime_root}else{
-                let local=PathBuf::from(std::env::var_os("LOCALAPPDATA").context("Нет доступной папки Runtime")?).join("LocalPC-Agent/Runtime");
-                fs::create_dir_all(local.join(&folder)).context("Не удалось создать папку движка")?;
-                local
-            };
-            let archives = if cuda { CUDA } else { CPU };
-            let variant = if cuda { "cuda" } else { "cpu" };
-            let staging=runtime_root.join(folder);
-            let destination = runtime_root.join(format!("llama.cpp-{ENGINE_VERSION}-{variant}-{id}"));
-            let client = Client::builder().connect_timeout(Duration::from_secs(20)).timeout(Duration::from_secs(20 * 60)).build()?;
+/// Маленький загрузчик llama-server.exe бесполезен без своей DLL.
+pub fn valid(path: &Path) -> bool {
+    path.file_name().is_some_and(|x| x.eq_ignore_ascii_case(SERVER))
+        && is_program(path, 4096)
+        && (!cfg!(windows)
+            || is_program(&path.with_file_name("llama-server-impl.dll"), 1024 * 1024)
+            || is_program(path, 2 * 1024 * 1024))
+}
 
-            let install = (|| -> Result<PathBuf> {
-                for (index, (file, hash)) in archives.iter().enumerate() {
-                    let url = format!("https://github.com/ggml-org/llama.cpp/releases/download/{ENGINE_VERSION}/{file}");
-                    let _ = sender.send(RuntimeEvent::Status(format!("Скачиваю llama.cpp ({}/{})…", index + 1, archives.len())));
-                    let mut response = client.get(url).send().context("Не удалось скачать llama.cpp с GitHub")?
-                        .error_for_status()?;
-                    let mut bytes=Vec::new();
-                    let mut buf=[0;65536];
-                    loop {
-                        let n=response.read(&mut buf)?;
-                        if n==0 {break}
-                        bytes.extend_from_slice(&buf[..n]);
-                        if bytes.len()>512*1024*1024 {return Err(anyhow!("Слишком большой архив"))}
-                        if bytes.len()%(8*1024*1024)<n {
-                            let _=sender.send(RuntimeEvent::Status(format!("Загрузка {}/{} · {} МБ",index+1,archives.len(),bytes.len()/1_000_000)));
-                        }
-                    }
-                    if format!("{:x}", Sha256::digest(&bytes)) != *hash {
-                        return Err(anyhow!("Не совпала контрольная сумма {file}"));
-                    }
-                    extract_zip(&bytes, &staging).context("Не удалось распаковать движок")?;
+pub fn has_cuda(exe: &Path) -> bool {
+    exe.with_file_name("ggml-cuda.dll").is_file()
+}
+
+fn find_in(root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![(root.to_path_buf(), 0)];
+    while let Some((dir, depth)) = pending.pop() {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let partial = entry.file_name().to_string_lossy().starts_with(".partial-");
+                if depth < 5 && !path.is_symlink() && !partial {
+                    pending.push((path, depth + 1));
                 }
-                let exe = find_server_executable(&staging).context("В архиве нет llama-server.exe")?;
-                let installed = destination.join(exe.strip_prefix(&staging)?);
-                fs::rename(&staging, &destination)?;
-                Ok(installed)
-            })();
-            if install.is_err() { let _ = fs::remove_dir_all(&staging); }
-            let exe = install?;
-            Ok(exe.to_string_lossy().to_string())
-        })();
-        let _ = sender.send(RuntimeEvent::EngineInstalled(result.map_err(|e| format!("{e:#}"))));
-    })?;
-    Ok(())
+            } else if valid(&path) {
+                found.push(path);
+            }
+        }
+    }
+    // Проверенная версия раньше прочих.
+    found.sort_by_key(|p| !p.to_string_lossy().contains(VERSION));
+    found
 }
 
-fn extract_zip(bytes: &[u8], destination: &Path) -> Result<()> {
-    let cursor = Cursor::new(bytes);
-    let mut archive = ZipArchive::new(cursor)?;
+/// Возвращает рабочий сервер. При первом запуске скачивает его сам.
+pub fn prepare(configured: &str, gpu: bool, out: &Outbox, stop: &AtomicBool) -> Result<PathBuf> {
+    let chosen = Path::new(configured.trim().trim_matches('"'));
+    if valid(chosen) {
+        return Ok(std::path::absolute(chosen)?);
+    }
+    let runtime = paths::runtime();
+    let suits = |p: &PathBuf| p.to_string_lossy().contains(VERSION) && (!gpu || has_cuda(p));
+    let installed = find_in(&runtime);
+    if let Some(exe) = installed.iter().find(|p| suits(p)) {
+        return Ok(exe.clone());
+    }
+    for old in paths::old_runtimes() {
+        if let Some(exe) = find_in(&old).into_iter().find(|p| suits(p)) {
+            out.progress("Переношу движок в папку приложения", None);
+            if let Ok(exe) = adopt(&exe, &runtime, gpu) {
+                return Ok(exe);
+            }
+        }
+    }
+    let mut result = download(&runtime, gpu, out, stop);
+    if result.is_err() && gpu && !stop.load(Ordering::Acquire) {
+        // Без CUDA медленнее, но работать можно. При следующем запуске попробуем снова.
+        result = match installed.first() {
+            Some(exe) => Ok(exe.clone()),
+            None => download(&runtime, false, out, stop),
+        };
+    }
+    result.or_else(|e| installed.first().cloned().ok_or(e))
+}
+
+fn folder(gpu: bool) -> String {
+    format!("llama.cpp-{VERSION}-{}", if gpu { "cuda" } else { "cpu" })
+}
+
+struct Staging(PathBuf);
+impl Staging {
+    fn new(runtime: &Path) -> Result<Self> {
+        let dir = runtime.join(format!(".partial-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).context("Не удалось создать папку движка")?;
+        Ok(Self(dir))
+    }
+    fn publish(&self, runtime: &Path, gpu: bool) -> Result<PathBuf> {
+        ensure!(!find_in(&self.0).is_empty(), "В архиве нет llama-server");
+        let mut target = runtime.join(folder(gpu));
+        if target.exists() {
+            target = runtime.join(format!("{}-{}", folder(gpu), uuid::Uuid::new_v4()));
+        }
+        fs::rename(&self.0, &target)?;
+        find_in(&target).into_iter().next().context("Движок не найден после установки")
+    }
+}
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn adopt(exe: &Path, runtime: &Path, gpu: bool) -> Result<PathBuf> {
+    let staging = Staging::new(runtime)?;
+    // Движок — плоская папка с EXE и DLL.
+    for entry in fs::read_dir(exe.parent().context("Нет папки")?)?.flatten() {
+        let name = entry.file_name();
+        let lower = name.to_string_lossy().to_ascii_lowercase();
+        if lower.ends_with(".dll") || lower.ends_with(".exe") || lower == SERVER {
+            fs::copy(entry.path(), staging.0.join(name))?;
+        }
+    }
+    staging.publish(runtime, gpu)
+}
+
+fn download(runtime: &Path, gpu: bool, out: &Outbox, stop: &AtomicBool) -> Result<PathBuf> {
+    let assets = if gpu { CUDA } else { CPU };
+    let total: u64 = assets.iter().map(|a| a.bytes).sum();
+    let mut done = 0;
+    let mut archives = Vec::new();
+    for asset in assets {
+        archives.push(download::fetch(asset, runtime, stop, |n| {
+            let n = done + n;
+            out.progress(
+                format!("Скачиваю движок · {} из {} МБ", n / 1_000_000, total / 1_000_000),
+                Some(n as f32 / total as f32),
+            )
+        })?);
+        done += asset.bytes;
+    }
+    out.progress("Распаковываю движок", None);
+    let staging = Staging::new(runtime)?;
+    for zip in &archives {
+        extract(zip, &staging.0).context("Не удалось распаковать движок")?;
+    }
+    let exe = staging.publish(runtime, gpu)?;
+    for zip in archives {
+        let _ = fs::remove_file(zip);
+    }
+    Ok(exe)
+}
+
+fn extract(zip: &Path, destination: &Path) -> Result<()> {
+    let mut archive = zip::ZipArchive::new(File::open(zip)?)?;
     for index in 0..archive.len() {
         let mut item = archive.by_index(index)?;
+        // enclosed_name отбрасывает пути, выходящие за пределы папки.
         let Some(relative) = item.enclosed_name() else {
             continue;
         };
@@ -162,128 +197,51 @@ fn extract_zip(bytes: &[u8], destination: &Path) -> Result<()> {
         if let Some(parent) = output.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut file = File::create(&output)?;
-        std::io::copy(&mut item, &mut file)?;
-        file.flush()?;
+        std::io::copy(&mut item, &mut File::create(&output)?)?;
     }
     Ok(())
-}
-
-pub fn find_server_executable(root: &Path) -> Option<PathBuf> {
-    let direct = root.join("llama-server.exe");
-    if valid(&direct) {
-        return Some(direct);
-    }
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        let Ok(entries) = fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                if path.components().count() < root.components().count() + 6
-                    && !path.is_symlink()
-                    && !entry.file_name().to_string_lossy().starts_with(".partial-")
-                {
-                    pending.push(path);
-                }
-            } else if valid(&path) {
-                return Some(path);
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn resolves_moved_runtime_and_respects_manual_selection() {
-        let root = std::env::temp_dir().join(format!("Тест движка {}", uuid::Uuid::new_v4()));
-        let roots = [root.join("Runtime"), root.join("legacy")];
-        let portable = roots[0]
-            .join("llama.cpp")
-            .join("bin")
-            .join("llama-server.exe");
-        let manual = roots[1].join("llama-server.exe");
-        for exe in [&portable, &manual] {
-            fs::create_dir_all(exe.parent().unwrap()).unwrap();
-            fs::write(exe, b"MZ").unwrap();
-            File::options()
-                .write(true)
-                .open(exe)
-                .unwrap()
-                .set_len(3_000_000)
-                .unwrap();
-        }
-        let quoted = format!(" \"{}\" ", manual.display());
-        assert_eq!(
-            resolve_server(&quoted, &roots).map(PathBuf::from),
-            Some(manual.clone())
-        );
-        assert_eq!(
-            resolve_server("missing.exe", &roots).map(PathBuf::from),
-            Some(portable.clone())
-        );
-        fs::remove_file(portable).unwrap();
-        assert_eq!(resolve_server("", &roots).map(PathBuf::from), Some(manual));
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn ignores_interrupted_installations() {
-        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        let unfinished = root.join(".partial-test");
-        fs::create_dir_all(&unfinished).unwrap();
-        let exe = unfinished.join("llama-server.exe");
+    fn fake(dir: &Path, cuda: bool) -> PathBuf {
+        fs::create_dir_all(dir).unwrap();
+        let exe = dir.join(SERVER);
         fs::write(&exe, b"MZ").unwrap();
-        File::options()
-            .write(true)
-            .open(exe)
-            .unwrap()
-            .set_len(3_000_000)
-            .unwrap();
-        assert!(find_server_executable(&root).is_none());
+        File::options().write(true).open(&exe).unwrap().set_len(3_000_000).unwrap();
+        if cuda {
+            fs::write(dir.join("ggml-cuda.dll"), b"MZ").unwrap();
+        }
+        exe
+    }
+
+    #[test]
+    fn prefers_the_pinned_version_and_skips_unfinished_installs() {
+        let root = std::env::temp_dir().join(format!("Тест движка {}", uuid::Uuid::new_v4()));
+        fake(&root.join(".partial-1"), false);
+        assert!(find_in(&root).is_empty());
+        let other = fake(&root.join("llama.cpp-b1"), false);
+        let pinned = fake(&root.join(folder(true)).join("bin"), true);
+        assert_eq!(find_in(&root), [pinned.clone(), other]);
+        assert!(has_cuda(&pinned));
+        fs::write(root.join("ggml-rpc-server.exe"), b"MZ").unwrap();
+        assert_eq!(find_in(&root).len(), 2);
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    #[ignore = "Set LLAMA_CPU_ZIP to the official CPU archive to test offline extraction"]
-    fn extracts_official_cpu_archive() -> Result<()> {
-        let bytes = fs::read(std::env::var("LLAMA_CPU_ZIP")?)?;
-        assert_eq!(format!("{:x}", Sha256::digest(&bytes)), CPU[0].1);
+    fn old_engine_is_copied_into_the_app_folder() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        extract_zip(&bytes, &root)?;
-        let exe = find_server_executable(&root).context("missing server")?;
-        assert!(exe.with_file_name("llama.dll").is_file());
-        fs::remove_dir_all(root)?;
-        Ok(())
+        let old = fake(&root.join("old").join(folder(true)), true);
+        let runtime = root.join("Runtime");
+        let exe = adopt(&old, &runtime, true).unwrap();
+        assert_eq!(exe, runtime.join(folder(true)).join(SERVER));
+        assert!(has_cuda(&exe) && old.is_file());
+        assert!(!fs::read_dir(&runtime).unwrap().flatten().any(|e| {
+            e.file_name().to_string_lossy().starts_with(".partial-")
+        }));
+        fs::remove_dir_all(root).unwrap();
     }
-}
-
-#[test]
-fn rejects_rpc_and_incomplete_loader() {
-    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-    fs::create_dir(&root).unwrap();
-    let rpc = root.join("ggml-rpc-server.exe");
-    fs::write(&rpc, b"MZ").unwrap();
-    File::options()
-        .write(true)
-        .open(&rpc)
-        .unwrap()
-        .set_len(3_000_000)
-        .unwrap();
-    let loader = root.join("llama-server.exe");
-    fs::write(&loader, b"MZ").unwrap();
-    File::options()
-        .write(true)
-        .open(&loader)
-        .unwrap()
-        .set_len(10240)
-        .unwrap();
-    assert!(resolve_server(rpc.to_str().unwrap(), std::slice::from_ref(&root)).is_none());
-    fs::remove_dir_all(root).unwrap();
 }

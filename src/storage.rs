@@ -1,3 +1,4 @@
+use crate::{agent::context::Window, platform::write_atomic};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -7,118 +8,101 @@ use std::{
 };
 use uuid::Uuid;
 
-pub const DATA_ROOT: &str = r"D:\AI\Projects\LocalPC-Agent\UserData";
-pub const APP_ROOT: &str = r"D:\AI\Программы\LocalPC-Agent";
+/// Насколько самостоятельно действует помощник.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Только разговор, без доступа к компьютеру.
+    Chat,
+    /// Смотрит сам, перед изменениями спрашивает.
+    #[default]
+    Ask,
+    /// Не спрашивает, кроме опасного.
+    Auto,
+}
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
     pub model_path: String,
-    pub mmproj: String,
-    pub vision_disabled: bool,
+    /// Пусто — движок из папки Runtime.
     pub llama_server_path: String,
-    pub manual: bool,
-    pub context_size: usize,
-    pub gpu_layers: usize,
+    /// Пусто — подобрать автоматически.
+    pub mmproj: String,
+    /// 0 — подобрать автоматически.
+    pub context: usize,
     pub auto_stop_minutes: u32,
+    pub mode: Mode,
+    pub think: bool,
+    /// Пусто — рабочий стол.
+    pub workspace: String,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
-        let model_path = preferred_qwen4()
-            .or_else(find_first_gguf)
-            .unwrap_or_default();
         Self {
-            model_path,
-            mmproj: String::new(),
-            vision_disabled: false,
+            model_path: String::new(),
             llama_server_path: String::new(),
-            manual: false,
-            context_size: 8192,
-            gpu_layers: 0,
+            mmproj: String::new(),
+            context: 0,
             auto_stop_minutes: 15,
+            mode: Mode::Ask,
+            think: false,
+            workspace: String::new(),
         }
     }
 }
 
-impl AppSettings {
-    pub fn select_gguf(&mut self, model: &Path) {
-        if Path::new(&self.model_path) != model {
-            self.mmproj.clear();
-            self.vision_disabled = false;
-        }
-        self.model_path = model.to_string_lossy().into_owned();
-        self.find_projector();
-    }
-
-    pub fn find_projector(&mut self) {
-        if !self.vision_disabled
-            && (self.mmproj.trim().is_empty() || !Path::new(self.mmproj.trim()).is_file())
-            && let Some(path) =
-                crate::projector::discover(Path::new(self.model_path.trim().trim_matches('"')))
-        {
-            self.mmproj = path.to_string_lossy().into_owned();
-        }
-    }
-}
-
-fn preferred_qwen4() -> Option<String> {
-    let first = "Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00001-of-00002.gguf";
-    let roots = [
-        std::env::current_exe()
-            .ok()
-            .map(|p| p.with_file_name("Models")),
-        Some(PathBuf::from(r"D:\Нейронки")),
-        std::env::var_os("USERPROFILE")
-            .map(|p| PathBuf::from(p).join("Desktop/codex/Qwen4-35B-A3B/models")),
-    ];
-    roots
-        .into_iter()
-        .flatten()
-        .map(|dir| dir.join(first))
-        .find(|path| path.is_file())
-        .map(|p| p.display().to_string())
-}
-
-fn find_first_gguf() -> Option<String> {
-    let root = Path::new(r"D:\Нейронки");
-    let entries = fs::read_dir(root).ok()?;
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        if name.ends_with(".gguf")
-            && !name.starts_with("mmproj")
-            && (name.contains("00001-of-") || !name.contains("-00002-of-"))
-        {
-            return Some(entry.path().to_string_lossy().to_string());
-        }
-    }
-    None
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     User,
     Assistant,
     System,
+    Tool,
 }
 
-impl Role {
-    pub fn as_api_role(&self) -> &'static str {
-        match self {
-            Role::User => "user",
-            Role::Assistant => "assistant",
-            Role::System => "system",
-        }
-    }
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    Ok,
+    Failed,
+    Denied,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolResult {
+    pub call_id: String,
+    pub title: String,
+    pub outcome: Outcome,
+    /// Снимок или дерево окна. Быстро устаревает, старые в модель не уходят.
+    #[serde(default)]
+    pub observation: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: Role,
     pub content: String,
-    #[serde(default)]
-    pub interrupted: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thinking: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<ToolCall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<ToolResult>,
+    /// Имена файлов в папке картинок.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
+    /// Сообщение приложения под ответом. Модель его не видит.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -126,25 +110,19 @@ impl ChatMessage {
     pub fn new(role: Role, content: impl Into<String>) -> Self {
         Self {
             role,
-            interrupted: false,
             content: content.into(),
+            thinking: String::new(),
+            calls: Vec::new(),
+            tool: None,
+            images: Vec::new(),
+            notice: None,
             created_at: Utc::now(),
         }
     }
-}
 
-/// No credentials, permissions, pending input commands or images are restored.
-#[derive(Clone, Default, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Checkpoint {
-    pub task: String,
-    pub plan: String,
-    pub notes: String,
-    pub steps: usize,
-    pub status: String,
-    pub unverified: bool,
-    pub verify_save: bool,
-    pub desktop: bool,
+    pub fn is_blank(&self) -> bool {
+        self.content.trim().is_empty() && self.calls.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -154,8 +132,9 @@ pub struct ChatThread {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub messages: Vec<ChatMessage>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub checkpoint: Option<Checkpoint>,
+    /// Какая часть переписки сейчас помещается в модель.
+    #[serde(default)]
+    pub window: Window,
 }
 
 impl ChatThread {
@@ -163,22 +142,18 @@ impl ChatThread {
         let now = Utc::now();
         Self {
             id: Uuid::new_v4().to_string(),
-            title: "Новый чат".into(),
+            title: String::new(),
             created_at: now,
             updated_at: now,
             messages: Vec::new(),
-            checkpoint: None,
+            window: Window::default(),
         }
     }
 
-    pub fn add_message(&mut self, message: ChatMessage) {
-        if matches!(message.role, Role::User)
-            && self.messages.iter().all(|m| !matches!(m.role, Role::User))
-        {
-            self.title = message.content.chars().take(36).collect::<String>();
-            if message.content.chars().count() > 36 {
-                self.title.push('…');
-            }
+    pub fn push(&mut self, message: ChatMessage) {
+        if message.role == Role::User && self.title.is_empty() {
+            let line = message.content.lines().find(|l| !l.trim().is_empty());
+            self.title = crate::text::clip(line.unwrap_or("Картинка").trim(), 40);
         }
         self.updated_at = Utc::now();
         self.messages.push(message);
@@ -186,119 +161,173 @@ impl ChatThread {
 }
 
 pub struct AppStore {
-    pub chats_dir: PathBuf,
-    pub memory_path: PathBuf,
-    pub settings_path: PathBuf,
+    root: PathBuf,
 }
 
 impl AppStore {
-    pub fn new() -> Result<Self> {
-        let legacy = PathBuf::from(DATA_ROOT);
-        let root = if legacy.exists() {
-            legacy
-        } else {
-            PathBuf::from(std::env::var_os("LOCALAPPDATA").context("Нет LOCALAPPDATA")?)
-                .join("LocalPC-Agent")
-                .join("UserData")
-        };
-        let chats_dir = root.join("chats");
-        fs::create_dir_all(&chats_dir).context("Не удалось создать папку истории")?;
-        let memory_path = root.join("memory.md");
-        let settings_path = root.join("settings.json");
-        if !memory_path.exists() {
-            fs::write(
-                &memory_path,
-                "# Память LocalPC Agent\n\nДобавляй сюда факты и предпочтения, которые помощник должен помнить между чатами.\n",
-            )?;
+    pub fn open(root: PathBuf) -> Result<Self> {
+        for dir in ["chats", "images"] {
+            fs::create_dir_all(root.join(dir)).with_context(|| {
+                format!("Нет доступа к {}. Переместите приложение в обычную папку.", root.display())
+            })?;
         }
-        Ok(Self {
-            chats_dir,
-            memory_path,
-            settings_path,
-        })
+        Ok(Self { root })
     }
 
     pub fn load_settings(&self) -> AppSettings {
-        fs::read(&self.settings_path)
+        fs::read(self.root.join("settings.json"))
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<AppSettings>(&bytes).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default()
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<()> {
-        let bytes = serde_json::to_vec_pretty(settings)?;
-        fs::write(&self.settings_path, bytes).context("Не удалось сохранить настройки")
+        write_atomic(&self.root.join("settings.json"), &serde_json::to_vec_pretty(settings)?)
     }
 
-    pub fn load_chats(&self) -> Vec<ChatThread> {
-        let mut chats = fs::read_dir(&self.chats_dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| fs::read(entry.path()).ok())
-            .filter_map(|bytes| serde_json::from_slice::<ChatThread>(&bytes).ok())
-            .collect::<Vec<_>>();
+    /// Повреждённые файлы не теряются молча: остаются рядом с пометкой .broken.
+    pub fn load_chats(&self) -> (Vec<ChatThread>, usize) {
+        let mut chats = Vec::new();
+        let mut broken = 0;
+        for entry in fs::read_dir(self.root.join("chats")).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|x| x != "json") {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&path) else { continue };
+            match serde_json::from_slice::<ChatThread>(&bytes) {
+                Ok(chat) if !chat.messages.is_empty() => chats.push(chat),
+                Ok(_) => (),
+                Err(_) => {
+                    broken += 1;
+                    let _ = fs::rename(&path, path.with_extension("json.broken"));
+                }
+            }
+        }
         chats.sort_by_key(|chat| std::cmp::Reverse(chat.updated_at));
-        chats
+        (chats, broken)
+    }
+
+    fn chat_path(&self, id: &str) -> Result<PathBuf> {
+        let id = Uuid::parse_str(id).context("Некорректный ID чата")?;
+        Ok(self.root.join("chats").join(format!("{id}.json")))
     }
 
     pub fn save_chat(&self, chat: &ChatThread) -> Result<()> {
-        let id = Uuid::parse_str(&chat.id)?;
-        let path = self.chats_dir.join(format!("{id}.json"));
-        let bytes = serde_json::to_vec_pretty(chat)?;
-        fs::write(path, bytes).context("Не удалось сохранить чат")
+        write_atomic(&self.chat_path(&chat.id)?, &serde_json::to_vec_pretty(chat)?)
     }
 
-    pub fn delete_chat(&self, id: &str) -> Result<()> {
-        let id = Uuid::parse_str(id).context("Некорректный ID чата")?;
-        let path = self.chats_dir.join(format!("{id}.json"));
+    pub fn delete_chat(&self, chat: &ChatThread) -> Result<()> {
+        let path = self.chat_path(&chat.id)?;
         if path.exists() {
             fs::remove_file(path).context("Не удалось удалить файл истории")?;
+        }
+        for name in chat.messages.iter().flat_map(|m| &m.images) {
+            if let Some(path) = self.image_path(name) {
+                let _ = fs::remove_file(path);
+            }
         }
         Ok(())
     }
 
+    pub fn save_image(&self, bytes: &[u8]) -> Result<String> {
+        let ext = if bytes.starts_with(b"\x89PNG") { "png" } else { "jpg" };
+        let name = format!("{}.{ext}", Uuid::new_v4());
+        write_atomic(&self.root.join("images").join(&name), bytes)?;
+        Ok(name)
+    }
+
+    /// Имя приходит из JSON чата, поэтому допускается только своё имя файла.
+    pub fn image_path(&self, name: &str) -> Option<PathBuf> {
+        let (id, ext) = name.split_once('.')?;
+        (Uuid::parse_str(id).is_ok() && matches!(ext, "png" | "jpg"))
+            .then(|| self.root.join("images").join(name))
+    }
+
+    pub fn memory_path(&self) -> PathBuf {
+        self.root.join("memory.md")
+    }
+
     pub fn read_memory(&self) -> String {
-        fs::read_to_string(&self.memory_path).unwrap_or_default()
+        fs::read_to_string(self.memory_path()).unwrap_or_default()
     }
 
     pub fn save_memory(&self, content: &str) -> Result<()> {
-        fs::write(&self.memory_path, content).context("Не удалось сохранить память")
+        write_atomic(&self.memory_path(), content.as_bytes())
     }
+}
 
-    pub fn append_memory_note(&self, note: &str) -> Result<()> {
-        let mut memory = self.read_memory();
-        if !memory.ends_with('\n') {
-            memory.push('\n');
-        }
-        memory.push_str(&format!(
-            "\n## {}\n{}\n",
-            Utc::now().format("%Y-%m-%d %H:%M"),
-            note.trim()
-        ));
-        self.save_memory(&memory)
+/// Дописывает один факт в память.
+pub fn remember(path: &Path, note: &str) -> Result<()> {
+    let mut memory = fs::read_to_string(path).unwrap_or_default();
+    let note = note.split_whitespace().collect::<Vec<_>>().join(" ");
+    anyhow::ensure!(!note.is_empty(), "Пустая запись");
+    if memory.lines().any(|l| l.trim_start_matches("- ") == note) {
+        return Ok(());
     }
+    if !memory.is_empty() && !memory.ends_with('\n') {
+        memory.push('\n');
+    }
+    memory.push_str(&format!("- {note}\n"));
+    write_atomic(path, memory.as_bytes())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn choosing_the_same_file_preserves_a_manual_projector() {
-        let model = Path::new(r"C:\models\Qwen4-35B-A3B-IQ2_XS.gguf");
-        let mut settings = AppSettings {
-            model_path: model.display().to_string(),
-            mmproj: "custom.gguf".into(),
-            ..Default::default()
-        };
-        settings.select_gguf(model);
-        assert_eq!(settings.mmproj, "custom.gguf");
-        settings.select_gguf(Path::new(r"C:\models\other.gguf"));
-        assert!(settings.mmproj.is_empty());
+
+    fn store() -> AppStore {
+        AppStore::open(std::env::temp_dir().join(Uuid::new_v4().to_string())).unwrap()
     }
 
     #[test]
-    fn default_settings_use_8192_context() {
-        assert_eq!(AppSettings::default().context_size, 8192);
+    fn reads_chats_and_settings_of_the_previous_version() {
+        let s = store();
+        let id = Uuid::new_v4();
+        let old = format!(
+            r#"{{"id":"{id}","title":"Старый","created_at":"2026-12-19T00:00:00Z","updated_at":"2026-12-19T00:00:00Z",
+            "messages":[{{"role":"user","content":"привет","interrupted":false,"created_at":"2026-12-19T00:00:00Z"}}],
+            "checkpoint":{{"task":"x","steps":3}}}}"#
+        );
+        fs::write(s.root.join(format!("chats/{id}.json")), old).unwrap();
+        fs::write(
+            s.root.join("settings.json"),
+            r#"{"model_path":"D:\\m.gguf","manual":true,"context_size":1024,"gpu_layers":9,"auto_stop_minutes":30}"#,
+        )
+        .unwrap();
+        let (chats, broken) = s.load_chats();
+        assert_eq!((chats.len(), broken), (1, 0));
+        assert_eq!(chats[0].messages[0].content, "привет");
+        let settings = s.load_settings();
+        assert_eq!(settings.model_path, r"D:\m.gguf");
+        assert_eq!((settings.context, settings.auto_stop_minutes), (0, 30));
+    }
+
+    #[test]
+    fn broken_chat_is_kept_aside_and_reported() {
+        let s = store();
+        let path = s.root.join(format!("chats/{}.json", Uuid::new_v4()));
+        fs::write(&path, b"{\"id\":").unwrap();
+        assert_eq!(s.load_chats().1, 1);
+        assert!(!path.exists() && path.with_extension("json.broken").exists());
+        assert_eq!(s.load_chats().1, 0);
+    }
+
+    #[test]
+    fn image_names_cannot_leave_the_folder() {
+        let s = store();
+        let name = s.save_image(b"\x89PNG....").unwrap();
+        assert!(s.image_path(&name).unwrap().is_file());
+        for bad in ["../settings.json", "a.png", r"..\x.png", "C:\\x.png"] {
+            assert!(s.image_path(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn memory_appends_single_line_facts_without_duplicates() {
+        let s = store();
+        remember(&s.memory_path(), "любит\nкраткие ответы").unwrap();
+        remember(&s.memory_path(), "любит краткие ответы").unwrap();
+        assert_eq!(s.read_memory(), "- любит краткие ответы\n");
     }
 }

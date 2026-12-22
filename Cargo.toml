@@ -1,23 +1,50 @@
 [package]
 name = "local-pc-agent"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
+
+[features]
+# Рендер экранов в PNG для проверки вида: cargo test --features preview preview
+preview = ["dep:egui_kittest", "eframe/accesskit"]
 
 [dependencies]
 anyhow = "1.0"
+arboard = { version = "3.6", default-features = false, features = ["image-data"] }
 base64 = "0.22.1"
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 chrono = { version = "0.4", features = ["serde"] }
 eframe = { version = "0.33", default-features = false, features = ["glow", "default_fonts"] }
 egui = "0.33"
-rfd = "0.15"
+egui-phosphor = "0.11"
+egui_kittest = { version = "0.33", features = ["wgpu", "snapshot"], optional = true }
+encoding_rs = "0.8"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+nvml-wrapper = "0.13"
+pulldown-cmark = { version = "0.13", default-features = false }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+rfd = "0.15"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.10"
 sysinfo = "0.37"
+tokio = { version = "1", features = ["rt", "time"] }
+trash = "5.2"
 uuid = { version = "1.0", features = ["v4", "serde"] }
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
-nvml-wrapper = "0.13"
-sha2 = "0.10"
-tokio = { version = "1", features = ["rt", "time"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_Security", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_Storage_FileSystem"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Security_WinTrust",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

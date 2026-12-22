@@ -1,3 +1,0 @@
-RUSTUP_HOME=D:\AI\Программы\RustToolchain\rustup
-CARGO_HOME=D:\AI\Программы\RustToolchain\cargo
-CARGO_TARGET_DIR=D:\AI\Temp\LocalPC-Agent\target
