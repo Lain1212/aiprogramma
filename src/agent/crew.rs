@@ -156,7 +156,7 @@ impl Agent {
         let mut tools = tools::schemas(&access, &[]);
         tools.retain(|t| TOOLS.iter().any(|name| t["function"]["name"] == *name));
         let place = Ready { ctx: ready.ctx.min(CONTEXT), vision: false, ..ready };
-        let system = brief(&access, &env.settings.workspace);
+        let system = brief(&access, env.workspace());
         let mut body = self.body(&mut helper.chat, env, &place, system, tools);
         body["max_tokens"] = json!(ANSWER);
         body["temperature"] = json!(0.3);
@@ -235,7 +235,7 @@ impl Agent {
     }
 
     fn errand(&mut self, chat: &mut ChatThread, env: &Env) {
-        let places = Places::new(&env.settings.workspace, env.settings.picture_folder());
+        let places = Places::new(env.workspace(), env.settings.picture_folder());
         while let Some(crew) = &mut self.crew
             && let Some(call) = crew.queue.front().cloned()
             && let Some(helper) = crew.helpers.iter_mut().find(|h| h.stage == Stage::Working)

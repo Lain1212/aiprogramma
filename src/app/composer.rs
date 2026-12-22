@@ -1,4 +1,4 @@
-use super::{App, Kind, Page, theme};
+use super::{App, Kind, Page, sidebar::Line, theme};
 use crate::{agent::State, storage::Mode};
 use egui::{
     Align, CornerRadius, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, Popup, RichText,
@@ -32,9 +32,13 @@ impl App {
         self.notices(ui);
         self.commands(ui);
         ui.spacing_mut().item_spacing.y = 4.;
+        let id = egui::Id::new(INPUT);
+        let typing = ui.memory(|m| m.has_focus(id));
+        let lit = ui.ctx().animate_bool_with_time(id.with("edge"), typing, 0.15);
+        let edge = theme::blend(theme::c().line, theme::c().weak, 0.45 * lit);
         Frame::new()
             .fill(theme::c().field)
-            .stroke(Stroke::new(1_f32, theme::c().line))
+            .stroke(Stroke::new(1_f32, edge))
             .corner_radius(CornerRadius::same(20))
             .inner_margin(Margin { left: 16, right: 9, top: 13, bottom: 8 })
             .show(ui, |ui| {
@@ -60,14 +64,15 @@ impl App {
             for option in [Mode::Chat, Mode::Ask, Mode::Auto] {
                 let (mark, name, about) = mode(option);
                 let chosen = option == self.settings.mode;
-                if choice(ui, mark, name, about, chosen) {
+                if theme::item(ui, mark, name, about, chosen) {
                     self.settings.mode = option;
                     ui.close();
                 }
             }
         });
         if self.settings.mode != Mode::Chat {
-            self.place(ui, Kind::PickFolder, true);
+            let own = self.project_of(&self.current).is_some();
+            self.place(ui, if own { Kind::PickProject } else { Kind::PickFolder }, true);
         }
         self.attention(ui);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -94,9 +99,10 @@ impl App {
         let mut chosen = None;
         theme::card().inner_margin(Margin::same(6)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.;
-            for (name, about) in found {
-                let line = format!("/{name}   {}", crate::text::clip(&about, 90));
-                if super::sidebar::row(ui, icon::PUZZLE_PIECE, &line, "", false).clicked() {
+            for (index, (name, about)) in found.into_iter().enumerate() {
+                let text = format!("/{name}   {}", crate::text::clip(&about, 90));
+                let line = Line { selected: index == 0, ..Line::new(icon::PUZZLE_PIECE, &text) };
+                if super::sidebar::row(ui, line).clicked() {
                     chosen = Some(name);
                 }
             }
@@ -160,7 +166,7 @@ impl App {
         if let Some((label, part, stop)) = progress {
             ui.horizontal(|ui| {
                 ui.label(theme::weak(format!("Скачиваю зрение · {label}")));
-                ui.add(egui::ProgressBar::new(part.unwrap_or(0.)).desired_width(160.).desired_height(6.));
+                theme::progress(ui, "vision", part.unwrap_or(0.), 160.);
                 if theme::quiet(ui, icon::X, "Отменить").clicked() {
                     stop.store(true, std::sync::atomic::Ordering::Release);
                 }
@@ -168,7 +174,7 @@ impl App {
         } else if blind && let Some(asset) = self.missing_vision {
             ui.horizontal(|ui| {
                 ui.label(theme::weak("Чтобы модель увидела картинку, нужен модуль зрения."));
-                if ui.button(format!("Скачать {} МБ", asset.bytes / 1_000_000)).clicked() {
+                if theme::second(ui, format!("Скачать {} МБ", asset.bytes / 1_000_000)).clicked() {
                     self.install_vision(ui.ctx());
                 }
             });
@@ -242,12 +248,13 @@ impl App {
     fn controls(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.x = 2.;
         self.plus(ui);
-        toggle(ui, &mut self.settings.think, icon::BRAIN, "Думать", "Рассуждать перед ответом. Дольше, но точнее");
-        toggle(
+        ui.spacing_mut().button_padding = vec2(8., 6.);
+        let hint = "Рассуждать перед ответом. Дольше, но точнее";
+        theme::check(ui, &mut self.settings.think, format!("{}  Думать", icon::BRAIN), hint);
+        theme::check(
             ui,
             &mut self.settings.web,
-            icon::GLOBE,
-            "Поиск",
+            format!("{}  Поиск", icon::GLOBE),
             "Искать в интернете, когда это нужно. Запрос уходит поисковому сервису, остальной разговор остаётся здесь",
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -285,19 +292,19 @@ impl App {
         Popup::menu(&plus).show(|ui| {
             ui.set_width(320.);
             let about = "Снимок экрана можно вставить через Ctrl+V";
-            if choice(ui, icon::PAPERCLIP, "Файл или картинка", about, false) {
+            if theme::item(ui, icon::PAPERCLIP, "Файл или картинка", about, false) {
                 self.pick(ui.ctx(), Kind::PickFiles);
                 ui.close();
             }
             for skill in self.skills.iter().take(6) {
                 let about = crate::text::clip(&skill.about, 80);
-                if choice(ui, icon::PUZZLE_PIECE, &skill.name, &about, false) {
+                if theme::item(ui, icon::PUZZLE_PIECE, &skill.name, &about, false) {
                     chosen = Some(skill.name.clone());
                     ui.close();
                 }
             }
             let about = "Готовые навыки: сайты, Excel, Unity, Blender";
-            if choice(ui, icon::STOREFRONT, "Плагины", about, false) {
+            if theme::item(ui, icon::STOREFRONT, "Плагины", about, false) {
                 self.page = Page::Plugins;
                 ui.close();
             }
@@ -308,21 +315,14 @@ impl App {
     }
 }
 
-fn toggle(ui: &mut Ui, on: &mut bool, mark: &str, name: &str, hint: &str) {
-    let color = if *on { theme::c().text } else { theme::c().weak };
-    let fill = if *on { theme::c().hover } else { egui::Color32::TRANSPARENT };
-    ui.spacing_mut().button_padding = vec2(8., 6.);
-    let button = egui::Button::new(RichText::new(format!("{mark}  {name}")).color(color));
-    if ui.add(button.fill(fill)).on_hover_text(hint).clicked() {
-        *on = !*on;
-    }
-}
-
 fn round(ui: &mut Ui, mark: &str, active: bool, hint: &str) -> egui::Response {
-    let (fill, text) =
-        if active { (theme::c().accent, theme::c().on_accent) } else { (theme::c().hover, theme::c().weak) };
     let (rect, response) = ui.allocate_exact_size(vec2(32., 32.), egui::Sense::click());
-    ui.painter().circle_filled(rect.center(), 16., fill);
+    let c = theme::c();
+    let lit = ui.ctx().animate_bool_with_time(response.id.with("on"), active, 0.15);
+    let heat = theme::heat(ui, response.id) * lit;
+    let fill = theme::blend(theme::blend(c.hover, c.accent, lit), c.on_accent, 0.14 * heat.min(1.));
+    let text = theme::blend(c.weak, c.on_accent, lit);
+    ui.painter().circle_filled(rect.center(), 16. - (heat - 1.).max(0.) * 2., fill);
     if mark == icon::STOP {
         let square = egui::Rect::from_center_size(rect.center(), vec2(11., 11.));
         ui.painter().rect_filled(square, CornerRadius::same(2), text);
@@ -330,19 +330,6 @@ fn round(ui: &mut Ui, mark: &str, active: bool, hint: &str) -> egui::Response {
         let font = egui::FontId::proportional(17.);
         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, mark, font, text);
     }
-    response.on_hover_text(hint)
-}
-
-pub(super) fn choice(ui: &mut Ui, mark: &str, name: &str, about: &str, chosen: bool) -> bool {
-    let fill = if chosen { theme::c().hover } else { egui::Color32::TRANSPARENT };
-    let mut text = egui::text::LayoutJob::default();
-    let font = |size| egui::FontId::proportional(size);
-    text.append(&format!("{mark}  {name}\n"), 0., egui::TextFormat::simple(font(14.5), theme::c().text));
-    text.append(about, 0., egui::TextFormat::simple(font(12.5), theme::c().weak));
-    let button = egui::Button::new(text)
-        .fill(fill)
-        .wrap()
-        .min_size(vec2(ui.available_width(), 46.))
-        .right_text(if chosen { icon::CHECK } else { "" });
-    ui.add(button).clicked()
+    let cursor = if active { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default };
+    response.on_hover_cursor(cursor).on_hover_text(hint)
 }

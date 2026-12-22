@@ -68,6 +68,7 @@ fn entry(ui: &mut Ui, id: &str, about: impl FnOnce(&mut Ui), side: impl FnOnce(&
 impl App {
     pub(super) fn plugins_page(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().frame(Frame::new().fill(theme::c().back)).show(ctx, |ui| {
+            self.appear(ui);
             ScrollArea::vertical().id_salt("plugins").auto_shrink(false).show(ui, |ui| {
                 ui.add_space(34.);
                 theme::column(ui, |ui| self.plugins_body(ui));
@@ -268,19 +269,20 @@ impl App {
 }
 
 fn options(ui: &mut Ui, index: usize, plugin: &Plugin, act: &mut Option<Act>) {
+    ui.spacing_mut().item_spacing.y = 1.;
     for (mark, name, choice) in [
         (icon::ARROW_CLOCKWISE, "Скачать заново", Act::Update(index)),
         (icon::FOLDER_OPEN, "Открыть папку", Act::Folder(index)),
         (icon::GITHUB_LOGO, "Страница на GitHub", Act::Page(plugin.source.clone())),
-        (icon::TRASH, "Удалить", Act::Remove(index)),
     ] {
-        let button = egui::Button::new(format!("{mark}  {name}"))
-            .fill(egui::Color32::TRANSPARENT)
-            .right_text("");
-        if ui.add_sized([ui.available_width(), 32.], button).clicked() {
+        if theme::item(ui, mark, name, "", false) {
             *act = Some(choice);
             ui.close();
         }
+    }
+    if theme::danger(ui, icon::TRASH, "Удалить") {
+        *act = Some(Act::Remove(index));
+        ui.close();
     }
 }
 

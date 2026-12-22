@@ -1,5 +1,5 @@
 use super::{App, Page, sidebar, theme};
-use crate::storage::Mode;
+use crate::storage::{Mode, Project};
 use chrono::Timelike;
 use egui::Ui;
 use egui_phosphor::regular as icon;
@@ -28,15 +28,33 @@ impl App {
             ui.add_space(20.);
             return theme::column(ui, |ui| self.notices(ui));
         }
-        ui.vertical_centered(|ui| ui.label(theme::headline(greeting(), 34.)));
+        let project = self.project_of(&self.current).cloned();
+        ui.vertical_centered(|ui| match &project {
+            Some(project) => self.project_card(ui, project),
+            None => _ = ui.label(theme::headline(greeting(), 34.)),
+        });
         ui.add_space(18.);
         theme::column(ui, |ui| {
             self.compose(ui);
-            if self.input.is_empty() {
+            if self.input.is_empty() && project.is_none() {
                 ui.add_space(10.);
                 self.ideas(ui);
             }
         });
+    }
+
+    fn project_card(&mut self, ui: &mut Ui, project: &Project) {
+        let name = crate::text::clip(&project.name, 44);
+        ui.label(theme::headline(&name, 34.));
+        let wishes = project.wishes.split_whitespace().collect::<Vec<_>>().join(" ");
+        let about = match wishes.as_str() {
+            "" => "Новый чат проекта. Добавьте указания, и помощник учтёт их в каждом чате.".to_owned(),
+            wishes => crate::text::clip(wishes, 110),
+        };
+        ui.label(theme::weak(about));
+        if theme::quiet(ui, format!("{}  Настроить проект", icon::SLIDERS_HORIZONTAL), "").clicked() {
+            self.draft_project(Some(&project.id));
+        }
     }
 
     fn ideas(&mut self, ui: &mut Ui) {
@@ -52,7 +70,7 @@ impl App {
         ];
         ui.spacing_mut().item_spacing.y = 1.;
         for (_, mark, name, text) in ideas.into_iter().filter(|idea| idea.0).take(4) {
-            if sidebar::row(ui, mark, name, "", false).clicked() {
+            if sidebar::row(ui, sidebar::Line::new(mark, name)).clicked() {
                 self.write(ui.ctx(), text.to_owned());
             }
         }

@@ -43,7 +43,7 @@ fn take(name: &str, size: [f32; 2], setup: impl FnOnce(&mut App), act: impl FnOn
     app.focus = false;
     setup(&mut app);
     *harness.state_mut() = Some(app);
-    harness.run_steps(6);
+    harness.run_steps(18);
     act(&mut harness);
     let image = harness.render().unwrap();
     if let Some(out) = std::env::var_os("PREVIEW_DIR") {
@@ -80,7 +80,7 @@ fn named(
 
 fn fill(app: &mut App) {
     app.settings.model_path = "Models/Qwen3.5-9B-Q4_K_M.gguf".into();
-    app.agent.host.status = Status::Ready(Ready { ctx: 16384, vision: true, gpu: true, spills: None });
+    app.agent.host.status = Status::Ready(Ready { ctx: 16384, vision: true, gpu: true, spills: None, pace: None });
     for (title, days) in [("Почему тормозит Unity", 0), ("Рецепт борща", 1), ("Сортировка фотографий по папкам и датам", 20)] {
         let mut chat = ChatThread::blank();
         chat.push(message(Role::User, title));
@@ -128,6 +128,24 @@ fn online(app: &mut App) {
     let last = chat.messages.len() - 2;
     chat.messages[last].calls[0].name = "web_search".into();
     chat.push(message(Role::Assistant, "Последняя версия с долгой поддержкой — **Unity 6.7 LTS**, вышла 9 декабря 2026 года ([Unity](https://unity.com/releases/editor/whats-new/6000.7.0))."));
+}
+
+fn sorted(app: &mut App) {
+    fill(app);
+    let project = |name: &str, wishes: &str, open| Project {
+        name: name.into(),
+        wishes: wishes.into(),
+        open,
+        ..Project::blank()
+    };
+    app.projects = vec![
+        project("Игра про гонки", "Игра на Unity 6. Пиши на C#, объясняй коротко", true),
+        project("Ремонт квартиры", "Бюджет 400 тысяч, считай в рублях", true),
+        project("Учёба", "", false),
+    ];
+    app.chats[0].project = app.projects[0].id.clone();
+    app.chats[2].pinned = true;
+    app.current.project = app.projects[0].id.clone();
 }
 
 fn plugin(id: &str, name: &str, about: &str, skills: &[(&str, &str, bool)]) -> Plugin {
@@ -252,6 +270,39 @@ fn preview() {
         fill(app);
         app.settings.sidebar = false;
     });
+    shot("26-projects", [1120., 700.], sorted);
+    shot("26-project-welcome", [1120., 700.], |app| {
+        sorted(app);
+        let id = app.projects[1].id.clone();
+        app.new_chat(&id);
+        app.focus = true;
+    });
+    shot("26-project-new", [1120., 700.], |app| {
+        sorted(app);
+        let mut project = app.projects[0].clone();
+        project.workspace = "D:\\Games\\Racing".into();
+        app.drafting = Some(project);
+    });
+    take("26-project-menu", [1120., 700.], sorted, |harness| {
+        harness.get_by_label("Почему тормозит Unity").click_secondary();
+        harness.run_steps(20);
+    });
+    take("26-project-hover", [1120., 700.], sorted, |harness| {
+        harness.get_by_label("Ремонт квартиры").hover();
+        harness.run_steps(12);
+    });
+    take("27-copied", [1120., 860.], fill, |harness| {
+        harness.get_all_by_label("Скопировать код").next().unwrap().click();
+        harness.run_steps(24);
+    });
+    let settings = |app: &mut App| {
+        fill(app);
+        app.page = Page::Settings;
+    };
+    take("27-hover", [1120., 700.], settings, |harness| {
+        harness.get_by_label("Подробно").hover();
+        harness.run_steps(12);
+    });
     shot("18-helpers", [1120., 780.], |app| {
         fill(app);
         app.current = ChatThread::blank();
@@ -278,7 +329,7 @@ fn preview() {
     click("7-menu", [1120., 600.], &["Qwen3.5 9B"], 20, |app| {
         fill(app);
         app.agent.host.status =
-            Status::Ready(Ready { ctx: 16384, vision: true, gpu: true, spills: Some(45) });
+            Status::Ready(Ready { ctx: 16384, vision: true, gpu: true, spills: Some(45), pace: None });
     });
     click("8-mode", [1120., 600.], &["Спрашивать"], 20, fill);
     click("9-steps", [1120., 860.], &["Работал", "Меняю", "powershell ./"], 20, fill);

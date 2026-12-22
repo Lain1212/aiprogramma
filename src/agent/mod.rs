@@ -15,8 +15,8 @@ use crate::{
     plugins::Skill,
     runtime::{Config, Ready},
     storage::{
-        AppSettings, AppStore, ChatMessage, ChatThread, Level, Mode, Outcome, Role, ToolCall,
-        ToolResult,
+        AppSettings, AppStore, ChatMessage, ChatThread, Level, Mode, Outcome, Project, Role,
+        ToolCall, ToolResult,
     },
 };
 pub use crew::{Helper, Stage};
@@ -39,6 +39,8 @@ use watch::Advice;
 const MAX_STEPS: usize = 100;
 const STEP_THOUGHTS: usize = 400;
 const DOUBT_THOUGHTS: usize = 500;
+const LEAST_THOUGHTS: usize = 150;
+const SLOW_PACE: f32 = 8.;
 const FAILED: &str = "Не выполнялось: предыдущий шаг не удался.";
 const PRIVATE: &str = "Это служебная папка приложения: переписка, настройки, журнал. Ответа на задачу там нет, а всё важное из разговора у тебя уже есть";
 const LOGINS: &str = "Профиль браузера закрыт: в нём пароли и входы пользователя. Не читай его, не копируй и не запускай браузер заново. Открой страницу в обычном браузере через Start-Process 'адрес' и работай в его окне через look, click и type_text";
@@ -118,6 +120,14 @@ pub struct Env<'a> {
     pub settings: &'a AppSettings,
     pub store: &'a AppStore,
     pub skills: &'a [Skill],
+    pub project: Option<&'a Project>,
+}
+
+impl<'a> Env<'a> {
+    pub fn workspace(&self) -> &'a str {
+        let own = self.project.map_or("", |project| project.workspace.trim());
+        if own.is_empty() { &self.settings.workspace } else { own }
+    }
 }
 
 #[derive(Default)]
@@ -430,10 +440,26 @@ impl Agent {
                 Level::Usual => (answer / 2, STEP_THOUGHTS),
                 Level::High => (answer * 3 / 4, STEP_THOUGHTS * 4),
             };
-            body["thinking_budget_tokens"] =
-                json!(if self.turn.smooth { budget.min(step) } else { budget });
+            let budget = if self.turn.smooth { budget.min(step) } else { budget };
+            let bearable = self.bearable(settings.depth, ready).unwrap_or(budget);
+            body["thinking_budget_tokens"] = json!(budget.min(bearable));
         }
         body
+    }
+
+    /// Сколько токенов раздумий не заставят ждать. Медленный компьютер думает короче, а не дольше.
+    fn bearable(&self, depth: Level, ready: &Ready) -> Option<usize> {
+        let slow = !ready.gpu || ready.spills.is_some();
+        let pace = Some(self.speed).filter(|speed| *speed > 0.).or(ready.pace);
+        let pace = pace.or(slow.then_some(SLOW_PACE))?;
+        let seconds = match (depth, self.turn.steps) {
+            (Level::High, _) => return None,
+            (Level::Low, 0..=1) => 15.,
+            (Level::Low, _) => 8.,
+            (Level::Usual, 0..=1) => 60.,
+            (Level::Usual, _) => 20.,
+        };
+        Some(((pace * seconds) as usize).max(LEAST_THOUGHTS))
     }
 
     fn body(
@@ -478,7 +504,9 @@ impl Agent {
         if reply.prompt_tokens > 300 {
             self.ratio = (self.sent as f32 / reply.prompt_tokens as f32 * 0.95).clamp(0.3, 6.);
         }
-        self.speed = reply.tokens_per_second;
+        if reply.tokens_per_second > 0. {
+            self.speed = reply.tokens_per_second;
+        }
     }
 
     fn system(&mut self, chat: &ChatThread, env: &Env, vision: bool) -> String {
@@ -554,7 +582,7 @@ impl Agent {
         if self.heed(chat, env) {
             return;
         }
-        let places = Places::new(&env.settings.workspace, env.settings.picture_folder());
+        let places = Places::new(env.workspace(), env.settings.picture_folder());
         let vision = self.host.ready().is_some_and(|r| r.vision);
         let mode = env.settings.mode;
         while let Some(call) = self.turn.queue.front().cloned() {
@@ -747,7 +775,7 @@ impl Agent {
     fn observed(&mut self, env: &Env, action: &DesktopAction, seen: Observation) -> Output {
         let mut text = seen.text;
         if seen.files {
-            let example = Places::new(&env.settings.workspace, "").workspace.join("имя.txt");
+            let example = Places::new(env.workspace(), "").workspace.join("имя.txt");
             text.push_str(&format!(
                 "\nЗдесь выбирают файл. Введи сразу полный путь через type_text с enter=true, например {}",
                 example.display()

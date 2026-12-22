@@ -32,6 +32,8 @@ pub(super) enum Kind {
     PickFiles,
     PickFolder,
     PickPictures,
+    PickProject,
+    PickDraft,
     Export,
     Update,
     Plugin(Option<usize>),
@@ -88,6 +90,12 @@ impl App {
             }
             (Kind::PickPictures, Ok(Some(path))) => {
                 self.settings.keep_pictures_in(path.to_string_lossy().into_owned())
+            }
+            (Kind::PickProject, Ok(Some(path))) => self.place_project(&path),
+            (Kind::PickDraft, Ok(Some(path))) => {
+                if let Some(draft) = &mut self.drafting {
+                    draft.workspace = path.to_string_lossy().into_owned();
+                }
             }
             (Kind::Vision, Ok(_)) => {
                 self.model_changed();
@@ -181,6 +189,9 @@ impl App {
                     .pick_file(),
                 Kind::PickFolder => dialog.set_title("Куда сохранять файлы").pick_folder(),
                 Kind::PickPictures => dialog.set_title("Куда сохранять картинки").pick_folder(),
+                Kind::PickProject | Kind::PickDraft => {
+                    dialog.set_title("Где лежат файлы проекта").pick_folder()
+                }
                 _ => dialog.set_title("Прикрепить файл").pick_file(),
             })
         });

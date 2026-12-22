@@ -257,6 +257,22 @@ pub struct Window {
     pub steps: usize,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub wishes: String,
+    pub workspace: String,
+    pub open: bool,
+}
+
+impl Project {
+    pub fn blank() -> Self {
+        Self { id: Uuid::new_v4().to_string(), open: true, ..Self::default() }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChatThread {
     pub id: String,
@@ -266,6 +282,8 @@ pub struct ChatThread {
     pub messages: Vec<ChatMessage>,
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project: String,
     #[serde(default)]
     pub window: Window,
 }
@@ -280,6 +298,7 @@ impl ChatThread {
             updated_at: now,
             messages: Vec::new(),
             pinned: false,
+            project: String::new(),
             window: Window::default(),
         }
     }
@@ -343,6 +362,19 @@ impl AppStore {
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<()> {
         write_atomic(&self.root.join("settings.json"), &serde_json::to_vec_pretty(settings)?)
+    }
+
+    pub fn load_projects(&self) -> Vec<Project> {
+        let path = self.root.join("projects.json");
+        let Ok(bytes) = fs::read(&path) else { return Vec::new() };
+        serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+            let _ = fs::rename(&path, path.with_extension("json.broken"));
+            Vec::new()
+        })
+    }
+
+    pub fn save_projects(&self, projects: &[Project]) -> Result<()> {
+        write_atomic(&self.root.join("projects.json"), &serde_json::to_vec_pretty(projects)?)
     }
 
     pub fn load_chats(&self) -> (Vec<ChatThread>, usize) {
@@ -499,6 +531,23 @@ mod tests {
             chat.markdown(),
             "# Как варить Борщ?\n\n## Вы\n\nКак варить Борщ?\n\n## Помощник\n\nНачните со **свёклы**.\n"
         );
+    }
+
+    #[test]
+    fn projects_survive_a_restart() {
+        let s = store();
+        assert!(s.load_projects().is_empty());
+        let site = Project { name: "Сайт".into(), wishes: "Пиши коротко".into(), ..Project::blank() };
+        let mut chat = ChatThread::blank();
+        chat.project = site.id.clone();
+        chat.push(ChatMessage::new(Role::User, "Привет"));
+        s.save_chat(&chat).unwrap();
+        s.save_projects(std::slice::from_ref(&site)).unwrap();
+        assert_eq!(s.load_projects(), [site.clone()]);
+        assert_eq!(s.load_chats().0[0].project, site.id);
+        let path = s.root.join("projects.json");
+        fs::write(&path, b"[{").unwrap();
+        assert!(s.load_projects().is_empty() && path.with_extension("json.broken").exists());
     }
 
     #[test]

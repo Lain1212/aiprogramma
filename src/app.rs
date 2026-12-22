@@ -8,6 +8,7 @@ mod places;
 mod plugins;
 #[cfg(all(test, feature = "preview"))]
 mod preview;
+mod projects;
 mod settings;
 mod sidebar;
 mod steps;
@@ -23,7 +24,7 @@ use crate::{
     paths, platform,
     plugins::{Plugin, Skill},
     presence,
-    storage::{AppSettings, AppStore, ChatMessage, ChatThread, Role},
+    storage::{AppSettings, AppStore, ChatMessage, ChatThread, Project, Role},
     update,
 };
 use anyhow::Result;
@@ -97,11 +98,18 @@ struct Editing {
     draft: String,
 }
 
+#[derive(Default)]
+struct Shown {
+    place: (Page, Tab, String),
+    since: f64,
+}
+
 pub struct App {
     store: AppStore,
     settings: AppSettings,
     saved: AppSettings,
     chats: Vec<ChatThread>,
+    projects: Vec<Project>,
     current: ChatThread,
     agent: Agent,
     page: Page,
@@ -133,7 +141,11 @@ pub struct App {
     update: update::Check,
     fresh: Option<PathBuf>,
     confirm_delete: Option<String>,
+    confirm_disband: Option<String>,
     renaming: Option<(String, String)>,
+    drafting: Option<Project>,
+    shown: Shown,
+    fresh_from: thread::Arrival,
     searching: bool,
     search: String,
     matches: (String, HashSet<String>),
@@ -173,6 +185,7 @@ impl App {
             saved: settings.clone(),
             memory: store.read_memory(),
             wishes: settings.wishes.clone(),
+            projects: store.load_projects(),
             store,
             settings,
             chats,
@@ -204,7 +217,11 @@ impl App {
             update: update::Check::at_start(ctx),
             fresh: None,
             confirm_delete: None,
+            confirm_disband: None,
             renaming: None,
+            drafting: None,
+            shown: Shown::default(),
+            fresh_from: Default::default(),
             searching: false,
             search: String::new(),
             matches: Default::default(),
@@ -283,11 +300,16 @@ impl App {
         &mut self,
         f: impl FnOnce(&mut Agent, &mut ChatThread, &Env) -> T,
     ) -> Option<T> {
-        let env = Env { settings: &self.settings, store: &self.store, skills: &self.skills };
         let chat = if self.agent.chat_id == self.current.id || self.agent.chat_id.is_empty() {
             &mut self.current
         } else {
             self.chats.iter_mut().find(|c| c.id == self.agent.chat_id)?
+        };
+        let env = Env {
+            settings: &self.settings,
+            store: &self.store,
+            skills: &self.skills,
+            project: self.projects.iter().find(|project| project.id == chat.project),
         };
         Some(f(&mut self.agent, chat, &env))
     }
@@ -548,12 +570,29 @@ impl App {
         self.sidebar(ctx);
         self.confirm(ctx);
         self.rename(ctx);
+        self.disband(ctx);
+        self.project_window(ctx);
         self.header(ctx);
         match self.page {
             Page::Chat => self.chat_page(ctx),
             Page::Models => self.models_page(ctx),
             Page::Plugins => self.plugins_page(ctx),
             Page::Settings => self.settings_page(ctx),
+        }
+    }
+
+    /// Новая страница проявляется, а не выскакивает.
+    fn appear(&mut self, ui: &mut egui::Ui) {
+        const TIME: f32 = 0.16;
+        let now = ui.input(|i| i.time);
+        let place = (self.page, self.tab, self.current.id.clone());
+        if self.shown.place != place {
+            self.shown = Shown { place, since: now };
+        }
+        let part = (now - self.shown.since) as f32 / TIME;
+        if part < 1. {
+            ui.multiply_opacity(0.2 + 0.8 * part);
+            ui.ctx().request_repaint();
         }
     }
 
@@ -566,7 +605,7 @@ impl App {
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
-            self.open_chat(ChatThread::blank());
+            self.new_chat("");
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
             self.settings.sidebar = true;
@@ -578,7 +617,10 @@ impl App {
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
             self.open_settings();
         }
-        let modal = self.confirm_delete.is_some() || self.renaming.is_some();
+        let modal = self.confirm_delete.is_some()
+            || self.confirm_disband.is_some()
+            || self.renaming.is_some()
+            || self.drafting.is_some();
         let popup = modal || egui::Popup::is_any_open(ctx);
         if !popup && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if self.talk.busy() {

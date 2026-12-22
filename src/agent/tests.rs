@@ -14,6 +14,7 @@ struct Bench {
     settings: AppSettings,
     store: AppStore,
     skills: Vec<Skill>,
+    project: Option<Project>,
     dir: PathBuf,
     out: Outbox,
     asked: Box<dyn Fn() -> Option<Value>>,
@@ -25,7 +26,7 @@ impl Bench {
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let store = AppStore::open(dir.join("data")).unwrap();
         let mut agent = Agent::new(Arc::new(|| ()));
-        let ready = Ready { ctx: 16384, vision: true, gpu: true, spills: None };
+        let ready = Ready { ctx: 16384, vision: true, gpu: true, spills: None, pace: None };
         let (host, out, asked) = Host::fake(ready);
         agent.host = host;
         let settings = AppSettings {
@@ -40,6 +41,7 @@ impl Bench {
             settings,
             store,
             skills: Vec::new(),
+            project: None,
             dir,
             out,
             asked: Box::new(asked),
@@ -54,7 +56,12 @@ impl Bench {
     }
 
     fn with<T>(&mut self, f: impl FnOnce(&mut Agent, &mut ChatThread, &Env) -> T) -> T {
-        let env = Env { settings: &self.settings, store: &self.store, skills: &self.skills };
+        let env = Env {
+            settings: &self.settings,
+            store: &self.store,
+            skills: &self.skills,
+            project: self.project.as_ref(),
+        };
         f(&mut self.agent, &mut self.chat, &env)
     }
 
@@ -490,7 +497,7 @@ fn overflow_shrinks_the_history_and_retries() {
 #[test]
 fn instructions_are_read_ahead_without_touching_the_chat() {
     let mut b = Bench::new(Mode::Ask);
-    b.out.send(Event::Ready(Ready { ctx: 16384, vision: true, gpu: true, spills: None }));
+    b.out.send(Event::Ready(Ready { ctx: 16384, vision: true, gpu: true, spills: None, pace: None }));
     b.tick();
     let warm = (b.asked)().expect("прогрев");
     let body = b.say("Привет");
@@ -796,13 +803,31 @@ fn a_restarted_engine_goes_on_with_the_helper() {
     b.out.send(Event::Done(Err(Failure::Other("Не хватило памяти".into()))));
     b.tick();
     assert!(matches!(b.agent.state, State::Waiting) && (b.asked)().is_none());
-    b.out.send(Event::Ready(Ready { ctx: 8192, vision: false, gpu: true, spills: None }));
+    b.out.send(Event::Ready(Ready { ctx: 8192, vision: false, gpu: true, spills: None, pace: None }));
     b.tick();
     assert!((b.asked)().expect("второй помощник").to_string().contains("Второе"));
     b.reply("Готово.");
     (b.asked)().unwrap();
     let text = &b.results()[0].1;
     assert!(text.contains("Не хватило памяти") && text.contains("Готово."), "{text}");
+}
+
+#[test]
+fn a_slow_computer_thinks_shorter() {
+    let mut b = bench(Mode::Auto, |s| s.think = true);
+    let free = b.say("Привет")["thinking_budget_tokens"].as_u64().unwrap();
+    b.agent.speed = 6.;
+    b.call("list_files", json!({"path":"."}));
+    let step = b.next_request()["thinking_budget_tokens"].as_u64().unwrap();
+    assert!(free > 1000 && step == 150, "{free} {step}");
+    let ready = |spills, pace| Ready { ctx: 16384, vision: false, gpu: true, spills, pace };
+    b.agent.speed = 0.;
+    b.agent.turn.steps = 1;
+    let bearable = |depth, ready: Ready| b.agent.bearable(depth, &ready);
+    assert_eq!(bearable(Level::Usual, ready(None, None)), None);
+    assert_eq!(bearable(Level::Usual, ready(Some(45), None)), Some(480));
+    assert_eq!(bearable(Level::Low, ready(Some(45), Some(20.))), Some(300));
+    assert_eq!(bearable(Level::High, ready(Some(45), None)), None);
 }
 
 #[test]
@@ -828,6 +853,26 @@ fn settings_change_what_the_model_is_told() {
     ]);
     b.next_request();
     assert!(b.results().iter().all(|(o, text)| *o == Outcome::Failed && text.contains("в настройках")));
+}
+
+#[test]
+fn a_project_brings_its_folder_and_wishes() {
+    let mut b = Bench::new(Mode::Auto);
+    let folder = b.dir.join("игра");
+    std::fs::create_dir_all(&folder).unwrap();
+    b.project = Some(Project {
+        name: "Гонки".into(),
+        wishes: "Пиши только на C#".into(),
+        workspace: folder.to_string_lossy().into_owned(),
+        ..Project::blank()
+    });
+    let body = b.say("Создай заметку");
+    let system = body["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("«Гонки»") && system.contains("на C#"));
+    assert!(system.contains(&*folder.to_string_lossy()));
+    b.plan(&[("write_file", json!({"path":"заметка.txt","content":"1"}))]);
+    b.next_request();
+    assert!(folder.join("заметка.txt").is_file());
 }
 
 #[test]

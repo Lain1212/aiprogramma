@@ -1,5 +1,4 @@
 use super::{App, Page, sidebar, theme};
-use crate::storage::ChatThread;
 use egui::{Frame, Margin, Popup, RichText};
 use egui_phosphor::regular as icon;
 
@@ -23,13 +22,22 @@ impl App {
                             self.settings.sidebar = true;
                         }
                         if theme::quiet(ui, icon::NOTE_PENCIL, "Новый чат (Ctrl+N)").clicked() {
-                            self.open_chat(ChatThread::blank());
+                            self.new_chat("");
                         }
+                    }
+                    let project = self.project_of(&self.current);
+                    if let Some(project) = project.filter(|_| titled) {
+                        let name = crate::text::clip(&project.name, 30);
+                        let name = format!("{}  {name}", icon::FOLDER_SIMPLE);
+                        if theme::quiet(ui, name, "Указания и папка проекта").clicked() {
+                            act = Some(sidebar::Act::Project(Some(project.id.clone())));
+                        }
+                        ui.label(theme::weak("/"));
                     }
                     if titled {
                         let label = format!("{}  {}", self.current.title, icon::CARET_DOWN);
                         let button = theme::ghost(ui, RichText::new(label), "");
-                        Popup::menu(&button).show(|ui| sidebar::menu(ui, &self.current, &mut act));
+                        Popup::menu(&button).show(|ui| sidebar::menu(ui, &self.current, &self.projects, &mut act));
                     }
                 });
             });

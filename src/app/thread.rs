@@ -13,6 +13,31 @@ use egui::{
 };
 use egui_phosphor::regular as icon;
 
+/// Какие сообщения только что появились: они проявляются плавно.
+#[derive(Default)]
+pub(super) struct Arrival {
+    chat: String,
+    from: usize,
+    count: usize,
+    at: f64,
+}
+
+impl Arrival {
+    fn note(&mut self, chat: &str, count: usize, now: f64) {
+        if self.chat != chat {
+            *self = Self { chat: chat.to_owned(), from: count, count, at: now };
+        } else if count > self.count {
+            (self.from, self.at) = (self.count, now);
+        }
+        self.count = count;
+    }
+
+    fn opacity(&self, index: usize, now: f64) -> f32 {
+        let part = ((now - self.at) / 0.2) as f32;
+        if index < self.from { 1. } else { part.clamp(0.1, 1.) }
+    }
+}
+
 pub(super) enum Act {
     Retry,
     Edit(usize),
@@ -27,6 +52,7 @@ impl App {
             self.composer(ctx);
         }
         egui::CentralPanel::default().frame(Frame::new().fill(theme::c().back)).show(ctx, |ui| {
+            self.appear(ui);
             if self.current.messages.is_empty() {
                 self.welcome(ui);
             } else {
@@ -39,6 +65,7 @@ impl App {
         let mut act = None;
         let id = self.current.id.clone();
         let down = std::mem::take(&mut self.to_bottom);
+        self.fresh_from.note(&id, self.current.messages.len(), ui.input(|i| i.time));
         let area = ScrollArea::vertical()
             .id_salt(&id)
             .auto_shrink(false)
@@ -58,14 +85,18 @@ impl App {
                 }
             });
         let below = area.content_size.y - area.state.offset.y - area.inner_rect.height();
-        if below > 240. {
-            let at = area.inner_rect.center_bottom() - vec2(0., 26.);
+        let arrow = ui.id().with("down");
+        let shown = ui.ctx().animate_bool_with_time(arrow.with("shown"), below > 240., 0.15);
+        if shown > 0. {
+            let at = area.inner_rect.center_bottom() - vec2(0., 26. - 8. * (1. - shown));
             let rect = egui::Rect::from_center_size(at, vec2(34., 34.));
-            let response = ui.interact(rect, ui.id().with("down"), Sense::click());
-            let fill = if response.hovered() { theme::c().hover } else { theme::c().raised };
-            ui.painter().circle(at, 17., fill, Stroke::new(1_f32, theme::c().line));
+            let response = ui.interact(rect, arrow, Sense::click());
+            let fill = theme::blend(theme::c().raised, theme::c().hover, theme::heat(ui, arrow).min(1.));
+            let mut paint = ui.painter().clone();
+            paint.multiply_opacity(shown);
+            paint.circle(at, 17., fill, Stroke::new(1_f32, theme::c().line));
             let font = egui::FontId::proportional(16.);
-            ui.painter().text(at, egui::Align2::CENTER_CENTER, icon::ARROW_DOWN, font, theme::c().text);
+            paint.text(at, egui::Align2::CENTER_CENTER, icon::ARROW_DOWN, font, theme::c().text);
             if response.on_hover_text("К последнему сообщению").clicked() {
                 self.to_bottom = true;
                 ui.ctx().request_repaint();
@@ -97,7 +128,12 @@ impl App {
                 return;
             }
         }
+        let opacity = self.fresh_from.opacity(index, ui.input(|i| i.time));
         let response = ui.scope(|ui| {
+            if opacity < 1. {
+                ui.multiply_opacity(opacity);
+                ui.ctx().request_repaint();
+            }
             ui.push_id(index, |ui| self.message(ui, index, count, act));
         });
         self.heights.insert(index, (width, response.response.rect.height()));
@@ -143,15 +179,18 @@ impl App {
             let layout = Layout::right_to_left(Align::Center);
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.), layout, |ui| {
                 ui.set_min_height(28.);
-                if !ui.rect_contains_pointer(zone) {
+                let over = ui.rect_contains_pointer(zone);
+                let shown = ui.ctx().animate_bool_with_time(ui.id().with("actions"), over, 0.12);
+                if shown == 0. {
                     return;
                 }
+                ui.multiply_opacity(shown);
                 ui.spacing_mut().item_spacing.x = 0.;
                 if self.agent.idle() && theme::quiet(ui, icon::PENCIL_SIMPLE, "Изменить").clicked() {
                     *act = Some(Act::Edit(index));
                 }
                 let text = &self.current.messages[index].content;
-                if !text.is_empty() && theme::quiet(ui, icon::COPY, "Скопировать").clicked() {
+                if !text.is_empty() && theme::copy(ui, "Скопировать") {
                     ui.ctx().copy_text(text.clone());
                 }
             });
@@ -186,9 +225,8 @@ impl App {
         if !live && message.calls.is_empty() && (!message.content.is_empty() || last) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.;
-                if !message.content.is_empty()
-                    && theme::quiet(ui, icon::COPY, "Скопировать").clicked()
-                {
+                ui.add_space(-8.);
+                if !message.content.is_empty() && theme::copy(ui, "Скопировать") {
                     ui.ctx().copy_text(message.content.clone());
                 }
                 if !message.content.is_empty()

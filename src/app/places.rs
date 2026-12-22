@@ -1,4 +1,4 @@
-use super::{App, Kind, composer::choice, theme};
+use super::{App, Kind, theme};
 use crate::{paths, platform};
 use egui_phosphor::regular as icon;
 use std::path::{Path, PathBuf};
@@ -7,12 +7,18 @@ const FOLDER: &str = "LocalPC Files";
 
 impl App {
     pub(super) fn place(&mut self, ui: &mut egui::Ui, kind: Kind, short: bool) {
-        let files = kind == Kind::PickFolder;
-        let (chosen, usual, name) = if files {
-            (self.settings.workspace.clone(), paths::desktop(), "Рабочий стол")
-        } else {
-            let own = crate::paths::data().join("images");
-            (self.settings.picture_folder().to_owned(), own, "Папка приложения")
+        let files = kind != Kind::PickPictures;
+        let shared = self.settings.workspace.clone();
+        let (chosen, usual, name) = match (kind, self.project_of(&self.current)) {
+            (Kind::PickPictures, _) => {
+                let own = paths::data().join("images");
+                (self.settings.picture_folder().to_owned(), own, "Папка приложения")
+            }
+            (Kind::PickProject, Some(project)) => {
+                let usual = if shared.is_empty() { paths::desktop() } else { shared.into() };
+                (project.workspace.clone(), usual, "Общая папка")
+            }
+            _ => (shared, paths::desktop(), "Рабочий стол"),
         };
         let now = if chosen.is_empty() { usual.clone() } else { PathBuf::from(&chosen) };
         let shown = if chosen.is_empty() { name.to_owned() } else { brief(&now, short) };
@@ -21,7 +27,7 @@ impl App {
             let text = format!("{}  {shown}  {}", icon::FOLDER_SIMPLE, icon::CARET_DOWN);
             theme::quiet(ui, egui::RichText::new(text).size(13.), &hint)
         } else {
-            theme::second(ui, &format!("{}  {shown}  {}", icon::FOLDER_SIMPLE, icon::CARET_DOWN))
+            theme::second(ui, format!("{}  {shown}  {}", icon::FOLDER_SIMPLE, icon::CARET_DOWN))
         };
         if button.clicked() {
             self.drives = platform::drives();
@@ -29,8 +35,9 @@ impl App {
         let mut new = None;
         egui::Popup::menu(&button).show(|ui| {
             ui.set_width(330.);
+            ui.spacing_mut().item_spacing.y = 1.;
             let path = |p: &Path| p.display().to_string();
-            if choice(ui, icon::HOUSE, name, &path(&usual), chosen.is_empty()) {
+            if theme::item(ui, icon::HOUSE, name, &path(&usual), chosen.is_empty()) {
                 new = Some(PathBuf::new());
             }
             let mut listed = chosen.is_empty();
@@ -41,18 +48,18 @@ impl App {
                 listed |= here;
                 let title = format!("Диск {}", path(&drive.root).trim_end_matches('\\'));
                 let about = format!("{} · свободно {}", path(&folder), free(drive.free));
-                if choice(ui, icon::HARD_DRIVE, &title, &about, here) {
+                if theme::item(ui, icon::HARD_DRIVE, &title, &about, here) {
                     new = Some(folder);
                 }
             }
             if !listed {
-                choice(ui, icon::FOLDER_SIMPLE, &brief(&now, true), &path(&now), true);
+                theme::item(ui, icon::FOLDER_SIMPLE, &brief(&now, true), &path(&now), true);
             }
-            if choice(ui, icon::FOLDER_PLUS, "Другая папка", "Выбрать или создать самому", false) {
+            if theme::item(ui, icon::FOLDER_PLUS, "Другая папка", "Выбрать или создать самому", false) {
                 self.pick(ui.ctx(), kind);
                 ui.close();
             }
-            if choice(ui, icon::FOLDER_OPEN, "Открыть", "Посмотреть, что уже сохранено", false) {
+            if theme::item(ui, icon::FOLDER_OPEN, "Открыть", "Посмотреть, что уже сохранено", false) {
                 self.report(|_| {
                     std::fs::create_dir_all(&now)?;
                     platform::open_path(&now)
@@ -69,11 +76,11 @@ impl App {
                 std::fs::create_dir_all(&folder)
                     .map_err(|e| anyhow::anyhow!("Не удалось создать {}: {e}", folder.display()))?;
             }
-            let folder = folder.to_string_lossy().into_owned();
-            if files {
-                app.settings.workspace = folder;
-            } else {
-                app.settings.keep_pictures_in(folder);
+            let path = folder.to_string_lossy().into_owned();
+            match kind {
+                Kind::PickPictures => app.settings.keep_pictures_in(path),
+                Kind::PickProject => app.place_project(&folder),
+                _ => app.settings.workspace = path,
             }
             Ok(())
         });

@@ -61,9 +61,14 @@ impl Reader {
             } else {
                 Stroke::NONE
             },
-            valign: Align::Center,
+            // Строка кода ниже обычной. Прижатая к низу, она встаёт на одну линию с текстом.
+            valign: if code { Align::BOTTOM } else { Align::Center },
             ..Default::default()
         }
+    }
+
+    fn row(&self) -> f32 {
+        self.format(false).line_height.unwrap_or_default()
     }
 
     fn push(&mut self, text: &str, code: bool) {
@@ -72,7 +77,8 @@ impl Reader {
     }
 
     fn flush(&mut self, out: &mut Vec<Block>) {
-        let line = std::mem::take(&mut self.line);
+        let mut line = std::mem::take(&mut self.line);
+        line.job.first_row_min_height = self.row();
         if !line.job.text.trim().is_empty() {
             out.push(Block::Text(line));
         }
@@ -312,7 +318,7 @@ fn code(ui: &mut Ui, language: &str, code: &str) {
             ui.horizontal(|ui| {
                 ui.label(theme::weak(language).size(12.));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::quiet(ui, icon::COPY, "Скопировать код").clicked() {
+                    if theme::copy(ui, "Скопировать код") {
                         ui.ctx().copy_text(code.to_owned());
                     }
                 });

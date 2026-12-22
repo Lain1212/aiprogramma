@@ -1,6 +1,6 @@
 use super::{
     App, Kind, Page, Tab,
-    settings::{pills, section},
+    settings::section,
     theme,
 };
 use crate::{
@@ -332,7 +332,7 @@ impl App {
             return section(ui, "Говорить вместо того, чтобы печатать", "Нажали клавишу, сказали задачу, помощник сделал и ответил вслух. Распознаёт и говорит на этом компьютере, без интернета.", |ui| self.voice_card(ui));
         }
         section(ui, "Клавиша", "Работает из любой программы. Нажмите и говорите, конец фразы помощник поймёт сам.", |ui| {
-            pills(ui, &mut self.settings.voice.key, &[
+            theme::pills(ui, &mut self.settings.voice.key, &[
                 (VoiceKey::F9, "F9"),
                 (VoiceKey::Pause, "Pause"),
                 (VoiceKey::CtrlAltJ, "Ctrl+Alt+J"),
@@ -354,9 +354,8 @@ impl App {
             theme::switch(ui, &mut self.settings.voice.aloud, "Отвечать вслух", "Когда задача сказана голосом. На вопросы помощника можно ответить «да», «нет» или «да, на всё»");
             ui.add_space(4.);
             ui.horizontal(|ui| {
-                for (timbre, name) in [(Timbre::Man, "Мужской голос"), (Timbre::Woman, "Женский голос")] {
-                    theme::pill(ui, &mut self.settings.voice.timbre, timbre, name);
-                }
+                let timbres = [(Timbre::Man, "Мужской голос"), (Timbre::Woman, "Женский голос")];
+                theme::pills(ui, &mut self.settings.voice.timbre, &timbres);
                 let speaking = self.talk.speaking();
                 let (mark, name) = if speaking { (icon::STOP, "Хватит") } else { (icon::PLAY, "Послушать") };
                 if theme::quiet(ui, format!("{mark}  {name}"), "").clicked() {
@@ -390,7 +389,7 @@ impl App {
                 return;
             };
             ui.label("Скачиваю голос");
-            ui.add(egui::ProgressBar::new(part).desired_height(6.).fill(theme::c().good));
+            theme::progress(ui, "voice", part, f32::INFINITY);
             ui.horizontal(|ui| {
                 ui.label(theme::weak(if label.is_empty() { "Подключаюсь".to_owned() } else { label }));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

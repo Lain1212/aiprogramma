@@ -1,6 +1,10 @@
+mod parts;
+
+pub use parts::*;
+
 use egui::{
-    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, Response,
-    RichText, Stroke, TextStyle, Ui, vec2,
+    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, RichText,
+    Stroke, TextStyle, Ui, vec2,
 };
 use crate::storage::Look;
 use std::{
@@ -17,6 +21,7 @@ pub struct Palette {
     pub raised: Color32,
     pub field: Color32,
     pub hover: Color32,
+    pub thumb: Color32,
     pub line: Color32,
     pub text: Color32,
     pub weak: Color32,
@@ -42,6 +47,7 @@ const CLAUDE: Palette = Palette {
     raised: rgb(0x30302e),
     field: rgb(0x30302e),
     hover: rgb(0x3b3a37),
+    thumb: rgb(0x3b3a37),
     line: rgb(0x43423e),
     text: rgb(0xf0eee6),
     weak: rgb(0xaaa79c),
@@ -61,6 +67,7 @@ const CODEX: Palette = Palette {
     raised: rgb(0x2b2b2b),
     field: rgb(0x282828),
     hover: rgb(0x353535),
+    thumb: rgb(0x353535),
     line: rgb(0x383838),
     text: rgb(0xededed),
     weak: rgb(0xa0a0a0),
@@ -80,6 +87,7 @@ const MIDNIGHT: Palette = Palette {
     raised: rgb(0x222838),
     field: rgb(0x1e2433),
     hover: rgb(0x2e364a),
+    thumb: rgb(0x2e364a),
     line: rgb(0x353f55),
     text: rgb(0xdee4f0),
     weak: rgb(0x9ba6bb),
@@ -99,6 +107,7 @@ const LIGHT: Palette = Palette {
     raised: rgb(0xeeebe1),
     field: rgb(0xffffff),
     hover: rgb(0xe3dfd2),
+    thumb: rgb(0xffffff),
     line: rgb(0xd9d5c8),
     text: rgb(0x262521),
     weak: rgb(0x6b6860),
@@ -123,7 +132,6 @@ pub fn palette(look: Look) -> &'static Palette {
 }
 
 pub const COLUMN: f32 = 760.;
-const KNOB: egui::Vec2 = vec2(38., 22.);
 
 pub fn bold() -> FontFamily {
     FontFamily::Name("bold".into())
@@ -230,92 +238,6 @@ pub fn apply(ctx: &egui::Context, look: Look) {
     });
 }
 
-pub fn ghost(ui: &mut Ui, text: impl Into<egui::WidgetText>, hint: &str) -> Response {
-    let response = ui
-        .scope(|ui| {
-            ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-            ui.spacing_mut().button_padding = vec2(8., 6.);
-            ui.button(text)
-        })
-        .inner;
-    if hint.is_empty() { response } else { response.on_hover_text(hint) }
-}
-
-pub fn quiet(ui: &mut Ui, text: impl Into<RichText>, hint: &str) -> Response {
-    ghost(ui, text.into().color(c().weak), hint)
-}
-
-pub fn pill<T: PartialEq>(ui: &mut Ui, current: &mut T, value: T, name: &str) {
-    let chosen = *current == value;
-    let (fill, edge, text) = if chosen {
-        (c().hover, c().weak.gamma_multiply(0.6), c().text)
-    } else {
-        (Color32::TRANSPARENT, c().line, c().weak)
-    };
-    let button = egui::Button::new(RichText::new(name).color(text)).fill(fill);
-    if ui.add(button.stroke(Stroke::new(1_f32, edge))).clicked() {
-        *current = value;
-    }
-}
-
-pub fn switch(ui: &mut Ui, on: &mut bool, name: &str, about: &str) -> bool {
-    let mut response = ui
-        .horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 3.;
-                ui.set_width(ui.available_width() - KNOB.x - ui.spacing().item_spacing.x);
-                ui.add(egui::Label::new(name).wrap().selectable(false));
-                if !about.is_empty() {
-                    ui.add(egui::Label::new(weak(about)).wrap().selectable(false));
-                }
-            });
-            knob(ui, *on, name, egui::Sense::hover());
-        })
-        .response
-        .interact(egui::Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if response.clicked() {
-        *on = !*on;
-        response.mark_changed();
-    }
-    let state = *on;
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, state, name)
-    });
-    response.changed()
-}
-
-fn knob(ui: &mut Ui, on: bool, name: &str, sense: egui::Sense) -> Response {
-    let (rect, response) = ui.allocate_exact_size(KNOB, sense);
-    let part = ui.ctx().animate_bool(ui.id().with(name), on);
-    let mix = |from: Color32, to: Color32| from.lerp_to_gamma(to, part);
-    ui.painter().rect_filled(rect, CornerRadius::same(11), mix(c().hover, c().accent));
-    let x = egui::lerp(rect.left() + 11. ..=rect.right() - 11., part);
-    ui.painter().circle_filled(egui::pos2(x, rect.center().y), 8., mix(c().weak, c().on_accent));
-    response
-}
-
-pub fn toggle(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
-    let response = knob(ui, *on, name, egui::Sense::click());
-    if response.clicked() {
-        *on = !*on;
-    }
-    let state = *on;
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, state, name)
-    });
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-pub fn primary(ui: &mut Ui, text: &str) -> Response {
-    let text = RichText::new(text).color(c().on_accent).family(bold());
-    ui.add(egui::Button::new(text).fill(c().accent))
-}
-
-pub fn second(ui: &mut Ui, text: &str) -> Response {
-    ui.add(egui::Button::new(text).fill(c().hover))
-}
-
 pub fn card() -> Frame {
     Frame::new()
         .fill(c().raised)
@@ -364,45 +286,6 @@ pub fn scroll(name: &str, height: f32) -> egui::ScrollArea {
 pub fn dot(ui: &mut Ui, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(vec2(8., 8.), egui::Sense::hover());
     ui.painter().circle_filled(rect.center(), 4., color);
-}
-
-fn caret(ui: &mut Ui, openness: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(10., 10.), egui::Sense::hover());
-    let turn = egui::emath::Rot2::from_angle(openness * std::f32::consts::FRAC_PI_2);
-    let points = [vec2(-2., -4.), vec2(2., 0.), vec2(-2., 4.)].map(|p| rect.center() + turn * p);
-    ui.painter().add(egui::Shape::line(points.to_vec(), Stroke::new(1.5_f32, c().weak)));
-}
-
-pub fn unfold(
-    ui: &mut Ui,
-    name: &str,
-    open: bool,
-    header: impl FnOnce(&mut Ui),
-    body: impl FnOnce(&mut Ui),
-) -> Option<bool> {
-    let id = ui.make_persistent_id(name);
-    let mut state =
-        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open);
-    let openness = state.openness(ui.ctx());
-    let response = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 7.;
-            ui.set_max_width(ui.available_width() - 18.);
-            header(ui);
-            caret(ui, openness);
-        })
-        .response
-        .interact(egui::Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let clicked = response.clicked();
-    if clicked {
-        state.toggle(ui);
-    }
-    state.show_body_unindented(ui, |ui| {
-        ui.multiply_opacity(openness);
-        body(ui);
-    });
-    clicked.then(|| state.is_open())
 }
 
 pub fn busy(ui: &mut Ui) {

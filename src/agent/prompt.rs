@@ -22,6 +22,7 @@ pub(super) struct Setup {
     pictures: String,
     tone: Tone,
     wishes: String,
+    project: Option<(String, String)>,
     skills: Vec<(String, String)>,
 }
 
@@ -30,10 +31,11 @@ impl Setup {
         let settings = env.settings;
         Self {
             access: Access::of(settings),
-            workspace: settings.workspace.clone(),
+            workspace: env.workspace().to_owned(),
             pictures: settings.picture_folder().to_owned(),
             tone: settings.tone,
             wishes: settings.wishes.clone(),
+            project: env.project.map(|p| (p.name.clone(), p.wishes.trim().to_owned())),
             skills: env.skills.iter().map(|s| (s.name.clone(), s.about.clone())).collect(),
         }
     }
@@ -153,6 +155,13 @@ pub(super) fn instructions(setup: &Setup, vision: bool, memory: &str) -> String 
     if !wishes.is_empty() {
         let wishes = crate::text::clip(wishes, 2000);
         text.push_str(&format!("\nПожелания пользователя ко всем ответам:\n{wishes}\n"));
+    }
+    if let Some((name, wishes)) = &setup.project {
+        text.push_str(&format!("\nЭтот разговор идёт в проекте «{name}», его файлы лежат в рабочей папке.\n"));
+        if !wishes.is_empty() {
+            let wishes = crate::text::clip(wishes, 6000);
+            text.push_str(&format!("Указания пользователя для всего проекта:\n{wishes}\n"));
+        }
     }
     let memory = memory.trim();
     if !memory.is_empty() {

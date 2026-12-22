@@ -17,31 +17,13 @@ pub(super) fn section(ui: &mut Ui, title: &str, about: &str, body: impl FnOnce(&
     body(ui);
 }
 
-pub(super) fn pills<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, options: &[(T, &str)]) {
-    ui.horizontal_wrapped(|ui| {
-        for (value, name) in options {
-            theme::pill(ui, current, *value, name);
-        }
-    });
-}
-
 fn note(ui: &mut Ui, name: &str, text: &mut String, stored: &str, hint: &str) -> bool {
-    Frame::new().fill(theme::c().side).corner_radius(10).inner_margin(12).show(ui, |ui| {
-        theme::scroll(name, 170.).show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::multiline(text)
-                    .frame(false)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(4)
-                    .hint_text(RichText::new(hint).color(theme::c().weak)),
-            );
-        });
-    });
+    theme::notes(ui, name, text, hint);
     let mut save = false;
     if stored != *text {
         ui.horizontal(|ui| {
             save = theme::primary(ui, "Сохранить").clicked();
-            if ui.button("Отменить").clicked() {
+            if theme::second(ui, "Отменить").clicked() {
                 *text = stored.to_owned();
             }
         });
@@ -70,7 +52,9 @@ fn sample(ui: &mut Ui, current: &mut Look, look: Look, name: &str) {
         bar(40., 39., 42., colors.weak);
         bar(40., 54., 64., colors.field);
         paint.circle_filled(rect.min + vec2(98., 57.5), 4., colors.accent);
-        let edge = if chosen { theme::c().accent } else { theme::c().line };
+        let over = theme::heat(ui, response.id).min(1.);
+        let calm = theme::blend(theme::c().line, theme::c().weak, over);
+        let edge = if chosen { theme::c().accent } else { calm };
         let width = if chosen { 2_f32 } else { 1. };
         let stroke = Stroke::new(width, edge);
         paint.rect_stroke(rect, CornerRadius::same(10), stroke, egui::StrokeKind::Outside);
@@ -87,6 +71,7 @@ fn sample(ui: &mut Ui, current: &mut Look, look: Look, name: &str) {
 impl App {
     pub(super) fn settings_page(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().frame(Frame::new().fill(theme::c().back)).show(ctx, |ui| {
+            self.appear(ui);
             ScrollArea::vertical().id_salt(self.tab as usize).auto_shrink(false).show(ui, |ui| {
                 ui.add_space(34.);
                 theme::column(ui, |ui| self.settings_body(ui));
@@ -98,25 +83,17 @@ impl App {
     fn settings_body(&mut self, ui: &mut Ui) {
         ui.label(theme::headline("Настройки", 28.));
         ui.add_space(6.);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.;
-            for (tab, mark, name) in [
-                (Tab::Talk, icon::CHAT_TEXT, "Общение"),
-                (Tab::Look, icon::PALETTE, "Вид"),
-                (Tab::Model, icon::CPU, "Модель"),
-                (Tab::Skills, icon::ROBOT, "Возможности"),
-                (Tab::Voice, icon::MICROPHONE, "Голос"),
-                (Tab::Program, icon::GEAR, "Приложение"),
-            ] {
-                let chosen = self.tab == tab;
-                let color = if chosen { theme::c().text } else { theme::c().weak };
-                let fill = if chosen { theme::c().raised } else { Color32::TRANSPARENT };
-                let text = RichText::new(format!("{mark}  {name}")).color(color);
-                if ui.add(egui::Button::new(text).fill(fill)).clicked() {
-                    self.tab = tab;
-                }
-            }
-        });
+        let tabs = [
+            (Tab::Talk, icon::CHAT_TEXT, "Общение"),
+            (Tab::Look, icon::PALETTE, "Вид"),
+            (Tab::Model, icon::CPU, "Модель"),
+            (Tab::Skills, icon::ROBOT, "Возможности"),
+            (Tab::Voice, icon::MICROPHONE, "Голос"),
+            (Tab::Program, icon::GEAR, "Приложение"),
+        ]
+        .map(|(tab, mark, name)| (tab, format!("{mark}  {name}")));
+        let tabs = tabs.each_ref().map(|(tab, name)| (*tab, name.as_str()));
+        theme::tabs(ui, &mut self.tab, &tabs);
         if let Some(text) = &self.notice {
             ui.add_space(8.);
             ui.label(RichText::new(text).color(theme::c().bad));
@@ -138,7 +115,7 @@ impl App {
 
     fn talk_tab(&mut self, ui: &mut Ui) {
         section(ui, "Как отвечать", "", |ui| {
-            pills(ui, &mut self.settings.tone, &[
+            theme::pills(ui, &mut self.settings.tone, &[
                 (Tone::Usual, "Обычно"),
                 (Tone::Short, "Коротко"),
                 (Tone::Detailed, "Подробно"),
@@ -176,7 +153,7 @@ impl App {
         });
         section(ui, "Размер", "Меняется и сочетаниями Ctrl+«плюс» и Ctrl+«минус».", |ui| {
             let before = self.settings.zoom;
-            pills(ui, &mut self.settings.zoom, &[
+            theme::pills(ui, &mut self.settings.zoom, &[
                 (90, "Мельче"),
                 (100, "Обычный"),
                 (115, "Крупнее"),
@@ -202,22 +179,22 @@ impl App {
                 "Модель занимает половину ядер процессора и уступает другим программам. Компьютер меньше греется, ответы медленнее. Работу видеокарты это не меняет",
             );
         });
-        section(ui, "Сколько думать", "Когда под полем ввода включено «Думать».", |ui| {
-            pills(ui, &mut self.settings.depth, &[
+        section(ui, "Сколько думать", "Когда под полем ввода включено «Думать». На медленном компьютере раздумья сами становятся короче, «Долго» снимает это ограничение.", |ui| {
+            theme::pills(ui, &mut self.settings.depth, &[
                 (Level::Low, "Быстро"),
                 (Level::Usual, "Обычно"),
                 (Level::High, "Долго"),
             ]);
         });
         section(ui, "Фантазия", "«Точно» отвечает предсказуемее, «Смело» чаще удивляет: подходит для историй и идей.", |ui| {
-            pills(ui, &mut self.settings.fantasy, &[
+            theme::pills(ui, &mut self.settings.fantasy, &[
                 (Level::Low, "Точно"),
                 (Level::Usual, "Обычно"),
                 (Level::High, "Смело"),
             ]);
         });
         section(ui, "Длина памяти разговора", "Чем больше, тем длиннее чат помнит модель, но тем больше нужно видеопамяти. Обычно лучше «Авто».", |ui| {
-            pills(ui, &mut self.settings.context, &[
+            theme::pills(ui, &mut self.settings.context, &[
                 (0, "Авто"),
                 (8192, "8 тысяч"),
                 (16384, "16 тысяч"),
@@ -229,7 +206,7 @@ impl App {
             theme::switch(ui, &mut self.settings.preload, "Включать вместе с приложением", "Первый ответ придёт быстрее. Иначе модель включится, когда вы начнёте писать");
             ui.add_space(4.);
             ui.label("Выключать без дела");
-            pills(ui, &mut self.settings.auto_stop_minutes, &[
+            theme::pills(ui, &mut self.settings.auto_stop_minutes, &[
                 (5, "Через 5 минут"),
                 (15, "Через 15 минут"),
                 (60, "Через час"),
@@ -241,14 +218,14 @@ impl App {
                 let size = self.model_size().map_or(String::new(), |g| format!(" · {g:.1} ГБ"));
                 ui.label(theme::weak(format!("{}{size}", self.settings.model_path)));
                 ui.horizontal(|ui| {
-                    if ui.button("Другая модель").clicked() {
+                    if theme::second(ui, "Другая модель").clicked() {
                         self.page = super::Page::Models;
                     }
-                    if paths::log().is_file() && ui.button("Журнал модели").clicked() {
+                    if paths::log().is_file() && theme::second(ui, "Журнал модели").clicked() {
                         self.report(|_| platform::open_path(&paths::log()));
                     }
                     if !self.settings.llama_server_path.is_empty()
-                        && ui.button("Вернуть встроенный движок").clicked()
+                        && theme::second(ui, "Вернуть встроенный движок").clicked()
                     {
                         self.settings.llama_server_path.clear();
                     }
@@ -259,7 +236,7 @@ impl App {
 
     fn skills_tab(&mut self, ui: &mut Ui) {
         section(ui, "Помощники", "Большую задачу модель делит на части и поручает маленьким помощникам: они ищут и читают, а ей отдают выводы. Работают по очереди на той же модели, поэтому памяти больше не нужно.", |ui| {
-            pills(ui, &mut self.settings.helpers, &[
+            theme::pills(ui, &mut self.settings.helpers, &[
                 (0, "Без помощников"),
                 (2, "До двух"),
                 (3, "До трёх"),
@@ -297,7 +274,7 @@ impl App {
         });
         section(ui, "Файлы", "Чаты, модели и движок лежат в одной папке. Чтобы удалить приложение, удалите её.", |ui| {
             ui.label(theme::weak(paths::root().display().to_string()));
-            if ui.button(format!("{}  Открыть папку", icon::FOLDER_OPEN)).clicked() {
+            if theme::second(ui, format!("{}  Открыть папку", icon::FOLDER_OPEN)).clicked() {
                 self.report(|_| platform::open_path(paths::root()));
             }
         });
@@ -335,7 +312,7 @@ impl App {
                 ui.set_width(ui.available_width());
                 if let Some((label, part, stop)) = loading {
                     ui.label("Скачиваю новую версию");
-                    ui.add(egui::ProgressBar::new(part).desired_height(6.).fill(theme::c().good));
+                    theme::progress(ui, "update", part, f32::INFINITY);
                     ui.horizontal(|ui| {
                         ui.label(theme::weak(if label.is_empty() { "Подключаюсь".to_owned() } else { label }));
                         if theme::quiet(ui, "Отменить", "").clicked() {

@@ -88,7 +88,7 @@ impl App {
     }
 
     fn model_menu(&mut self, ui: &mut Ui) {
-        Frame::new().inner_margin(Margin::same(8)).show(ui, |ui| {
+        Frame::new().inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.;
             match self.agent.host.status.clone() {
                 Status::Off => {
@@ -135,16 +135,17 @@ impl App {
             }
             ui.horizontal(|ui| {
                 if self.agent.host.running() {
-                    if ui.button(format!("{}  Выключить", icon::POWER)).clicked() {
+                    if theme::second(ui, format!("{}  Выключить", icon::POWER)).clicked() {
                         self.halt("Модель выключили");
                         self.agent.host.stop();
                     }
-                } else if ui.button(format!("{}  Включить", icon::POWER)).clicked() {
+                } else if theme::second(ui, format!("{}  Включить", icon::POWER)).clicked() {
                     self.start_model();
                 }
             });
         });
         ui.separator();
+        ui.spacing_mut().item_spacing.y = 1.;
         let mut chosen = None;
         for path in &self.found {
             let text = path.to_string_lossy();
@@ -156,11 +157,7 @@ impl App {
             {
                 label = folder.to_string_lossy().into_owned();
             }
-            let button = egui::Button::new(label)
-                .truncate()
-                .fill(if current { theme::c().hover } else { egui::Color32::TRANSPARENT })
-                .right_text(if current { icon::CHECK } else { "" });
-            if ui.add_sized([ui.available_width(), 32.], button).clicked() {
+            if theme::item(ui, icon::CPU, &label, "", current) {
                 chosen = Some(path.clone());
             }
         }
@@ -168,15 +165,7 @@ impl App {
             self.choose_model(&path);
             ui.close();
         }
-        if ui
-            .add_sized(
-                [ui.available_width(), 32.],
-                egui::Button::new(format!("{}  Другая модель", icon::PLUS))
-                    .fill(egui::Color32::TRANSPARENT)
-                    .right_text(""),
-            )
-            .clicked()
-        {
+        if theme::item(ui, icon::PLUS, "Другая модель", "", false) {
             self.page = Page::Models;
             ui.close();
         }
@@ -184,8 +173,9 @@ impl App {
 
     pub(super) fn models_page(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().frame(Frame::new().fill(theme::c().back)).show(ctx, |ui| {
+            self.appear(ui);
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                ui.add_space(48.);
+                ui.add_space(34.);
                 theme::column(ui, |ui| {
                     ui.label(theme::headline("Выберите модель", 28.));
                     ui.label(theme::weak(
@@ -201,7 +191,7 @@ impl App {
                     ui.add_space(14.);
                     ui.horizontal(|ui| {
                         ui.label("Уже есть модель в формате GGUF?");
-                        if ui.button(format!("{}  Выбрать файл", icon::FOLDER_OPEN)).clicked() {
+                        if theme::second(ui, format!("{}  Выбрать файл", icon::FOLDER_OPEN)).clicked() {
                             self.pick(ui.ctx(), Kind::PickModel);
                         }
                     });
@@ -239,7 +229,7 @@ impl App {
                                 if best {
                                     theme::primary(ui, &text).clicked()
                                 } else {
-                                    theme::second(ui, &text).clicked()
+                                    theme::second(ui, text).clicked()
                                 }
                             })
                             .inner;
@@ -264,11 +254,7 @@ impl App {
             });
             if let Some(job) = self.job.as_ref().filter(|j| j.kind == Kind::Model(index)) {
                 ui.add_space(4.);
-                ui.add(
-                    egui::ProgressBar::new(job.part.unwrap_or(0.))
-                        .desired_height(6.)
-                        .fill(theme::c().good),
-                );
+                theme::progress(ui, item.title, job.part.unwrap_or(0.), f32::INFINITY);
                 ui.label(theme::weak(format!(
                     "{} · приложение можно закрыть, потом загрузка продолжится с этого места",
                     if job.label.is_empty() { "Подключаюсь" } else { &job.label }
