@@ -83,8 +83,11 @@ jobs:
           Expand-Archive driver.zip driver
           $env:TEST_CUA_DRIVER = (Get-ChildItem driver -Recurse -Filter qwen-cua-driver.exe | Select-Object -First 1).FullName
           [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-          ./tests.exe native_notepad_saves_a_file --ignored --nocapture
-          if ($LASTEXITCODE -ne 0) { throw 'Failed' }
+          # Программа оконная, сам PowerShell её не ждёт.
+          $test = Start-Process ./tests.exe 'native_notepad_saves_a_file --ignored --nocapture' -NoNewWindow -PassThru
+          $null = $test.Handle
+          $test.WaitForExit()
+          if ($test.ExitCode -ne 0) { throw 'Failed' }
 
   model:
     needs: build
@@ -110,5 +113,8 @@ jobs:
           $env:TEST_GGUF = "$PWD/model.gguf"
           $env:TEST_MMPROJ = "$PWD/mmproj.gguf"
           [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-          ./tests.exe window_task_with_a_real_model --ignored --nocapture
-          if ($LASTEXITCODE -ne 0) { throw 'Failed' }
+          # Программа оконная, сам PowerShell её не ждёт.
+          $test = Start-Process ./tests.exe 'window_task_with_a_real_model --ignored --nocapture' -NoNewWindow -PassThru
+          $null = $test.Handle
+          $test.WaitForExit()
+          if ($test.ExitCode -ne 0) { throw 'Failed' }

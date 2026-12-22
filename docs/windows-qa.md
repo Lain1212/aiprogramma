@@ -35,6 +35,13 @@ $env:TEST_CUA_WINDOW = $form.MainWindowHandle.ToInt64().ToString()
 cargo test --locked --release --target x86_64-pc-windows-msvc native_window_actions -- --ignored --test-threads=1 --nocapture
 ```
 
+Настоящий Блокнот без модели и вся задача с моделью. Окна открываются и получают ввод, поэтому не трогайте мышь. То же самое GitHub проверяет в `Real windows`:
+
+```powershell
+cargo test --locked --release --target x86_64-pc-windows-msvc native_notepad_saves_a_file -- --ignored --nocapture
+cargo test --locked --release --target x86_64-pc-windows-msvc window_task_with_a_real_model -- --ignored --nocapture
+```
+
 ## Первый запуск
 
 | Проверка | Что должно быть | Статус |
@@ -77,6 +84,7 @@ cargo test --locked --release --target x86_64-pc-windows-msvc native_window_acti
 | Проверка | Что должно быть | Статус |
 |---|---|---|
 | Блокнот | «Открой Блокнот и напиши две строки». Текст совпадает | Не проверено |
+| Сохранение | «Создай на рабочем столе папку, открой Блокнот, напиши слово и сохрани туда». Файл на месте, картинок в шагах нет | Не проверено |
 | Таблица | «Создай в Excel или Calc таблицу 3 на 3 и сохрани». После открытия файла все ячейки верны | Не проверено |
 | Масштаб | Клик попадает в цель при 100, 125 и 150% | Не проверено |
 | Два окна | Закройте целевое окно во время вопроса. Ввод не попадает в другое окно | Не проверено |
