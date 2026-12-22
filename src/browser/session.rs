@@ -3,7 +3,7 @@ use super::{
     page::{Change, Page, plain},
     pipe::Pipe,
 };
-use crate::{platform::Program, text::clip};
+use crate::{platform::Program, pointer, text::clip};
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -461,6 +461,11 @@ impl Session {
                 ),
             }
         }
+        if !matches!(action, Action::Look { .. })
+            && let Some((window, _)) = pointer::page(self.program.id)
+        {
+            pointer::present(window);
+        }
         let (mut before, tab) = (self.tab()?.page.clone(), self.current.clone());
         let label = request.aim.as_ref().map_or("", |aim| aim.label.as_str());
         let mut limit = WORKING;
@@ -576,6 +581,9 @@ impl Session {
         if let Some(cover) = spot["cover"].as_str() {
             bail!("«{label}» закрыто другим: «{}». Сначала закрой то, что сверху", plain(cover));
         }
+        // За время полёта страница могла сдвинуться.
+        let spot = if self.guide(&spot)? { self.ask(&format!("page.point({n})"))? } else { spot };
+        ensure!(spot["x"].is_number(), "«{label}» только что закрылось другим. Посмотри на страницу через look");
         for (kind, button, held, count) in
             [("mouseMoved", "none", 0, 0), ("mousePressed", "left", 1, 1), ("mouseReleased", "left", 0, 1)]
         {
@@ -584,6 +592,18 @@ impl Session {
             self.input("Input.dispatchMouseEvent", event)?;
         }
         Ok(())
+    }
+
+    fn guide(&mut self, spot: &Value) -> Result<bool> {
+        if !pointer::wanted() {
+            return Ok(false);
+        }
+        let Some((window, corner)) = pointer::page(self.program.id) else { return Ok(false) };
+        let scale = self.ask("devicePixelRatio")?.as_f64().unwrap_or(1.);
+        let at = |key: &str| (spot[key].as_f64().unwrap_or_default() * scale) as i32;
+        pointer::glide((corner.0 + at("x"), corner.1 + at("y")), window);
+        pointer::tap();
+        Ok(true)
     }
 
     fn enter(&mut self, n: Option<u32>, text: &str, enter: bool, label: &str) -> Result<()> {

@@ -1,4 +1,5 @@
 use super::{Approval, Consent, NotSent, driver::Driver};
+use crate::pointer;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -572,7 +573,9 @@ impl Desktop {
         use DesktopAction::*;
         match action {
             Displays => return state::display(driver, false),
-            Screenshot { window_id: None } => return state::display(driver, true),
+            Screenshot { window_id: None } => {
+                return pointer::aside(|| state::display(driver, true));
+            }
             ListWindows => return state::list(driver),
             FindApplication { query } => return state::find_application(driver, query),
             _ => (),
@@ -670,7 +673,10 @@ impl Desktop {
                 obs.verified = expected.map_or(!now.minimized, |b| b == now.bounds);
                 Ok(obs)
             }
-            MoveCursor { x, y } => input::move_cursor(driver, *x, *y),
+            MoveCursor { x, y } => {
+                pointer::glide((*x as i32, *y as i32), 0);
+                input::move_cursor(driver, *x, *y)
+            }
             _ => self.input(
                 driver,
                 action,

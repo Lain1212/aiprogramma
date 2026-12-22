@@ -14,6 +14,7 @@ mod monitor;
 mod paths;
 mod platform;
 mod plugins;
+mod pointer;
 mod presence;
 mod projector;
 mod runtime;

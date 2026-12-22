@@ -14,6 +14,7 @@ use crate::{
     computer::{self, Approval, Computer, Consent, DesktopAction, Observation},
     host::{Host, Signal},
     plugins::Skill,
+    pointer,
     runtime::{Config, Ready},
     storage::{
         AppSettings, AppStore, ChatMessage, ChatThread, Level, Mode, Outcome, Project, Role,
@@ -229,6 +230,7 @@ impl Agent {
             started: Some(Instant::now()),
             ..Turn::default()
         };
+        pointer::begin(env.settings.pointer && env.settings.mode != Mode::Chat);
         self.summon(chat, env);
         self.generate(chat, env);
     }
@@ -406,6 +408,7 @@ impl Agent {
         chat.push(ChatMessage::new(Role::Assistant, ""));
         self.turn.thinking = None;
         self.state = State::Thinking { reading: None, tool: None };
+        pointer::think(true);
         if let Err(e) = self.host.ask(body) {
             self.finish(chat, Some(format!("{e:#}")));
         }
@@ -690,6 +693,7 @@ impl Agent {
     }
 
     fn ask(&mut self, tool: Tool, danger: Option<&'static str>, window: bool) {
+        pointer::think(false);
         self.state = State::Asking(Question {
             title: tool.title(),
             detail: tool.detail(),
@@ -1031,6 +1035,7 @@ impl Agent {
         self.visit = None;
         self.computer.stop();
         self.browser.cancel();
+        pointer::rest();
         let blank = chat.messages.last().is_some_and(|m| {
             m.role == Role::Assistant && m.is_blank() && m.thinking.is_empty()
         });

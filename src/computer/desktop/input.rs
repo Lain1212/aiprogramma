@@ -156,6 +156,36 @@ fn recheck_pixels(before: &Snapshot, now: &Snapshot, points: &[(u32, u32)]) -> R
     Ok(())
 }
 
+fn pixel(before: &Snapshot, x: u32, y: u32) -> Option<(i32, i32)> {
+    let place = |at: u32, key: &str, side: &str, whole: &str| {
+        let bounds = &before.window.bounds;
+        let scale = bounds[side].as_f64()? / before.surface[whole].as_f64()?;
+        Some((bounds[key].as_f64()? + f64::from(at) * scale) as i32)
+    };
+    Some((place(x, "x", "width", "screenshot_width")?, place(y, "y", "height", "screenshot_height")?))
+}
+
+/// Точка экрана, к которой ведёт действие.
+pub(super) fn spot(before: &Snapshot, action: &DesktopAction) -> Option<(i32, i32)> {
+    let element = |index: u32, long: f64| {
+        let frame = &before.element(index)?["frame"];
+        let [x, y, w, h] = ["x", "y", "w", "h"].map(|key| frame[key].as_f64().unwrap_or(0.));
+        (w > 0. && h > 0.).then(|| ((x + w.min(long) / 2.) as i32, (y + h / 2.) as i32))
+    };
+    match action {
+        Click { element_index: Some(index), .. } | Scroll { element_index: Some(index), .. } => {
+            element(*index, f64::MAX)
+        }
+        Click { x: Some(x), y: Some(y), .. } | Scroll { x: Some(x), y: Some(y), .. } => {
+            pixel(before, *x, *y)
+        }
+        // Пишут с начала поля, а не с его середины.
+        TypeText { element_index: Some(index), .. } => element(*index, 80.),
+        Drag { from_x, from_y, .. } => pixel(before, *from_x, *from_y),
+        _ => None,
+    }
+}
+
 fn deliver(driver: &mut dyn Rpc, tool: &str, mut args: Value, front: bool) -> Result<Value> {
     let modes = if front { ["foreground", "background"] } else { ["background", "foreground"] };
     args["delivery_mode"] = json!(modes[0]);
@@ -572,6 +602,13 @@ impl Desktop {
                         && window.bounds == before.window.bounds)),
             "Окно изменилось или свёрнуто. Вызови look ещё раз"
         );
+        // Открытое меню закрылось бы, если вывести окно вперёд.
+        if before.surface["owned_surfaces"].as_array().is_none_or(Vec::is_empty) {
+            pointer::present(id as isize);
+        }
+        if let Some(at) = spot(&before, action) {
+            pointer::glide(at, id as isize);
+        }
         let image = before.image.is_some() && (action.by_point() || before.poor());
         let mut now = Snapshot::capture(driver, window.clone(), image)?;
         for _ in 0..4 {
@@ -627,6 +664,13 @@ impl Desktop {
             self.front = Some(id);
         }
         let mut seen: Vec<_> = list.iter().filter(|w| w.visible()).map(|w| w.id).collect();
+        match action {
+            Click { .. } | PressKey { .. } => pointer::tap(),
+            Drag { to_x, to_y, .. } => {
+                pixel(&before, *to_x, *to_y).and_then(|at| pointer::follow(at, id as isize));
+            }
+            _ => (),
+        }
         dispatch(driver, &before, &now, action)?;
         self.uncertain_input = None;
         let after = match settle(driver, action, &now, &mut seen, image)? {

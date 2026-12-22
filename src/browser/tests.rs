@@ -286,3 +286,42 @@ fn live_browser_starts_again_after_it_was_closed() {
     println!("после остановки ответил через {:.1} с", start.elapsed().as_secs_f32());
     guest.leave();
 }
+
+fn screen(name: &str) -> usize {
+    let path = std::env::current_dir().unwrap().join(format!("screen-{name}.png"));
+    let script = format!(
+        "Add-Type -AssemblyName System.Drawing,System.Windows.Forms;\
+         $b=[Windows.Forms.Screen]::PrimaryScreen.Bounds;$p=[Drawing.Bitmap]::new($b.Width,$b.Height);\
+         [Drawing.Graphics]::FromImage($p).CopyFromScreen(0,0,0,0,$p.Size);$p.Save('{}')",
+        path.display()
+    );
+    assert!(crate::platform::shell(&script).status().unwrap().success());
+    let picture = image::open(path).unwrap().to_rgb8();
+    let violet = |p: &&image::Rgb<u8>| p[2] > 200 && (80..170).contains(&p[0]) && p[1] < 110;
+    picture.pixels().filter(violet).count()
+}
+
+#[test]
+#[ignore = "Real Edge"]
+fn live_browser_shows_the_pointer() {
+    use crate::pointer;
+    let site = Site::open();
+    let mut guest = Guest::new();
+    guest.open(&format!("{}/parts", site.address));
+    let before = screen("1-before");
+    pointer::begin(true);
+    guest.click("Накрыть");
+    let after = screen("2-tap");
+    pointer::think(true);
+    thread::sleep(Duration::from_millis(900));
+    let thinking = screen("3-thinking");
+    let aside = pointer::aside(|| screen("4-aside"));
+    pointer::rest();
+    thread::sleep(Duration::from_millis(600));
+    let gone = screen("5-gone");
+    println!("Фиолетовых точек: {before}, {after}, {thinking}, {aside}, {gone}");
+    pointer::begin(false);
+    guest.leave();
+    assert!(after > before + 60 && thinking > before + 60);
+    assert!(aside < before + 30 && gone < before + 30);
+}
