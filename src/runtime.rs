@@ -808,21 +808,20 @@ mod tests {
     #[ignore = "Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
     fn real_server_remembers_instructions_after_a_restart() {
         let system = format!("Проверка {}. {}", uuid::Uuid::new_v4(), "Отвечай кратко. ".repeat(400));
-        let mut times = Vec::new();
-        for _ in 0..2 {
+        for restarted in [false, true] {
             let launch = Instant::now();
             let (mut session, rx, _) = real(8192);
             let loaded = launch.elapsed().as_secs_f32();
             let start = Instant::now();
             session.warm(body(&system, ".")).unwrap();
-            done(&rx).1.unwrap();
-            times.push(start.elapsed().as_secs_f32());
+            let warmed = done(&rx).1.unwrap();
+            let read = start.elapsed().as_secs_f32();
             session.ask(body(&system, "Сколько будет 2+2? Только число.")).unwrap();
             let (text, reply) = done(&rx);
             let reply = reply.unwrap();
-            println!("загрузка {loaded:.1} с, инструкции {:.1} с, ответ {text:?} {reply:?}", times[times.len() - 1]);
+            println!("загрузка {loaded:.1} с, инструкции {read:.1} с, ответ {text:?} {reply:?}");
             assert!(!text.is_empty() && reply.cached_tokens > 1000);
+            assert_eq!(warmed.prompt_tokens == 0, restarted, "{warmed:?}");
         }
-        assert!(times[1] < times[0] / 4., "{times:?}");
     }
 }
