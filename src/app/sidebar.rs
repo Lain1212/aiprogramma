@@ -480,14 +480,14 @@ const INDENT: f32 = 26.;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Line<'a> {
-    mark: &'a str,
-    text: &'a str,
-    note: &'a str,
+    pub mark: &'a str,
+    pub text: &'a str,
+    pub note: &'a str,
     pub selected: bool,
-    indent: f32,
-    keep: f32,
-    drag: bool,
-    faint: bool,
+    pub indent: f32,
+    pub keep: f32,
+    pub drag: bool,
+    pub faint: bool,
 }
 
 impl<'a> Line<'a> {

@@ -543,7 +543,7 @@ mod tests {
         chat.push(ChatMessage::new(Role::User, "Привет"));
         s.save_chat(&chat).unwrap();
         s.save_projects(std::slice::from_ref(&site)).unwrap();
-        assert_eq!(s.load_projects(), [site.clone()]);
+        assert_eq!(s.load_projects(), std::slice::from_ref(&site));
         assert_eq!(s.load_chats().0[0].project, site.id);
         let path = s.root.join("projects.json");
         fs::write(&path, b"[{").unwrap();
