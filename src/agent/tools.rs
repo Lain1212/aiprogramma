@@ -70,9 +70,9 @@ pub fn schemas(mode: Mode, web: bool) -> Vec<Value> {
     if mode == Mode::Chat {
         return all;
     }
-    let window = "ID окна из list_windows или последнего look";
-    let element = "Номер element_index из последнего look. Надёжнее координат";
-    let front = "true, только если обычный ввод не сработал";
+    let window = "window_id. Если не указан, берётся текущее окно";
+    let element = "Номер элемента из последнего показа окна. Надёжнее координат";
+    let front = "true, только если обычный клик не сработал";
     let shell = if cfg!(windows) { "PowerShell" } else { "sh" };
     all.extend([
         function(
@@ -90,7 +90,7 @@ pub fn schemas(mode: Mode, web: bool) -> Vec<Value> {
         ),
         function(
             "write_file",
-            "Создать файл или полностью заменить его содержимое",
+            "Создать файл или полностью заменить его содержимое. Нужные папки создаются сами",
             json!({"path":s("Путь"),"content":s("Всё содержимое файла")}),
             &["path", "content"],
         ),
@@ -121,15 +121,16 @@ pub fn schemas(mode: Mode, web: bool) -> Vec<Value> {
         ),
         function(
             "open_app",
-            "Открыть программу по названию",
+            "Открыть программу и показать её окно. Дальше можно сразу печатать",
             json!({"name":s("Например: блокнот, chrome, калькулятор, steam")}),
             &["name"],
         ),
         function("list_windows", "Показать открытые окна и их ID", json!({}), &[]),
         function(
             "look",
-            "Посмотреть на экран. С window_id показывает окно и номера его элементов, это нужно перед вводом",
-            json!({"window_id":n(window),"find":s("Показать только элементы с этим текстом")}),
+            "Показать содержимое окна и номера его элементов. Картинка долгая, она нужна, только если важен внешний вид",
+            json!({"window_id":n(window),"find":s("Показать только элементы с этим текстом"),
+                "picture":b("true — добавить картинку окна"),"screen":b("true — картинка всего экрана")}),
             &[],
         ),
         function(
@@ -140,37 +141,38 @@ pub fn schemas(mode: Mode, web: bool) -> Vec<Value> {
         ),
         function(
             "click",
-            "Нажать мышью в окне. Нужен element_index или точка x, y",
+            "Нажать мышью в окне и показать, что изменилось. Нужен element_index или точка x, y",
             json!({"window_id":n(window),"element_index":n(element),
-                "x":n("Пиксель последнего снимка окна"),"y":n("Пиксель последнего снимка окна"),
+                "x":n("Пиксель последней картинки окна"),"y":n("Пиксель последней картинки окна"),
                 "count":n("2 для двойного клика"),
                 "button":{"type":"string","enum":["left","right","middle"]},"foreground":b(front)}),
-            &["window_id"],
+            &[],
         ),
         function(
             "type_text",
-            "Ввести текст в поле окна",
-            json!({"window_id":n(window),"text":s("Текст"),"element_index":n(element),"foreground":b(front)}),
-            &["window_id", "text"],
+            "Ввести текст и показать, что изменилось. Без element_index печатает там, где стоит курсор",
+            json!({"window_id":n(window),"text":s("Текст"),"element_index":n(element),
+                "enter":b("true — сразу после текста нажать Enter")}),
+            &["text"],
         ),
         function(
             "press_key",
-            "Нажать клавишу или сочетание",
-            json!({"window_id":n(window),"key":s("Например: enter, ctrl+s, alt+f4"),"foreground":b(front)}),
-            &["window_id", "key"],
+            "Нажать клавишу или сочетание и показать, что изменилось",
+            json!({"window_id":n(window),"key":s("Например: enter, ctrl+s, alt+f4")}),
+            &["key"],
         ),
         function(
             "scroll",
             "Прокрутить окно",
             json!({"window_id":n(window),"direction":{"type":"string","enum":["up","down","left","right"]},
                 "amount":n("Шагов, от 1 до 50"),"element_index":n(element)}),
-            &["window_id", "direction"],
+            &["direction"],
         ),
         function(
             "drag",
-            "Перетащить мышью между двумя точками последнего снимка окна",
+            "Перетащить мышью между двумя точками последней картинки окна",
             json!({"window_id":n(window),"from_x":n("x"),"from_y":n("y"),"to_x":n("x"),"to_y":n("y")}),
-            &["window_id", "from_x", "from_y", "to_x", "to_y"],
+            &["from_x", "from_y", "to_x", "to_y"],
         ),
     ]);
     all
@@ -230,6 +232,9 @@ struct Args {
     count: Num,
     button: Option<Button>,
     foreground: bool,
+    enter: bool,
+    picture: bool,
+    screen: bool,
     text: String,
     key: String,
     direction: Option<Direction>,
@@ -267,7 +272,8 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
     let raw = if call.arguments.trim().is_empty() { "{}" } else { &call.arguments };
     let a: Args = serde_json::from_str(raw).map_err(|e| anyhow!("Ошибка в аргументах: {e}"))?;
     let path = |s: &str| files::resolve(s, workspace);
-    let window = || a.window_id.need::<u64>("window_id");
+    // Ноль — текущее окно, его подставит агент.
+    let window = || Ok::<_, anyhow::Error>(a.window_id.get::<u64>("window_id")?.unwrap_or(0));
     let snapshot_id = String::new();
     Ok(match call.name.as_str() {
         "run_command" => Tool::Command {
@@ -313,15 +319,18 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
             }
         },
         "list_windows" => Tool::Desktop(DesktopAction::ListWindows),
-        "look" => Tool::Desktop(match (a.window_id.get("window_id")?, a.find.trim()) {
-            (Some(window_id), query) if !query.is_empty() => {
+        "look" => Tool::Desktop(match (window()?, a.find.trim()) {
+            (_, _) if a.screen && vision => DesktopAction::Screenshot { window_id: None },
+            (_, _) if a.screen => DesktopAction::ListWindows,
+            (window_id, query) if !query.is_empty() => {
                 DesktopAction::FindElement { window_id, query: query.to_owned() }
             }
-            (None, _) if !vision => DesktopAction::ListWindows,
-            (window_id, _) if vision => DesktopAction::Screenshot { window_id },
-            (window_id, _) => DesktopAction::Inspect { window_id },
+            (id, _) if a.picture && vision => DesktopAction::Screenshot { window_id: Some(id) },
+            (id, _) => DesktopAction::Inspect { window_id: Some(id) },
         }),
-        "focus_window" => Tool::Desktop(DesktopAction::Focus { window_id: window()? }),
+        "focus_window" => {
+            Tool::Desktop(DesktopAction::Focus { window_id: a.window_id.need("window_id")? })
+        }
         "click" => Tool::Desktop(DesktopAction::Click {
             window_id: window()?,
             snapshot_id,
@@ -338,6 +347,7 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
             snapshot_id,
             text: a.text,
             element_index: a.element_index.get("element_index")?,
+            enter: a.enter,
             foreground: a.foreground,
         }),
         "press_key" => Tool::Desktop(DesktopAction::PressKey {
@@ -481,7 +491,7 @@ fn open(name: &str, cancel: &AtomicBool) -> Result<Output> {
     let quoted = name.replace(['\'', '‘', '’', '‚', '‛'], "''");
     let script = format!(
         "$n='{quoted}'\n$a=@(Get-StartApps | Where-Object {{ $_.Name.IndexOf($n,[StringComparison]::OrdinalIgnoreCase) -ge 0 }} | Sort-Object {{ $_.Name.Length }})\n\
-         if(!$a){{ Write-Output \"Программа не найдена в меню Пуск\"; cmd /c exit 1 }} else {{ Start-Process ('shell:AppsFolder\\'+$a[0].AppID); Write-Output ('Открыта: '+$a[0].Name+'. Окно появится в list_windows') }}"
+         if(!$a){{ Write-Output \"Программа не найдена в меню Пуск\"; cmd /c exit 1 }} else {{ Start-Process ('shell:AppsFolder\\'+$a[0].AppID); Write-Output ('Открыта: '+$a[0].Name+'. Окно покажет look') }}"
     );
     shell::run(&script, &policy::home(), 30, cancel)
 }
@@ -501,7 +511,10 @@ fn window_title(action: &DesktopAction) -> String {
         Click { count: Some(2), .. } => "Двойной клик".into(),
         Click { button: Some(Button::Right), .. } => "Клик правой кнопкой".into(),
         Click { .. } => "Клик".into(),
-        TypeText { text, .. } => format!("Ввожу «{}»", crate::text::clip(text, 60)),
+        TypeText { text, enter, .. } => {
+            let end = if *enter { " и Enter" } else { "" };
+            format!("Ввожу «{}»{end}", crate::text::clip(text, 60))
+        }
         PressKey { key, .. } | HoldKey { key, .. } => format!("Нажимаю {key}"),
         Scroll { .. } => "Прокручиваю".into(),
         MoveCursor { .. } => "Двигаю указатель".into(),
@@ -547,6 +560,13 @@ mod tests {
             panic!()
         };
         assert_eq!((window_id, element_index, x), (42, Some(7), None));
+        let Tool::Desktop(mut enter) = get("press_key", json!({"key":"enter"})).unwrap() else {
+            panic!()
+        };
+        assert!(enter.clone().aim(None).is_err());
+        enter.aim(Some(9)).unwrap();
+        assert_eq!(enter.keyboard(), Some(9));
+        assert!(get("focus_window", json!({})).is_err());
         assert!(get("click", json!({"window_id":-1})).is_err());
         assert!(get("click", json!({"window_id":"окно"})).is_err());
         assert!(get("write_file", json!({"path":"a"})).is_err());
@@ -560,14 +580,25 @@ mod tests {
     #[test]
     fn looking_depends_on_vision() {
         let look = |args: Value, vision| parse(&call("look", args), Path::new("/"), vision).unwrap();
+        let whole = json!({"screen":true});
+        let picture = json!({"window_id":5,"picture":true});
         assert_eq!(
-            look(json!({}), true),
+            look(whole.clone(), true),
             Tool::Desktop(DesktopAction::Screenshot { window_id: None })
         );
-        assert_eq!(look(json!({}), false), Tool::Desktop(DesktopAction::ListWindows));
+        assert_eq!(look(whole, false), Tool::Desktop(DesktopAction::ListWindows));
         assert_eq!(
-            look(json!({"window_id":5}), false),
+            look(picture.clone(), true),
+            Tool::Desktop(DesktopAction::Screenshot { window_id: Some(5) })
+        );
+        assert_eq!(
+            look(picture, false),
             Tool::Desktop(DesktopAction::Inspect { window_id: Some(5) })
+        );
+        // Картинка только по просьбе: она в разы дольше списка элементов.
+        assert_eq!(
+            look(json!({}), true),
+            Tool::Desktop(DesktopAction::Inspect { window_id: Some(0) })
         );
     }
 

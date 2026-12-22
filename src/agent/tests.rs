@@ -56,8 +56,19 @@ impl Bench {
     }
 
     fn call(&mut self, name: &str, args: Value) {
-        let id = uuid::Uuid::new_v4().to_string();
-        let calls = vec![ToolCall { id, name: name.into(), arguments: args.to_string() }];
+        self.plan(&[(name, args)]);
+    }
+
+    /// Несколько вызовов в одном ответе модели.
+    fn plan(&mut self, calls: &[(&str, Value)]) {
+        let calls = calls
+            .iter()
+            .map(|(name, args)| ToolCall {
+                id: uuid::Uuid::new_v4().to_string(),
+                name: (*name).into(),
+                arguments: args.to_string(),
+            })
+            .collect();
         self.out.send(Event::Done(Ok(Reply { calls, ..Reply::default() })));
         self.tick();
     }
@@ -150,6 +161,69 @@ fn auto_mode_works_alone_but_not_with_secrets() {
     assert!(b.dir.join("work/x/y.txt").is_file());
     b.call("read_file", json!({"path":"~/.ssh/id_rsa"}));
     assert!(matches!(&b.agent.state, State::Asking(q) if q.danger.is_some()));
+}
+
+#[test]
+fn one_answer_can_hold_a_plan_for_a_window() {
+    let mut b = Bench::new(Mode::Auto);
+    let (computer, asked, done) = Computer::fake();
+    b.agent.computer = computer;
+    let seen = |window, moved| {
+        computer::Event::Done(Observation {
+            target: "notepad.exe".into(),
+            element_labels: Vec::new(),
+            text: format!("окно {window}"),
+            image: None,
+            verified: true,
+            snapshot_id: Some("s1".into()),
+            window: Some(window),
+            full: moved,
+            moved,
+        })
+    };
+    b.settings.think = true;
+    let free = b.say("Напиши привет в Блокноте и сохрани")["thinking_budget_tokens"].clone();
+    b.plan(&[
+        ("open_app", json!({"name":"блокнот"})),
+        ("type_text", json!({"text":"привет"})),
+        ("press_key", json!({"key":"ctrl+s"})),
+        ("type_text", json!({"text":"C:\\a.txt","enter":true})),
+        ("write_file", json!({"path":"b.txt","content":"1"})),
+    ]);
+    assert!(matches!(asked.try_recv().unwrap().action, DesktopAction::Launch { .. }));
+    done.send(seen(7, false)).unwrap();
+    b.tick();
+    // Номер окна модель не называла: печатать нужно туда, что только что открылось.
+    let DesktopAction::TypeText { window_id: 7, .. } = asked.try_recv().unwrap().action else {
+        panic!()
+    };
+    done.send(seen(7, false)).unwrap();
+    b.tick();
+    assert!(matches!(asked.try_recv().unwrap().action, DesktopAction::PressKey { .. }));
+    done.send(seen(8, true)).unwrap();
+    b.tick();
+    // Диалога модель ещё не видела, а файлов это не касается.
+    let body = b.next_request();
+    assert!(asked.try_recv().is_err() && b.dir.join("work/b.txt").is_file());
+    let outcomes: Vec<_> = b.results().into_iter().map(|(o, _)| o).collect();
+    assert_eq!(
+        outcomes,
+        [Outcome::Ok, Outcome::Ok, Outcome::Ok, Outcome::Denied, Outcome::Ok]
+    );
+    assert_eq!(body["thinking_budget_tokens"], free);
+    b.call("type_text", json!({"text":"C:\\a.txt","enter":true}));
+    let DesktopAction::TypeText { window_id: 8, enter: true, .. } =
+        asked.try_recv().unwrap().action
+    else {
+        panic!()
+    };
+    done.send(seen(7, true)).unwrap();
+    let short = b.next_request()["thinking_budget_tokens"].clone();
+    assert_eq!(short, STEP_THOUGHTS);
+    b.call("press_key", json!({"key":"enter"}));
+    asked.try_recv().unwrap();
+    done.send(computer::Event::Failed("Окно закрыто".into())).unwrap();
+    assert_eq!(b.next_request()["thinking_budget_tokens"], free);
 }
 
 #[test]
@@ -351,4 +425,61 @@ fn real_model_edits_a_file_and_sees_a_picture() {
     let answer = run(&mut b, "Какого цвета картинка? Одно слово.", Some(red));
     println!("{}", answer.content);
     assert!(answer.content.to_lowercase().contains("красн"));
+}
+
+/// Папка, Блокнот, текст, сохранение. Печатает каждый шаг и время, чтобы было
+/// видно, на что оно уходит. Блокнот остаётся открытым.
+#[test]
+#[ignore = "Interactive Windows. Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
+fn window_task_with_a_real_model() {
+    let get = |k: &str| std::env::var(k).unwrap();
+    let mut b = Bench::new(Mode::Auto);
+    b.agent.host = Host::new(Arc::new(|| ()));
+    b.settings.model_path = get("TEST_GGUF");
+    b.settings.llama_server_path = get("TEST_SERVER");
+    b.settings.mmproj = get("TEST_MMPROJ");
+    b.settings.context = 16384;
+    b.agent.host.start(config(&b.settings));
+    let mut missed = Vec::new();
+    for (name, task) in [
+        ("СИСЮЛИ", "Создай в рабочей папке папку СИСЮЛИ, открой блокнот, напиши в нём СИСЮЛИ и сохрани как файл СИСЮЛИ.txt в эту папку."),
+        ("ОКНО", "Поработай именно в окне Блокнота, без файловых инструментов: открой его, напечатай ОКНО и сохрани через Ctrl+S как ОКНО.txt в рабочую папку."),
+    ] {
+        b.chat = ChatThread::blank();
+        b.chat.push(ChatMessage::new(Role::User, task));
+        while b.agent.host.ready().is_none() {
+            b.tick();
+            thread::sleep(Duration::from_millis(5));
+        }
+        let start = Instant::now();
+        b.with(|a, c, e| a.begin(c, e));
+        while !b.agent.idle() && start.elapsed().as_secs() < 900 {
+            b.tick();
+            thread::sleep(Duration::from_millis(5));
+        }
+        let total = start.elapsed().as_secs_f32();
+        b.with(|a, c, _| a.stop(c, "Слишком долго"));
+        let from = b.chat.messages[0].created_at;
+        let (mut answers, mut pictures) = (0, 0);
+        for m in &b.chat.messages[1..] {
+            let at = (m.created_at - from).num_seconds();
+            pictures += m.images.len();
+            match &m.tool {
+                Some(t) => println!("{at:>4} с   {:?} {} · {}", t.outcome, t.title, crate::text::clip(&m.content, 900)),
+                None => {
+                    answers += 1;
+                    let calls: Vec<_> = m.calls.iter().map(|c| format!("{} {}", c.name, c.arguments)).collect();
+                    println!("{at:>4} с → {} {:?} {}", calls.join(" | "), m.notice, m.content);
+                }
+            }
+        }
+        let file = b.dir.join("work").join(if name == "ОКНО" { "ОКНО.txt" } else { "СИСЮЛИ/СИСЮЛИ.txt" });
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let done = text.trim_start_matches('\u{feff}').trim() == name;
+        println!("ИТОГ {name}: {} за {total:.0} с, ответов модели {answers}, картинок {pictures}\n", if done { "сделано" } else { "НЕ сделано" });
+        if !done {
+            missed.push(name);
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
 }

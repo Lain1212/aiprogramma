@@ -1,8 +1,15 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use std::fmt::Write;
+use std::{collections::BTreeMap, fmt::Write};
 
 const TEXT_LIMIT: usize = 6_000;
+/// Если изменилось больше элементов, проще показать окно целиком.
+const FEW: usize = 12;
+/// Без названия эти элементы ничего не говорят, только занимают место.
+const DECOR: &[&str] = &[
+    "Pane", "Group", "Custom", "Image", "Text", "Separator", "Thumb", "TitleBar", "MenuBar",
+    "ToolBar", "StatusBar", "Window",
+];
 
 fn clip(text: &str, chars: usize) -> String {
     let mut out: String = text.chars().take(chars).collect();
@@ -40,6 +47,23 @@ impl Window {
             self.id,
             self.pid
         )
+    }
+
+    pub fn brief(&self) -> String {
+        format!("window_id={} {} {:?}", self.id, self.app, clip(&self.title, 120))
+    }
+
+    /// Редакторы ставят звёздочку перед названием, пока файл не сохранён.
+    pub fn name(&self) -> &str {
+        self.title.trim_start_matches(['*', ' '])
+    }
+
+    pub fn same_owner(&self, other: &Self) -> bool {
+        self.id == other.id && self.pid == other.pid && self.app == other.app
+    }
+
+    pub fn visible(&self) -> bool {
+        self.is_on_screen && !self.minimized && !self.title.is_empty()
     }
 
     pub fn check_target(&self) -> Result<()> {
@@ -99,13 +123,15 @@ pub(super) fn apps(driver: &mut dyn Rpc, running: bool) -> Result<Vec<Value>> {
         .context("Qwen не вернул список приложений")
 }
 
-fn active_pid(driver: &mut dyn Rpc) -> Result<Option<u64>> {
+pub(super) fn active_pid(driver: &mut dyn Rpc) -> Result<Option<u64>> {
     Ok(apps(driver, true)?
         .iter()
         .find(|app| app["active"] == true)
         .and_then(|a| a["pid"].as_u64()))
 }
 
+/// Без номера — переднее окно. Своё не в счёт: просьбу пишут в нём,
+/// поэтому впереди почти всегда оно.
 pub(super) fn resolve(driver: &mut dyn Rpc, window_id: Option<u64>) -> Result<Window> {
     let entries = windows(driver)?;
     if let Some(id) = window_id {
@@ -114,45 +140,27 @@ pub(super) fn resolve(driver: &mut dyn Rpc, window_id: Option<u64>) -> Result<Wi
             .find(|w| w.id == id)
             .context("Окно закрыто или недоступно. Вызови list_windows");
     }
-    let pid = active_pid(driver)?.context("Активное приложение не определено. Укажи window_id")?;
+    let active = active_pid(driver)?;
     entries
         .into_iter()
-        .filter(|w| w.pid == pid && w.is_on_screen && !w.minimized && w.z.is_some())
-        .max_by_key(|w| w.z)
-        .context("Активное окно не определено. Укажи window_id")
+        .filter(|w| w.visible() && w.check_target().is_ok())
+        .max_by_key(|w| (Some(w.pid) == active, w.z))
+        .context("Открытых окон нет. Открой программу через open_app")
 }
 
 pub(super) fn list(driver: &mut dyn Rpc) -> Result<Observation> {
     let mut entries = windows(driver)?;
+    entries.retain(|w| !w.title.is_empty() && (w.is_on_screen || w.minimized));
     let active = active_pid(driver)?;
     entries.sort_by_key(|w| std::cmp::Reverse((Some(w.pid) == active, w.is_on_screen, w.z)));
-    let mut out = format!(
-        "Окон {}. Активный процесс {}. Порядок внутри процесса — спереди назад.\n",
-        entries.len(),
-        active.map_or_else(|| "неизвестен".to_owned(), |p| p.to_string())
-    );
+    let mut out = format!("Окон {}, сначала передние.\n", entries.len());
     for w in &entries {
         if out.len() >= TEXT_LIMIT {
             out.push_str("Список сокращён.");
             break;
         }
-        let b = &w.bounds;
-        let state = if w.minimized {
-            "свёрнуто"
-        } else if !w.is_on_screen {
-            "скрыто"
-        } else {
-            ""
-        };
-        let _ = writeln!(
-            out,
-            "{} {} × {} @ ({}, {}) {state}",
-            w.label(),
-            b["width"],
-            b["height"],
-            b["x"],
-            b["y"]
-        );
+        let state = if w.minimized { " свёрнуто" } else { "" };
+        let _ = writeln!(out, "{}{state}", w.brief());
     }
     let label = entries
         .iter()
@@ -341,6 +349,96 @@ impl Snapshot {
         })
     }
 
+    /// Осмотр окна. Картинка добавляется сама, если по элементам ничего не понять.
+    pub fn look(driver: &mut dyn Rpc, window: Window, image: bool) -> Result<Self> {
+        let shot = Self::capture(driver, window.clone(), image)?;
+        if image || !shot.poor() {
+            return Ok(shot);
+        }
+        Ok(Self::capture(driver, window, true).unwrap_or(shot))
+    }
+
+    /// Окно, которое только что появилось: поля в нём возникают не сразу.
+    pub fn arrival(driver: &mut dyn Rpc, window: Window) -> Result<Self> {
+        for _ in 0..4 {
+            match Self::capture(driver, window.clone(), false) {
+                Ok(shot) if !shot.poor() => return Ok(shot),
+                _ => driver.wait(200),
+            }
+        }
+        Self::look(driver, window, true)
+    }
+
+    /// Элементов нет или их слишком мало, чтобы работать без картинки.
+    pub fn poor(&self) -> bool {
+        self.degraded || self.lines().len() < 2
+    }
+
+    /// Здесь есть что нажать или заполнить.
+    pub fn actionable(&self) -> bool {
+        self.elements.iter().any(|e| e["role"].as_str().is_some_and(|r| !DECOR.contains(&r)))
+    }
+
+    pub fn editor(&self) -> bool {
+        crate::computer::auto::editor(&self.window.app, &self.window.title, &self.surface)
+    }
+
+    /// Строки для модели по номерам элементов.
+    pub fn lines(&self) -> BTreeMap<u64, String> {
+        let mut parents: BTreeMap<u64, (String, String)> = BTreeMap::new();
+        let mut out = BTreeMap::new();
+        for e in &self.elements {
+            let Some(index) = e["element_index"].as_u64() else { continue };
+            let role = short(&e["role"], 40);
+            let label = short(&e["label"], 160);
+            // Стрелки полос прокрутки и подписи, повторяющие свою кнопку.
+            let extra = role == "ScrollBar"
+                || e["parent_index"].as_u64().and_then(|i| parents.get(&i)).is_some_and(
+                    |(kind, name)| kind == "ScrollBar" || (role == "Text" && *name == label),
+                );
+            let value = short(&e["value"], 260);
+            let bare = label.is_empty() && value.is_empty();
+            let hidden = extra || (bare && DECOR.contains(&role.as_str()));
+            let mut line = format!("{index} {role} {label:?}");
+            parents.insert(index, (role, label.clone()));
+            if hidden {
+                continue;
+            }
+            if !value.is_empty() && value != label {
+                let _ = write!(line, " = {value:?}");
+            }
+            if e["enabled"] == false {
+                line.push_str(" недоступно");
+            }
+            if e["selected"] == true {
+                line.push_str(" выбрано");
+            }
+            out.insert(index, line);
+        }
+        out
+    }
+
+    /// Чем окно отличается от того, что модель уже видела. None — изменилось
+    /// слишком многое, например сдвинулись номера.
+    pub fn changes(&self, known: &BTreeMap<u64, String>) -> Option<String> {
+        let now = self.lines();
+        let fresh: Vec<_> = now.iter().filter(|(i, line)| known.get(i) != Some(line)).collect();
+        let gone: Vec<_> =
+            known.keys().filter(|i| !now.contains_key(i)).map(u64::to_string).collect();
+        if fresh.len() + gone.len() > FEW {
+            return None;
+        }
+        let mut out = format!("{}\n", self.window.brief());
+        for (_, line) in fresh {
+            let _ = writeln!(out, "{line}");
+        }
+        if !gone.is_empty() {
+            let _ = writeln!(out, "Исчезли: {}", gone.join(", "));
+        }
+        out.push_str("Остальные элементы и номера прежние.");
+        Some(out)
+    }
+
     pub fn element(&self, index: u32) -> Option<&Value> {
         self.elements.iter().find(|e| e["element_index"] == index)
     }
@@ -362,17 +460,11 @@ impl Snapshot {
 
     pub fn render(&self, query: Option<&str>) -> Observation {
         let target = self.window.label();
-        let mut out = format!(
-            "{target} snapshot_id={:?} · UIA {}\n",
-            self.id,
-            self.elements.len()
-        );
+        let mut out = format!("{}\n", self.window.brief());
         if self.degraded {
-            out.push_str(
-                "UIA неполно или недоступно. Проверь окно по снимку.\n",
-            );
+            out.push_str("Список элементов неполон, смотри на картинку.\n");
         } else if self.partial {
-            out.push_str("Дерево получено частично.\n");
+            out.push_str("Получена часть элементов.\n");
         }
         if let Some(png) = &self.image {
             if let Ok((w, h)) =
@@ -386,8 +478,15 @@ impl Snapshot {
             }
         }
         let query = query.map(str::to_lowercase);
+        let lines = self.lines();
         let mut count = 0;
+        if !lines.is_empty() {
+            out.push_str("Элементы: element_index, вид, название = содержимое\n");
+        }
         for e in &self.elements {
+            let Some(line) = e["element_index"].as_u64().and_then(|i| lines.get(&i)) else {
+                continue;
+            };
             if let Some(q) = &query {
                 if !["role", "label", "value", "automation_id"]
                     .iter()
@@ -396,34 +495,16 @@ impl Snapshot {
                     continue;
                 }
             }
-            let _ = write!(
-                out,
-                "{} element_index={} {:?}",
-                short(&e["role"], 40),
-                e["element_index"],
-                short(&e["label"], 160)
-            );
-            if e["value"].is_string() && e["label"] != e["value"] {
-                let _ = write!(out, " value={:?}", short(&e["value"], 260));
-            }
-            if e["parent_index"].is_number() {
-                let _ = write!(out, " parent={}", e["parent_index"]);
-            }
-            if e["enabled"] == false {
-                out.push_str(" disabled");
-            }
-            if e["selected"] == true {
-                out.push_str(" selected");
-            }
+            out.push_str(line);
             out.push('\n');
             count += 1;
             if out.len() >= TEXT_LIMIT {
-                out.push_str("Показана часть UIA. Уточни через look с find.");
+                out.push_str("Это не все элементы. Остальные ищи через look с find.");
                 break;
             }
         }
         if count == 0 && query.is_some() {
-            out.push_str("В доступной части UIA совпадений нет.");
+            out.push_str("Совпадений нет.");
         }
         Observation {
             target,
@@ -448,6 +529,9 @@ impl Snapshot {
             image: self.image.clone(),
             verified: self.image.is_some() || (!self.degraded && count > 0),
             snapshot_id: Some(self.id.clone()),
+            window: Some(self.window.id),
+            full: true,
+            moved: false,
         }
     }
 }

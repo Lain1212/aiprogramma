@@ -204,6 +204,11 @@ fn calc_cell(elements: &[Value], surface: &Value, x: u32, y: u32) -> Option<()> 
         .then_some(())
 }
 
+/// Главное окно знакомого редактора без открытых поверх него диалогов.
+pub fn editor(app: &str, title: &str, surface: &Value) -> bool {
+    Editor::identify(app, title, surface).is_some()
+}
+
 pub fn permits(
     action: &DesktopAction,
     app: &str,

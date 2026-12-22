@@ -25,6 +25,18 @@ use std::{
     time::Duration,
 };
 
+/// Драйвер отказался ещё до ввода. Повторить другим способом безопасно.
+#[derive(Debug)]
+struct NotSent(String);
+
+impl std::fmt::Display for NotSent {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotSent {}
+
 /// Решение принимает только приложение, из ответа модели его не получить.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Approval {
@@ -93,7 +105,11 @@ impl Worker {
             self.desktop = Desktop::default();
             self.task = req.task.clone();
         }
-        if let Some(consent) = self.desktop.prepare(&req.action, req.approval)? {
+        let mut action = req.action.clone();
+        if let Some(driver) = &mut self.driver {
+            self.desktop.glance(driver, &mut action)?;
+        }
+        if let Some(consent) = self.desktop.prepare(&action, req.approval)? {
             if consent == Consent::OfferWindow {
                 self.offered = Some(req.action.clone());
             }
@@ -104,7 +120,7 @@ impl Worker {
             .driver
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("Потеряно подключение"))?;
-        self.desktop.execute(driver, &req.action).map(Event::Done)
+        self.desktop.execute(driver, &action).map(Event::Done)
     }
 }
 
@@ -231,6 +247,15 @@ impl Computer {
         self.link.as_ref()?.rx.try_recv().ok()
     }
 
+    /// Вместо окон — каналы, по которым отвечает тест.
+    #[cfg(test)]
+    pub fn fake() -> (Self, Receiver<Request>, Sender<Event>) {
+        let (tx, requests) = mpsc::channel();
+        let (events, rx) = mpsc::channel();
+        let link = Link { tx, rx, stop: Arc::default(), registered: Arc::default() };
+        (Self { link: Some(link) }, requests, events)
+    }
+
     /// Нажата горячая клавиша остановки.
     pub fn interrupted(&self) -> bool {
         self.link.as_ref().is_some_and(|l| l.stop.load(Ordering::Acquire))
@@ -324,6 +349,51 @@ mod tests {
             "Not found in list_windows"
         );
         eprintln!("Notepad verified via launch, UIA and window list. No input sent.");
+        Ok(())
+    }
+
+    /// Весь путь без модели: открыть, напечатать, сохранить под новым именем.
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "interactive Windows only, types into a new Notepad window and saves a file"]
+    fn native_notepad_saves_a_file() -> Result<()> {
+        use anyhow::{Context, bail};
+        let dir = std::env::temp_dir().join(format!("СИСЮЛИ {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir)?;
+        let file = dir.join("СИСЮЛИ.txt");
+        let exe = std::path::PathBuf::from(std::env::var("TEST_CUA_DRIVER")?);
+        let mut worker = Worker {
+            driver: Some(Driver::connect(&exe, Arc::default())?),
+            task: "t".into(),
+            ..Default::default()
+        };
+        let mut total = 0.;
+        let mut step = |action: serde_json::Value| -> Result<Observation> {
+            let action: DesktopAction = serde_json::from_value(action)?;
+            let request = Request { action, approval: Approval::Once, task: "t".into() };
+            let start = std::time::Instant::now();
+            let result = worker.run(&request, &Arc::default());
+            let time = start.elapsed().as_secs_f32();
+            total += time;
+            println!("{time:.1} с · {}", request.action.summary());
+            let Event::Done(seen) = result? else { bail!("неожиданный вопрос") };
+            println!("{}\nкартинка: {}\n", seen.text, seen.image.is_some());
+            Ok(seen)
+        };
+        use serde_json::json;
+        let opened = step(json!({"op":"launch","app":"notepad"}))?;
+        let id = opened.window.context("окно не найдено")?;
+        let typed = step(json!({"op":"type_text","window_id":id,"text":"СИСЮЛИ"}))?;
+        ensure!(typed.verified && !typed.full, "текст не подтверждён");
+        let dialog = step(json!({"op":"press_key","window_id":id,"key":"ctrl+s"}))?;
+        ensure!(dialog.moved && dialog.window != Some(id), "окно сохранения не открылось");
+        let saved = step(json!({"op":"type_text","window_id":dialog.window,"text":file,"enter":true}))?;
+        ensure!(saved.moved && saved.window == Some(id), "окно сохранения не закрылось");
+        let text = std::fs::read_to_string(&file)?;
+        ensure!(text.trim_start_matches('\u{feff}') == "СИСЮЛИ", "в файле {text:?}");
+        let closed = step(json!({"op":"press_key","window_id":id,"key":"alt+f4"}))?;
+        ensure!(closed.moved, "Блокнот не закрылся");
+        println!("ИТОГ: пять действий за {total:.1} с");
         Ok(())
     }
 }

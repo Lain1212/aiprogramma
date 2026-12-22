@@ -1,6 +1,6 @@
 //! Private, single-flight Qwen 0.33 MCP transport. The model never gets a
 //! generic MCP endpoint. Each connection owns its input state and AX caches.
-use super::runtime::VERSION;
+use super::{NotSent, runtime::VERSION};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -394,7 +394,13 @@ fn check_result(result: Value) -> Result<Value> {
         } else {
             "не повторяйте без проверки"
         };
-        bail!("Ошибка Qwen CUA: {detail} ({retry})");
+        let message = format!("Ошибка Qwen CUA: {detail} ({retry})");
+        let text = result["content"][0]["text"].as_str().unwrap_or_default();
+        let untouched = ["no input was sent", "no keyboard input was sent"];
+        if data["sent"] == false || untouched.iter().any(|s| text.contains(s)) {
+            return Err(NotSent(message).into());
+        }
+        bail!(message);
     }
     ensure!(
         result["content"].is_array() || data.is_object(),
@@ -520,6 +526,17 @@ mod tests {
             .is_err()
         );
         assert!(check_result(json!({})).is_err());
+        // Повтор другим способом разрешён, только если ввода точно не было.
+        let refused = |sent: Value, text: &str| {
+            check_result(json!({"isError":true,"content":[{"type":"text","text":text}],
+                "structuredContent":{"code":"background_unavailable","sent":sent}}))
+            .unwrap_err()
+            .is::<NotSent>()
+        };
+        assert!(refused(json!(false), "Retry"));
+        assert!(refused(Value::Null, "foreground_unavailable: no input was sent"));
+        assert!(!refused(json!(true), "Input may have been sent"));
+        assert!(!refused(Value::Null, "timeout"));
     }
 
     #[test]

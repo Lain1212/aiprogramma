@@ -21,7 +21,13 @@ fn state(id: &str, text: &str) -> Value {
 struct TestDriver {
     calls: Vec<(String, Value)>,
     window: Value,
+    /// Что ещё открыто. Меняется после первого ввода на `later`.
+    others: Vec<Value>,
+    later: Option<Vec<Value>>,
+    /// Последнее состояние повторяется.
     states: VecDeque<Value>,
+    /// От каких способов ввода драйвер отказывается.
+    refuses: &'static str,
 }
 
 impl TestDriver {
@@ -29,6 +35,9 @@ impl TestDriver {
         Self {
             calls: Vec::new(),
             window: window(),
+            others: Vec::new(),
+            later: None,
+            refuses: "",
             states: VecDeque::from([
                 state("s00000001", ""),
                 state("s00000002", ""),
@@ -47,7 +56,7 @@ impl TestDriver {
                 },
             )
             .unwrap();
-        assert!(obs.text.contains("Edit element_index=12") && obs.text.contains("s00000001"));
+        assert!(obs.text.contains("12 Edit") && obs.window == Some(87) && obs.full);
         assert_eq!(obs.element_labels[1], (13, "Button \"OK\"".into()));
         assert_eq!(obs.snapshot_id, Some(d.last.as_ref().unwrap().id.clone()));
         d
@@ -58,21 +67,150 @@ impl Rpc for TestDriver {
     fn call(&mut self, name: &str, args: Value) -> Result<Value> {
         self.calls.push((name.into(), args.clone()));
         let s = match name {
-            "list_windows" => json!({"windows":[self.window]}),
+            "list_windows" => {
+                let mut all = self.others.clone();
+                all.push(self.window.clone());
+                all.retain(|w| !w.is_null());
+                json!({"windows":all})
+            }
             "list_apps" => {
                 json!({"apps":[{"pid":123456789,"name":"Notepad","active":true,"running":true}]})
             }
             "get_window_state" | "verify_state" => {
-                self.states.pop_front().context("unexpected observation")?
+                let mut state = if self.states.len() > 1 {
+                    self.states.pop_front().unwrap()
+                } else {
+                    self.states[0].clone()
+                };
+                if name == "get_window_state" && args["window_id"] != 87 {
+                    state["window_id"] = args["window_id"].clone();
+                }
+                state
             }
-            "type_text" | "click" | "double_click" | "right_click" | "press_key" | "hotkey"
-            | "scroll" | "drag" => json!({}),
+            "type_text" | "click" | "double_click" | "right_click" | "press_key" | "scroll"
+            | "drag" => {
+                if args["delivery_mode"] == self.refuses {
+                    return Err(NotSent("background_unavailable".into()).into());
+                }
+                if let Some(later) = self.later.take() {
+                    self.window = Value::Null;
+                    self.others = later;
+                }
+                json!({})
+            }
             "bring_to_front" => json!({"landed_on_target":true}),
             "key_down" => bail!("user_input_detected"),
             "key_up" => json!({}),
             _ => bail!("Unexpected action {name}"),
         };
         Ok(json!({"structuredContent":s}))
+    }
+    fn wait(&mut self, _: u64) {}
+}
+
+#[test]
+fn refused_input_is_sent_the_other_way_only_once() {
+    for (refuses, op, order) in [
+        ("foreground", json!({"op":"press_key","key":"ctrl+s"}), ["foreground", "background"]),
+        ("background", json!({"op":"click","element_index":13}), ["background", "foreground"]),
+    ] {
+        let mut driver = TestDriver::new("");
+        driver.refuses = refuses;
+        let mut desktop = driver.inspect();
+        let mut op = op;
+        op["window_id"] = json!(87);
+        op["snapshot_id"] = json!(desktop.last.as_ref().unwrap().id);
+        desktop.run(&mut driver, &action(op)).unwrap();
+        let modes: Vec<_> = driver
+            .calls
+            .iter()
+            .filter(|(name, _)| matches!(name.as_str(), "press_key" | "click"))
+            .map(|(_, args)| args["delivery_mode"].as_str().unwrap())
+            .collect();
+        assert_eq!(modes, order);
+    }
+}
+
+#[test]
+fn text_and_enter_go_together_even_to_an_unseen_window() {
+    let mut driver = TestDriver::new("");
+    let mut desktop = Desktop::default();
+    let mut cmd = action(json!({"op":"type_text","window_id":87,"text":"a.txt","enter":true}));
+    assert!(cmd.summary().contains("Enter"));
+    desktop.prelook(&mut driver, &mut cmd).unwrap();
+    // Окна модель не видела, поэтому получает его целиком.
+    assert!(desktop.run(&mut driver, &cmd).unwrap().full);
+    let sent: Vec<_> =
+        driver.calls.iter().filter(|(name, _)| name == "type_text" || name == "press_key").collect();
+    assert_eq!((sent[0].0.as_str(), &sent[0].1["text"]), ("type_text", &json!("a.txt")));
+    assert_eq!((sent[1].0.as_str(), &sent[1].1["key"]), ("press_key", &json!("enter")));
+    assert_eq!(sent[1].1["delivery_mode"], "foreground");
+}
+
+#[test]
+fn answer_after_input_is_short_and_follows_the_new_window() {
+    let press = |desktop: &Desktop| {
+        action(json!({"op":"press_key","key":"ctrl+s","window_id":87,
+            "snapshot_id":desktop.last.as_ref().unwrap().id}))
+    };
+    let mut driver = TestDriver::new("готово");
+    let mut desktop = driver.inspect();
+    let same = desktop.run(&mut driver, &press(&desktop)).unwrap();
+    assert!(same.verified && !same.full && !same.moved);
+    assert!(same.text.contains("12 Edit \"Test\" = \"готово\"") && !same.text.contains("13 Button"));
+
+    let mut dialog = window();
+    dialog["window_id"] = json!(90);
+    dialog["title"] = json!("Сохранить как");
+    let mut driver = TestDriver::new("");
+    let mut desktop = driver.inspect();
+    driver.later = Some(vec![window(), dialog.clone()]);
+    let opened = desktop.run(&mut driver, &press(&desktop)).unwrap();
+    assert!(opened.moved && opened.full && opened.window == Some(90));
+    assert!(opened.text.contains("Сохранить как") && opened.text.contains("13 Button"));
+
+    // Чужое окно, которое не вышло вперёд, к делу не относится.
+    let mut driver = TestDriver::new("");
+    let mut desktop = driver.inspect();
+    dialog["pid"] = json!(5);
+    driver.later = Some(vec![window(), dialog]);
+    let ignored = desktop.run(&mut driver, &press(&desktop)).unwrap();
+    assert!(!ignored.moved && ignored.window == Some(87));
+
+    let mut driver = TestDriver::new("");
+    let mut desktop = driver.inspect();
+    driver.later = Some(vec![]);
+    let closed = desktop.run(&mut driver, &press(&desktop)).unwrap();
+    assert!(closed.moved && closed.verified && closed.window.is_none());
+    assert!(closed.text.contains("закрылось"));
+}
+
+#[test]
+fn list_for_the_model_has_no_empty_or_repeated_rows() {
+    let mut driver = TestDriver::new("");
+    driver.states[0]["elements"] = json!([
+        {"element_index":1,"role":"Pane"},
+        {"element_index":2,"role":"Button","label":"Файл","parent_index":1},
+        {"element_index":3,"role":"Text","label":"Файл","parent_index":2},
+        {"element_index":4,"role":"ScrollBar","label":"Вертикально"},
+        {"element_index":5,"role":"Button","label":"Вниз","parent_index":4},
+        {"element_index":6,"role":"Edit","enabled":false},
+        {"element_index":7,"role":"Text","label":"Готово"}
+    ]);
+    let cmd = DesktopAction::Inspect { window_id: Some(87) };
+    let text = Desktop::default().run(&mut driver, &cmd).unwrap().text;
+    let rows: Vec<_> = text.lines().skip(2).collect();
+    assert_eq!(rows, ["2 Button \"Файл\"", "6 Edit \"\" недоступно", "7 Text \"Готово\""]);
+}
+
+#[test]
+fn plan_stops_after_keys_that_open_something() {
+    let key = |key: &str| action(json!({"op":"press_key","key":key,"window_id":1})).leads_elsewhere();
+    for k in ["ctrl+s", "Ctrl+Shift+S", "ctrl+o", "alt+f4", "ctrl+p"] {
+        assert!(key(k), "{k}");
+    }
+    for k in ["ctrl+a", "enter", "ctrl+l", "shift+tab", "ctrl+shift+left", "f5"] {
+        assert!(!key(k), "{k}");
     }
 }
 
@@ -179,7 +317,7 @@ fn active_window_and_running_app_use_live_process() {
     let obs = Desktop::default()
         .run(&mut driver, &DesktopAction::ListWindows)
         .unwrap();
-    assert!(obs.target.contains("notepad.exe") && obs.text.contains("-400"));
+    assert!(obs.target.contains("notepad.exe") && obs.text.contains("window_id=87"));
     let obs = Desktop::default()
         .run(
             &mut driver,
@@ -275,7 +413,7 @@ fn dispatches_single_atomic_inputs_but_does_not_claim_success_for_unchanged_ui()
             json!({"op":"click","element_index":13,"button":"right"}),
         ),
         ("press_key", json!({"op":"press_key","key":"enter"})),
-        ("hotkey", json!({"op":"press_key","key":"Ctrl+S"})),
+        ("press_key", json!({"op":"press_key","key":"Ctrl+S"})),
         ("scroll", json!({"op":"scroll","direction":"down"})),
         (
             "type_text",
@@ -293,6 +431,13 @@ fn dispatches_single_atomic_inputs_but_does_not_claim_success_for_unchanged_ui()
         assert!(!result.verified);
         assert_eq!(driver.calls.iter().filter(|(n, _)| n == name).count(), 1);
         assert_eq!(driver.calls.last().unwrap().0, "get_window_state");
+        if let DesktopAction::PressKey { key, .. } = &cmd
+            && key == "Ctrl+S"
+        {
+            let (_, args) = driver.calls.iter().find(|(n, _)| n == name).unwrap();
+            assert_eq!((&args["key"], &args["modifiers"]), (&json!("s"), &json!(["ctrl"])));
+            assert_eq!(args["delivery_mode"], "foreground");
+        }
     }
 }
 
@@ -791,6 +936,7 @@ fn native_window_actions() -> Result<()> {
         snapshot_id: token(&desktop)?,
         text: text.clone(),
         element_index: Some(edit),
+        enter: false,
         foreground: false,
     };
     let typed = desktop.execute(&mut driver, &type_command)?;

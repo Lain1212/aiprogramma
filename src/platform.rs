@@ -121,9 +121,11 @@ mod imp {
         );
         cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
         // Начало: иначе PowerShell 5 отдаёт кириллицу в кодировке старой консоли.
+        // Encoding: иначе он читает и пишет файлы в старой кодировке, а не в UTF-8.
         // Конец: иначе вместо кода ошибки программы он всегда возвращает 1.
         cmd.arg(format!(
-            "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$OutputEncoding=[Console]::OutputEncoding;$ProgressPreference='SilentlyContinue'\n\
+            "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$OutputEncoding=[Console]::OutputEncoding;$ProgressPreference='SilentlyContinue';\
+             foreach($c in 'Get-Content','Set-Content','Add-Content','Out-File','Select-String','Import-Csv','Export-Csv'){{$PSDefaultParameterValues[$c+':Encoding']='UTF8'}}\n\
              {script}\n\
              if($?){{exit 0}}elseif($LASTEXITCODE){{exit $LASTEXITCODE}}else{{exit 1}}"
         ));

@@ -165,6 +165,15 @@ mod tests {
         assert!(!ok.failed && ok.text.contains("привет"), "{}", ok.text);
         let bad = run("cmd /c exit 3", &dir, 60, &go).unwrap();
         assert!(bad.failed && bad.text.contains("код 3"), "{}", bad.text);
+        // Файлы без пометки о кодировке, как их пишет сам Блокнот.
+        let work = dir.join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&work).unwrap();
+        std::fs::write(work.join("a.txt"), "СИСЮЛИ").unwrap();
+        let script = "Get-Content a.txt; Set-Content b.txt 'да'; Add-Content b.txt 'нет'; Get-Content b.txt; 'ёж' > c.txt; Get-Content c.txt; Select-String -Path a.txt -Pattern 'СЮЛ' -Quiet; Get-Content env:OS";
+        let files = run(script, &work, 60, &go).unwrap();
+        std::fs::remove_dir_all(&work).unwrap();
+        assert!(!files.failed, "{}", files.text);
+        assert!(files.text.contains("СИСЮЛИ\nда\nнет\nёж\nTrue\nWindows_NT"), "{}", files.text);
         assert!(run("Get-Item Z:\\нет-такого", &dir, 60, &go).unwrap().failed);
     }
 }

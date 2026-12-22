@@ -1,10 +1,10 @@
 //! Qwen's native Windows MCP tools only. No shell, Javascript or model-supplied
 //! tool names. Each Desktop owns at most one actionable observation.
-use super::{Approval, Consent, driver::Driver};
+use super::{Approval, Consent, NotSent, driver::Driver};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{path::PathBuf, thread, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, thread, time::Duration};
 
 mod input;
 mod state;
@@ -84,6 +84,8 @@ pub enum DesktopAction {
         snapshot_id: String,
         text: String,
         element_index: Option<u32>,
+        #[serde(default)]
+        enter: bool,
         #[serde(default)]
         foreground: bool,
     },
@@ -170,6 +172,66 @@ impl DesktopAction {
         }
     }
 
+    /// Окно, если клавиши или прокрутка идут в него целиком, без номера элемента.
+    pub fn keyboard(&self) -> Option<u64> {
+        use DesktopAction::*;
+        match self {
+            PressKey { window_id, .. }
+            | HoldKey { window_id, .. }
+            | TypeText { window_id, element_index: None, .. }
+            | Scroll { window_id, element_index: None, x: None, .. } => Some(*window_id),
+            _ => None,
+        }
+    }
+
+    /// Цель задана точкой снимка.
+    fn by_point(&self) -> bool {
+        matches!(self, Self::Click { x: Some(_), .. } | Self::Scroll { x: Some(_), .. })
+            || matches!(self, Self::Drag { .. })
+    }
+
+    /// Сочетание, после которого обычно открывается другое окно. Что делать
+    /// дальше, можно решить, только увидев его.
+    pub fn leads_elsewhere(&self) -> bool {
+        let Self::PressKey { key, .. } = self else { return false };
+        let key = key.to_lowercase().replace(' ', "");
+        let Some((modifiers, main)) = key.rsplit_once('+') else { return false };
+        let editing = matches!(
+            main,
+            "a" | "b" | "c" | "e" | "f" | "i" | "l" | "t" | "u" | "v" | "x" | "y" | "z"
+        );
+        let moving = matches!(
+            main,
+            "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown" | "tab"
+                | "backspace" | "delete"
+        );
+        !(modifiers == "shift" || (modifiers.starts_with("ctrl") && (editing || moving)))
+    }
+
+    /// Действие без номера окна относится к текущему.
+    pub fn aim(&mut self, current: Option<u64>) -> Result<()> {
+        use DesktopAction::*;
+        match self {
+            Inspect { window_id: Some(id) } | Screenshot { window_id: Some(id) } if *id == 0 => {
+                *id = current.unwrap_or(0);
+            }
+            Focus { window_id }
+            | FindElement { window_id, .. }
+            | Click { window_id, .. }
+            | TypeText { window_id, .. }
+            | PressKey { window_id, .. }
+            | Scroll { window_id, .. }
+            | Drag { window_id, .. }
+                if *window_id == 0 =>
+            {
+                *window_id =
+                    current.context("Окно не выбрано. Сначала open_app или look с window_id")?;
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+
     // VCL can drop characters when receiving background WM_CHAR messages.
     // Select delivery before the user sees the action and before authorization.
     pub fn prefer_foreground_for_calc(&mut self) {
@@ -181,6 +243,16 @@ impl DesktopAction {
             }
             | Self::Click { foreground, .. }
             | Self::PressKey { foreground, .. } => *foreground = true,
+            _ => (),
+        }
+    }
+
+    fn unbind(&mut self) {
+        match self {
+            Self::TypeText { snapshot_id, .. }
+            | Self::PressKey { snapshot_id, .. }
+            | Self::HoldKey { snapshot_id, .. }
+            | Self::Scroll { snapshot_id, .. } => snapshot_id.clear(),
             _ => (),
         }
     }
@@ -280,6 +352,7 @@ impl DesktopAction {
                 width,
                 height,
             } => format!("Окно {window_id}, позиция ({x}, {y}), размер {width}×{height}"),
+            Inspect { window_id: None | Some(0) } => "Элементы переднего окна".into(),
             Inspect { window_id } => format!("Элементы {}", target(window_id)),
             FindElement { window_id, query } => format!("Найти {query:?} в окне {window_id}"),
             VerifyElement {
@@ -305,10 +378,12 @@ impl DesktopAction {
                 window_id,
                 text,
                 element_index,
+                enter,
                 ..
             } => format!(
-                "Окно {window_id}, {}. Ввести (возможно замещение текста)\n{text:?}",
-                point(*element_index, None, None)
+                "Окно {window_id}, {}. Ввести{} (возможно замещение текста)\n{text:?}",
+                point(*element_index, None, None),
+                if *enter { " и нажать Enter" } else { "" }
             ),
             PressKey { window_id, key, .. } => format!("Окно {window_id}, нажать {key:?}"),
             HoldKey {
@@ -357,6 +432,12 @@ pub struct Observation {
     pub image: Option<Vec<u8>>,
     pub verified: bool,
     pub snapshot_id: Option<String>,
+    /// Окно, к которому относится наблюдение.
+    pub window: Option<u64>,
+    /// Окно показано целиком, а не только изменения в нём.
+    pub full: bool,
+    /// После действия впереди оказалось другое окно.
+    pub moved: bool,
 }
 
 impl Observation {
@@ -369,12 +450,18 @@ impl Observation {
             image: None,
             verified: true,
             snapshot_id: None,
+            window: None,
+            full: false,
+            moved: false,
         }
     }
 }
 
 trait Rpc {
     fn call(&mut self, name: &str, args: Value) -> Result<Value>;
+    fn wait(&mut self, ms: u64) {
+        thread::sleep(Duration::from_millis(ms));
+    }
 }
 
 impl Rpc for Driver {
@@ -389,6 +476,10 @@ pub struct Desktop {
     // The worker replaces the whole Desktop when task or connection changes.
     grant: Option<Window>,
     uncertain_input: Option<String>,
+    /// Окно и его элементы, которые модель уже видела.
+    known: Option<(u64, BTreeMap<u64, String>)>,
+    /// Окно, которое приложение уже вывело вперёд.
+    front: Option<u64>,
 }
 
 impl Desktop {
@@ -397,7 +488,7 @@ impl Desktop {
             w.id == window.id
                 && w.pid == window.pid
                 && w.app == window.app
-                && w.title == window.title
+                && w.name() == window.name()
                 && w.bounds == window.bounds
         })
     }
@@ -465,19 +556,45 @@ impl Desktop {
         self.run(driver, action)
     }
 
+    /// Клавишам не нужны номера элементов, поэтому незнакомое окно приложение
+    /// осматривает само и не тратит на это ответ модели.
+    pub(super) fn glance(&mut self, driver: &mut Driver, action: &mut DesktopAction) -> Result<()> {
+        self.prelook(driver, action)
+    }
+
+    fn prelook(&mut self, driver: &mut dyn Rpc, action: &mut DesktopAction) -> Result<()> {
+        let Some(id) = action.keyboard() else { return Ok(()) };
+        if self.last.as_ref().is_none_or(|s| s.window.id != id) {
+            let window = state::resolve(driver, Some(id))?;
+            let snapshot = Snapshot::look(driver, window, false)?;
+            if !self.same_window(&snapshot.window) {
+                self.grant = None;
+            }
+            self.known = None;
+            self.last = Some(snapshot);
+        }
+        action.unbind();
+        action.bind_observation(self.last.as_ref().map(|s| s.id.as_str()));
+        Ok(())
+    }
+
     fn run(&mut self, driver: &mut dyn Rpc, action: &DesktopAction) -> Result<Observation> {
         use DesktopAction::*;
+        // Эти наблюдения ничего не меняют в окне, прошлый снимок остаётся верным.
+        match action {
+            Displays => return state::display(driver, false),
+            Screenshot { window_id: None } => return state::display(driver, true),
+            ListWindows => return state::list(driver),
+            FindApplication { query } => return state::find_application(driver, query),
+            _ => (),
+        }
         // Even a failed command invalidates the previously issued capability.
         let previous = self.last.take();
         match action {
-            Displays => state::display(driver, false),
-            Screenshot { window_id: None } => state::display(driver, true),
-            ListWindows => state::list(driver),
-            FindApplication { query } => state::find_application(driver, query),
             Inspect { window_id } | Screenshot { window_id } => {
-                let window = state::resolve(driver, *window_id)?;
+                let window = state::resolve(driver, window_id.filter(|id| *id != 0))?;
                 let shot = matches!(action, Screenshot { .. });
-                let snapshot = Snapshot::capture(driver, window, shot)?;
+                let snapshot = Snapshot::look(driver, window, shot)?;
                 self.observe(snapshot, None)
             }
             FindElement { window_id, query } => {
@@ -556,6 +673,7 @@ impl Desktop {
                     Some(json!({"x":x,"y":y,"width":width,"height":height}))
                 } else {
                     window.focus(driver)?;
+                    self.front = Some(window.id);
                     None
                 };
                 let now = state::resolve(driver, Some(*window_id))?;
@@ -574,6 +692,15 @@ impl Desktop {
     }
 
     fn observe(&mut self, snapshot: Snapshot, query: Option<&str>) -> Result<Observation> {
+        self.keep_grant(&snapshot);
+        let observation = snapshot.render(query);
+        self.known =
+            query.is_none().then(|| (snapshot.window.id, snapshot.lines()));
+        self.last = Some(snapshot);
+        Ok(observation)
+    }
+
+    fn keep_grant(&mut self, snapshot: &Snapshot) {
         if !self.same_window(&snapshot.window)
             || snapshot.surface["owned_surfaces"]
                 .as_array()
@@ -581,20 +708,34 @@ impl Desktop {
         {
             self.grant = None;
         }
-        let observation = snapshot.render(query);
-        self.last = Some(snapshot);
+    }
+
+    /// Окно после действия. Если модель его уже видела, хватит изменений.
+    fn progress(&mut self, snapshot: Snapshot) -> Result<Observation> {
+        let id = snapshot.window.id;
+        let brief = match &self.known {
+            Some((window, lines)) if *window == id && snapshot.image.is_none() => {
+                snapshot.changes(lines)
+            }
+            _ => None,
+        };
+        let mut observation = self.observe(snapshot, None)?;
+        if let Some(text) = brief {
+            observation.text = text;
+            observation.full = false;
+        }
         Ok(observation)
     }
 
     fn window_observation(&mut self, driver: &mut dyn Rpc, window: Window) -> Result<Observation> {
-        match Snapshot::capture(driver, window.clone(), false) {
+        match Snapshot::arrival(driver, window.clone()) {
             Ok(snapshot) => self.observe(snapshot, None),
             Err(error) => {
                 let label = window.label();
                 Ok(Observation::info(
                     &label,
                     format!(
-                        "{label}. Окно найдено, UIA недоступно ({error:#}). Вызови look с window_id."
+                        "{label}. Окно найдено, но прочитать его не удалось ({error:#}). Вызови look с window_id."
                     ),
                 ))
             }
@@ -610,7 +751,7 @@ impl Desktop {
         // the actual window list without repeating the launch request.
         for attempt in 0..25 {
             if attempt != 0 {
-                thread::sleep(Duration::from_millis(180));
+                driver.wait(180);
             }
             let current = windows(driver)?;
             // Some packaged apps relaunch into a different process. Do not
@@ -627,6 +768,10 @@ impl Desktop {
                 })
                 .max_by_key(|w| (!before.iter().any(|old| old.id == w.id), w.z))
             {
+                // Драйвер возвращает вперёд прежнее окно, а открытое просили увидеть.
+                if window.focus(driver).is_ok() {
+                    self.front = Some(window.id);
+                }
                 return self.window_observation(driver, window.clone());
             }
         }
