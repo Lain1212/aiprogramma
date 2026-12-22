@@ -358,10 +358,12 @@ fn voice(shared: &Shared, script: &Receiver<(u64, Line)>, clips: &SyncSender<(u6
                 }
             }
         };
-        match clip {
-            Some(clip) if clips.send((turn, clip)).is_err() => return,
-            Some(_) => (),
-            None => shared.spoken(),
+        let Some(clip) = clip else {
+            shared.spoken();
+            continue;
+        };
+        if clips.send((turn, clip)).is_err() {
+            return;
         }
     }
 }
