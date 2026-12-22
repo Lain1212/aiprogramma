@@ -6,7 +6,7 @@ mod words;
 pub use engine::{folder, install, installed, megabytes};
 pub use words::{Reader, Reply, firm, reply, stop};
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use ear::{Caught, Ear, Patience};
 use engine::{Engine, Sound};
 use sound::{Microphone, Speaker};
@@ -23,6 +23,7 @@ use std::{
 
 const ORDER: Patience = Patience { start: Some(7.), pause: 1.1, longest: 40. };
 const CALL: Patience = Patience { start: None, pause: 0.7, longest: 12. };
+const LETTER: Patience = Patience { start: None, pause: 0.8, longest: 20. };
 const AGAIN: Duration = Duration::from_secs(5);
 const RELEASE: Duration = Duration::from_millis(1500);
 const TONE: u32 = 24_000;
@@ -210,6 +211,19 @@ impl Voice {
 
     pub fn over(&self) {
         self.shared.queue(&self.lines, Line::Over);
+    }
+
+    /// Разбирает готовую запись: например, сделанную на телефоне.
+    pub fn ears(&self) -> impl Fn(&[i16]) -> Result<String> + Send + Sync + 'static {
+        let shared = self.shared.clone();
+        move |samples| {
+            ensure!(installed(&shared.dir), "Сначала нужно скачать голос на компьютер");
+            let phrases = ear::phrases(samples, LETTER);
+            ensure!(!phrases.is_empty(), "Ничего не слышно, скажите ещё раз");
+            let engine = shared.engine()?;
+            let texts: Result<Vec<_>> = phrases.iter().map(|phrase| engine.hear(phrase)).collect();
+            Ok(texts?.join(" ").trim().to_owned())
+        }
     }
 
     #[cfg(all(test, feature = "preview"))]

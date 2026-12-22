@@ -84,7 +84,9 @@ impl Agent {
 
     pub(super) fn ask(&mut self, tool: Tool, danger: Option<&'static str>, window: bool) {
         pointer::think(false);
+        self.questions += 1;
         self.state = State::Asking(Question {
+            id: self.questions,
             title: tool.title(),
             detail: tool.detail(),
             danger,

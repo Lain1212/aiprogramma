@@ -1,47 +1,10 @@
-use super::*;
+use super::{bench::Bench, *};
 use crate::{
     chat::{Delta, Reply},
-    host::Host,
-    runtime::{Event, Outbox, Ready},
+    runtime::Event,
     storage::{Mode, ToolCall},
 };
-use serde_json::{Value, json};
-
-struct Bench {
-    desk: Desk,
-    out: Outbox,
-    asked: Box<dyn Fn() -> Option<Value>>,
-}
-
-impl Bench {
-    fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("Стол {}", uuid::Uuid::new_v4()));
-        let (mut desk, broken) = Desk::open(root, Arc::new(|| ())).unwrap();
-        assert_eq!(broken, 0);
-        let ready = Ready { ctx: 16384, vision: true, gpu: true, spills: None, pace: None };
-        let (host, out, asked) = Host::fake(ready);
-        desk.agent.host = host;
-        desk.settings.model_path = "m.gguf".into();
-        Self { desk, out, asked: Box::new(asked) }
-    }
-
-    fn reply(&mut self, text: &str) {
-        self.out.send(Event::Delta(Delta::Text(text.into())));
-        self.out.send(Event::Done(Ok(Reply::default())));
-        self.desk.tick().unwrap();
-    }
-
-    /// Модель слышала это сообщение последним.
-    fn heard(&self) -> String {
-        let bodies = std::iter::from_fn(|| (self.asked)());
-        let body = bodies.last().expect("запрос к модели");
-        body["messages"].as_array().unwrap().last().unwrap()["content"].to_string()
-    }
-
-    fn texts(&self, id: &str) -> Vec<String> {
-        self.desk.chat(id).unwrap().messages.iter().map(|m| m.content.clone()).collect()
-    }
-}
+use serde_json::json;
 
 fn user(text: &str) -> ChatMessage {
     ChatMessage::new(Role::User, text)
@@ -95,7 +58,7 @@ fn one_task_at_a_time_but_it_can_be_corrected() {
 #[test]
 fn a_question_waits_for_the_answer_from_anywhere() {
     let mut b = Bench::new();
-    b.desk.settings.mode = Mode::Ask;
+    assert_eq!(b.desk.settings.mode, Mode::Ask);
     let id = b.desk.start("", user("создай папку")).unwrap();
     let call = ToolCall {
         id: "1".into(),

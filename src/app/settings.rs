@@ -91,6 +91,7 @@ impl App {
             (Tab::Model, icon::CPU, "Модель"),
             (Tab::Skills, icon::ROBOT, "Возможности"),
             (Tab::Voice, icon::MICROPHONE, "Голос"),
+            (Tab::Phone, icon::DEVICE_MOBILE, "Телефон"),
             (Tab::Program, icon::GEAR, "Приложение"),
         ]
         .map(|(tab, mark, name)| (tab, format!("{mark}  {name}")));
@@ -110,6 +111,7 @@ impl App {
             Tab::Model => self.model_tab(ui),
             Tab::Skills => self.skills_tab(ui),
             Tab::Voice => self.voice_tab(ui),
+            Tab::Phone => self.phone_tab(ui),
             Tab::Program => self.program_tab(ui),
         }
         if engine != (self.desk.settings.context, self.desk.settings.gentle) && self.desk.agent.host.running() {

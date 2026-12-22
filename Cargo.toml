@@ -18,11 +18,15 @@ egui = "0.33"
 egui-phosphor = "0.11"
 egui_kittest = { version = "0.33", features = ["wgpu", "snapshot"], optional = true }
 encoding_rs = "0.8"
+httparse = { version = "1", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 nvml-wrapper = "0.13"
 pulldown-cmark = { version = "0.13", default-features = false }
+qrcode = { version = "0.15", default-features = false }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart", "rustls-tls", "system-proxy"] }
 rfd = "0.15"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
@@ -45,6 +49,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_WinTrust",
     "Win32_Storage_FileSystem",
     "Win32_System_JobObjects",
+    "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",

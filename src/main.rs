@@ -14,6 +14,7 @@ mod images;
 mod model;
 mod monitor;
 mod paths;
+mod phone;
 mod platform;
 mod plugins;
 mod pointer;

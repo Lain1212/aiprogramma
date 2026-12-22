@@ -50,6 +50,7 @@ fn fastest(mut records: &[u8]) -> Option<usize> {
 #[cfg(windows)]
 mod imp {
     use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD};
     use std::os::windows::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
@@ -336,6 +337,38 @@ mod imp {
         Ok(())
     }
 
+    /// Не даёт компьютеру уснуть. Действует, пока жив поток, который это попросил.
+    pub fn stay_awake(on: bool) {
+        use windows_sys::Win32::System::Power::*;
+        let state = if on { ES_CONTINUOUS | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS };
+        // SAFETY: функция только меняет состояние потока.
+        unsafe { SetThreadExecutionState(state) };
+    }
+
+    /// Пускает к приложению соседние устройства, если брандмауэр их не пускал.
+    /// Windows спросит разрешение администратора.
+    pub fn open_door() -> Result<()> {
+        let exe = std::env::current_exe()?.display().to_string();
+        // PowerShell считает типографские кавычки обычными.
+        let exe = exe.replace(['\'', '‘', '’', '‚', '‛'], "''");
+        // Старые запреты сильнее новых разрешений, поэтому сначала убираем их.
+        let work = format!(
+            "$e='{exe}'\n\
+             netsh advfirewall firewall delete rule name=all dir=in program=\"$e\" | Out-Null\n\
+             netsh advfirewall firewall add rule name=\"LocalPC Agent\" dir=in action=allow program=\"$e\" remoteip=localsubnet profile=any\n\
+             exit $LASTEXITCODE"
+        );
+        let bytes: Vec<u8> = work.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let code = STANDARD.encode(bytes);
+        let mut ask = shell(&format!(
+            "$p=Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile','-EncodedCommand','{code}'\n\
+             if($p.ExitCode -ne 0){{ cmd /c exit 1 }}"
+        ));
+        let status = ask.creation_flags(CREATE_NO_WINDOW).status()?;
+        anyhow::ensure!(status.success(), "Windows не изменила доступ. В её окне нужно нажать «Да»");
+        Ok(())
+    }
+
     pub fn drives() -> Vec<Drive> {
         const FIXED: u32 = 3;
         // SAFETY: функция без параметров.
@@ -424,6 +457,10 @@ mod imp {
     pub fn open_path(path: &Path) -> Result<()> {
         Command::new("open").arg(path).spawn().context("open")?;
         Ok(())
+    }
+    pub fn stay_awake(_: bool) {}
+    pub fn open_door() -> Result<()> {
+        anyhow::bail!("Это нужно только в Windows")
     }
     pub fn drives() -> Vec<Drive> {
         Vec::new()

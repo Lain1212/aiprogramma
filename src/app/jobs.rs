@@ -39,6 +39,7 @@ pub(super) enum Kind {
     Update,
     Plugin(Option<usize>),
     Voice,
+    Door,
 }
 
 impl App {

@@ -1,0 +1,254 @@
+use super::*;
+use crate::{
+    chat::{Delta, Reply},
+    desk::bench::Bench,
+    runtime::Event,
+    storage::ToolCall,
+};
+use reqwest::blocking::{Client, Response};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader};
+
+/// То же, что делает приложение на телефоне.
+#[derive(Clone)]
+struct Remote {
+    http: Client,
+    url: String,
+    key: String,
+}
+
+impl Remote {
+    fn send(&self, method: &str, path: &str, body: impl Into<reqwest::blocking::Body>) -> Response {
+        let request = self.http.request(method.parse().unwrap(), format!("{}{path}", self.url));
+        request.bearer_auth(&self.key).body(body).send().unwrap()
+    }
+
+    fn post(&self, path: &str, body: &Value) -> (u16, Value) {
+        let answer = self.send("POST", path, body.to_string());
+        (answer.status().as_u16(), answer.json().unwrap())
+    }
+
+    fn order(&self, body: Value) -> Value {
+        let (status, answer) = self.post("/order", &body);
+        assert_eq!(status, 200, "{answer}");
+        answer
+    }
+
+    fn live(&self, chat: &str) -> Live {
+        Live(BufReader::new(self.send("GET", &format!("/live?chat={chat}"), "")))
+    }
+}
+
+struct Live(BufReader<Response>);
+
+impl Live {
+    fn line(&mut self) -> Option<Value> {
+        let mut line = String::new();
+        self.0.read_line(&mut line).unwrap();
+        (!line.is_empty()).then(|| serde_json::from_str(&line).unwrap())
+    }
+
+    /// Ждёт строку, которая подходит.
+    fn until(&mut self, fits: impl Fn(&Value) -> bool) -> Value {
+        let mut seen = Vec::new();
+        for _ in 0..40 {
+            let line = self.line().unwrap_or_else(|| panic!("поток закрылся: {seen:#?}"));
+            if fits(&line) {
+                return line;
+            }
+            seen.push(line);
+        }
+        panic!("не дождались: {seen:#?}");
+    }
+}
+
+struct Room {
+    bench: Bench,
+    phone: Phone,
+    link: HashMap<String, String>,
+}
+
+impl Room {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("Телефон {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let ears = |samples: &[i16]| Ok(format!("услышано {}", samples.len()));
+        let screen = || Ok(b"\xff\xd8picture".to_vec());
+        let mut phone = Phone::new(&dir, "Домашний".into(), ears, screen, Arc::new(|| ())).unwrap();
+        assert!(phone.invite().is_none());
+        phone.turn(true).unwrap();
+        let link = reqwest::Url::parse(&phone.invite().unwrap()).unwrap();
+        assert_eq!((link.scheme(), link.host_str()), ("localpc", Some("pair")));
+        let link = link.query_pairs().into_owned().collect();
+        Self { bench: Bench::new(), phone, link }
+    }
+
+    fn stranger(&self) -> Remote {
+        let http = Client::builder()
+            .danger_accept_invalid_certs(true)
+            .tls_info(true)
+            .no_proxy()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap();
+        Remote { http, url: format!("https://127.0.0.1:{}", self.link["p"]), key: String::new() }
+    }
+
+    fn paired() -> (Self, Remote) {
+        let room = Self::new();
+        let mut remote = room.stranger();
+        let (status, answer) = remote.post("/pair", &json!({"code":room.link["c"],"name":"Pixel"}));
+        assert_eq!((status, &answer["pc"]), (200, &json!("Домашний")));
+        remote.key = answer["key"].as_str().unwrap().to_owned();
+        (room, remote)
+    }
+
+    /// Пока телефон занят делом, компьютер работает как обычно.
+    fn during<T: Send>(&mut self, work: impl FnOnce() -> T + Send) -> T {
+        thread_scope(|| {
+            self.phone.serve(&mut self.bench.desk);
+            self.bench.desk.tick().unwrap();
+            self.phone.show(&self.bench.desk, &Hearing::Ready);
+        }, work)
+    }
+}
+
+fn thread_scope<T: Send>(mut turn: impl FnMut(), work: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        let work = scope.spawn(work);
+        while !work.is_finished() {
+            turn();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        work.join().unwrap()
+    })
+}
+
+#[test]
+fn only_a_phone_that_saw_the_code_gets_in() {
+    let mut room = Room::new();
+    let stranger = room.stranger();
+    let answer = stranger.send("GET", "/live", "");
+    let seen = answer.extensions().get::<reqwest::tls::TlsInfo>().unwrap();
+    let print = {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        use sha2::{Digest, Sha256};
+        URL_SAFE_NO_PAD.encode(Sha256::digest(seen.peer_certificate().unwrap()))
+    };
+    assert_eq!((answer.status().as_u16(), &print), (401, &room.link["f"]));
+    for path in ["/order", "/image", "/hear", "/screen"] {
+        assert_eq!(stranger.send("POST", path, "{}").status(), 401);
+    }
+    assert_eq!(stranger.post("/pair", &json!({"code":"угадал","name":"x"})).0, 400);
+    let code = json!({"code":room.link["c"],"name":"Pixel"});
+    let (status, answer) = stranger.post("/pair", &code);
+    assert_eq!(status, 200);
+    assert_eq!(stranger.post("/pair", &code).0, 400, "код одноразовый");
+
+    let remote = Remote { key: answer["key"].as_str().unwrap().to_owned(), ..stranger };
+    let mut live = room.during(|| {
+        let mut live = remote.live("");
+        let home = live.until(|line| line.get("home").is_some());
+        assert_eq!((&home["home"]["pc"], &home["home"]["mode"]), (&json!("Домашний"), &json!("ask")));
+        live
+    });
+    let id = room.phone.devices()[0].id.clone();
+    room.phone.forget(&id).unwrap();
+    room.during(|| {
+        while live.line().is_some() {}
+        assert_eq!(remote.send("GET", "/screen", "").status(), 401);
+    });
+}
+
+#[test]
+fn an_answer_is_seen_while_it_is_written() {
+    let (mut room, remote) = Room::paired();
+    let (id, mut live) = room.during(|| {
+        let id = remote.order(json!({"do":"send","text":"привет"}))["chat"].as_str().unwrap().to_owned();
+        let mut live = remote.live(&id);
+        let first = live.until(|line| line.get("chat").is_some());
+        assert_eq!((&first["from"], &first["items"][0][0]["text"]), (&json!(0), &json!("привет")));
+        assert_eq!(first["chat"]["doing"]["busy"], true);
+        (id, live)
+    });
+    room.bench.out.send(Event::Delta(Delta::Text("Здравств".into())));
+    room.during(|| {
+        let line = live.until(|line| line["items"][0][0]["text"] == "Здравств");
+        assert_eq!((&line["from"], &line["items"][0][0]["last"]), (&json!(1), &json!(false)));
+    });
+    room.bench.out.send(Event::Delta(Delta::Text("уйте".into())));
+    room.bench.out.send(Event::Done(Ok(Reply::default())));
+    room.during(|| {
+        let line = live.until(|line| line["chat"]["doing"]["busy"] == false);
+        assert_eq!((&line["from"], &line["items"][0][0]["text"]), (&json!(1), &json!("Здравствуйте")));
+        let mut list = remote.live("");
+        let home = list.until(|line| line["home"]["chats"][0]["busy"] == false);
+        assert_eq!(home["home"]["chats"][0]["id"], *id);
+
+        remote.order(json!({"do":"rename","chat":id,"title":"Встреча"}));
+        live.until(|line| line["chat"]["title"] == "Встреча");
+        remote.order(json!({"do":"delete","chat":id}));
+        live.until(|line| line["gone"] == true);
+        assert_eq!(remote.post("/order", &json!({"do":"send","chat":id,"text":"ау"})).0, 400);
+    });
+}
+
+#[test]
+fn a_question_is_answered_from_the_sofa() {
+    let (mut room, remote) = Room::paired();
+    let id = room.during(|| {
+        remote.order(json!({"do":"send","text":"создай папку"}))["chat"].as_str().unwrap().to_owned()
+    });
+    let call = ToolCall {
+        id: "1".into(),
+        name: "run_command".into(),
+        arguments: json!({"command":"mkdir a"}).to_string(),
+    };
+    room.bench.out.send(Event::Done(Ok(Reply { calls: vec![call], ..Reply::default() })));
+    room.during(|| {
+        let mut live = remote.live(&id);
+        let line = live.until(|line| !line["chat"]["doing"]["ask"].is_null());
+        let ask = &line["chat"]["doing"]["ask"];
+        assert_eq!((&ask["title"], &ask["danger"]), (&json!("mkdir a"), &Value::Null));
+        let question = ask["id"].as_u64().unwrap();
+        let stale = json!({"do":"decide","question":question + 1,"answer":"once"});
+        assert_eq!(remote.post("/order", &stale).0, 400);
+        remote.order(json!({"do":"decide","question":question,"answer":"deny"}));
+        live.until(|line| line.to_string().contains(r#""outcome":"denied""#));
+        let late = json!({"do":"decide","question":question,"answer":"once"});
+        assert_eq!(remote.post("/order", &late).0, 400);
+    });
+    assert!(room.bench.desk.agent.idle());
+}
+
+#[test]
+fn pictures_voice_and_settings_travel_too() {
+    let (mut room, remote) = Room::paired();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(40, 30).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    room.during(|| {
+        let answer = remote.send("POST", "/image", png.into_inner());
+        assert_eq!(answer.status(), 200);
+        let name = answer.json::<Value>().unwrap()["name"].as_str().unwrap().to_owned();
+        let picture = remote.send("GET", &format!("/image/{name}"), "");
+        assert!(image::load_from_memory(&picture.bytes().unwrap()).is_ok());
+        assert_eq!(remote.send("GET", "/image/..%2Fphones.json", "").status(), 400);
+        assert_eq!(remote.send("POST", "/image", "не картинка").status(), 400);
+        remote.order(json!({"do":"send","images":[name]}));
+        let lost = json!({"do":"send","text":"вот","images":["нет.png"]});
+        assert_eq!(remote.post("/order", &lost).0, 400);
+
+        assert_eq!(&remote.send("GET", "/screen", "").bytes().unwrap()[..], b"\xff\xd8picture");
+        let heard: Value = remote.send("POST", "/hear", vec![0u8; 640]).json().unwrap();
+        assert_eq!(heard["text"], "услышано 320");
+
+        remote.order(json!({"do":"set","mode":"auto","think":true}));
+        let mut live = remote.live("");
+        live.until(|line| line["home"]["mode"] == "auto" && line["home"]["think"] == true);
+        let foreign = json!({"do":"model","id":"C:\\чужая.gguf"});
+        assert_eq!(remote.post("/order", &foreign).0, 400);
+        assert_eq!(remote.post("/order", &json!({"do":"format"})).0, 400);
+    });
+    room.phone.turn(false).unwrap();
+    assert!(remote.http.get(&remote.url).send().is_err());
+}

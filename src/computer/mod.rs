@@ -5,6 +5,7 @@ mod desktop;
 mod driver;
 #[cfg(windows)]
 mod runtime;
+mod screen;
 #[cfg(not(windows))]
 mod unsupported;
 #[cfg(not(windows))]
@@ -13,6 +14,7 @@ use unsupported::{driver, runtime};
 use anyhow::{Result, ensure};
 use desktop::Desktop;
 pub use arrange::{Arrange, arrange, known};
+pub use screen::screen;
 pub use desktop::{Button, DesktopAction, Direction, Observation};
 use driver::Driver;
 use std::{

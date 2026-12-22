@@ -4,17 +4,14 @@ use super::{
     theme,
 };
 use crate::{
-    agent::{Decision, State},
-    desk::story::{duration, pace},
+    agent::Decision,
+    desk::story::{self, pace},
     storage::{ChatMessage, Role},
 };
 use egui::{
     Align, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Ui, vec2,
 };
 use egui_phosphor::regular as icon;
-
-/// Короткий текст перед действием — это план, а не ответ.
-const ASIDE: usize = 500;
 
 /// Какие сообщения только что появились: они проявляются плавно.
 #[derive(Default)]
@@ -209,8 +206,8 @@ impl App {
         act: &mut Option<Act>,
     ) {
         let message = &self.desk.current.messages[index];
-        let acting = !message.calls.is_empty() || live && self.preparing();
-        let aside = acting && message.content.chars().count() < ASIDE;
+        let acting = story::acting(message, live, &self.desk.agent.state);
+        let aside = acting && message.content.chars().count() < story::ASIDE;
         let plan = if aside { message.content.trim() } else { "" };
         if !message.thinking.is_empty() || !plan.is_empty() {
             let busy = live && message.content.is_empty() && !acting;
@@ -287,34 +284,11 @@ impl App {
         }
     }
 
-    fn preparing(&self) -> bool {
-        matches!(self.desk.agent.state, State::Thinking { tool: Some(_), .. })
-    }
-
     fn activity(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
-        let started = self.desk
-            .current
-            .messages
-            .last()
-            .is_some_and(|m| m.role == Role::Assistant && !(m.content.is_empty() && m.thinking.is_empty()));
-        let text = match &self.desk.agent.state {
-            State::Idle => return,
-            State::Asking(question) => return ask(ui, question, act),
-            State::Waiting => match &self.desk.agent.host.status {
-                crate::host::Status::Loading(label, Some(part)) => {
-                    format!("{label} · {:.0}%", part * 100.)
-                }
-                crate::host::Status::Loading(label, None) => label.clone(),
-                _ => "Запускаю модель".into(),
-            },
-            State::Thinking { tool: Some(_), .. } => "Готовлю действие".into(),
-            State::Thinking { reading: Some(part), .. } if *part < 0.98 => {
-                format!("Читаю · {:.0}%", part * 100.)
-            }
-            State::Thinking { .. } if started => return,
-            State::Thinking { .. } => "Думаю".into(),
-            State::Working(title) => title.clone(),
-        };
+        if let Some(question) = self.desk.asking() {
+            return ask(ui, question, act);
+        }
+        let Some(text) = story::activity(&self.desk) else { return };
         ui.add_space(4.);
         if !self.desk.agent.helpers().is_empty() {
             return helpers(ui, self.desk.agent.helpers());
@@ -340,11 +314,7 @@ fn thoughts(
     busy: bool,
     open: bool,
 ) -> Option<bool> {
-    let name = if busy { "Рассуждает" } else { "Рассуждения" };
-    let title = match message.thought {
-        seconds if seconds > 0. => format!("{name} · {}", duration(seconds)),
-        _ => name.to_owned(),
-    };
+    let title = story::thoughts(message, busy);
     let header = |ui: &mut Ui| {
         theme::caption(ui, RichText::new(icon::BRAIN).color(theme::c().weak).size(15.));
         theme::caption(ui, theme::weak(title).size(14.));

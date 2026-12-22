@@ -1,6 +1,15 @@
 //! Как рассказать о работе помощника. Окно и телефон показывают одно и то же.
-use crate::storage::{ChatMessage, Role, ToolCall};
+use super::Desk;
+use crate::{
+    agent::State,
+    diff::Diff,
+    host::Status,
+    storage::{ChatMessage, Role, ToolCall},
+};
 use std::ops::Range;
+
+/// Короткий текст перед действием — это план, а не ответ.
+pub const ASIDE: usize = 500;
 
 /// Шаги законченной задачи, свёрнутые в одну строку.
 pub struct Work {
@@ -36,10 +45,58 @@ pub fn works(messages: &[ChatMessage], live: bool) -> Vec<Work> {
     out
 }
 
+pub fn acting(message: &ChatMessage, live: bool, state: &State) -> bool {
+    !message.calls.is_empty() || live && matches!(state, State::Thinking { tool: Some(_), .. })
+}
+
+pub fn thoughts(message: &ChatMessage, busy: bool) -> String {
+    let name = if busy { "Рассуждает" } else { "Рассуждения" };
+    match message.thought {
+        seconds if seconds > 0. => format!("{name} · {}", duration(seconds)),
+        _ => name.to_owned(),
+    }
+}
+
+/// Чем помощник занят прямо сейчас. Пока печатается ответ, говорить нечего.
+pub fn activity(desk: &Desk) -> Option<String> {
+    let agent = &desk.agent;
+    let chat = desk.chat(&agent.chat_id)?;
+    let started = chat.messages.last().is_some_and(|m| {
+        m.role == Role::Assistant && !(m.content.is_empty() && m.thinking.is_empty())
+    });
+    let percent = |part: f32| format!("{:.0}%", part * 100.);
+    Some(match &agent.state {
+        State::Idle | State::Asking(_) => return None,
+        State::Waiting => match &agent.host.status {
+            Status::Loading(label, Some(part)) => format!("{label} · {}", percent(*part)),
+            Status::Loading(label, None) => label.clone(),
+            _ => "Запускаю модель".into(),
+        },
+        State::Thinking { tool: Some(_), .. } => "Готовлю действие".into(),
+        State::Thinking { reading: Some(part), .. } if *part < 0.98 => {
+            format!("Читаю · {}", percent(*part))
+        }
+        State::Thinking { .. } if started => return None,
+        State::Thinking { .. } => "Думаю".into(),
+        State::Working(title) => title.clone(),
+    })
+}
+
 /// Вызов, на который отвечает это сообщение.
 pub fn call_of(messages: &[ChatMessage], index: usize) -> Option<&ToolCall> {
     let id = &messages[index].tool.as_ref()?.call_id;
     messages[..index].iter().rev().take(20).flat_map(|m| &m.calls).find(|c| c.id == *id)
+}
+
+/// Что вызов поменял в файле.
+pub fn change_of(call: &ToolCall) -> Option<Diff> {
+    let arguments: serde_json::Value = serde_json::from_str(&call.arguments).ok()?;
+    let text = |key: &str| arguments[key].as_str().unwrap_or_default();
+    Some(match call.name.as_str() {
+        "edit_file" => Diff::new(text("old_text"), text("new_text")),
+        "write_file" => Diff::new("", text("content")),
+        _ => return None,
+    })
 }
 
 pub fn pretty(arguments: &str) -> String {

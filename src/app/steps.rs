@@ -4,7 +4,7 @@ use crate::{
         Decision, Helper, Question, Stage,
         kinds::{self, Mark, Shape},
     },
-    desk::story::{call_of, pretty, works},
+    desk::story::{call_of, change_of, pretty, works},
     diff::Diff,
     storage::{Outcome, Role},
 };
@@ -44,17 +44,12 @@ impl App {
     }
 
     fn change_of(&mut self, index: usize) -> Option<Rc<Diff>> {
-        let call = call_of(&self.desk.current.messages, index).filter(|c| kinds::of(&c.name).shape == Shape::Change)?;
+        let call = call_of(&self.desk.current.messages, index)?;
         let id = call.id.clone();
         if let Some(diff) = self.cache.diffs.get(&id) {
             return Some(diff.clone());
         }
-        let arguments: serde_json::Value = serde_json::from_str(&call.arguments).ok()?;
-        let text = |key: &str| arguments[key].as_str().unwrap_or_default();
-        let diff = Rc::new(match call.name.as_str() {
-            "edit_file" => Diff::new(text("old_text"), text("new_text")),
-            _ => Diff::new("", text("content")),
-        });
+        let diff = Rc::new(change_of(call)?);
         self.cache.diffs.insert(id, diff.clone());
         Some(diff)
     }

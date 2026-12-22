@@ -2,6 +2,7 @@ use anyhow::{Context, Result, ensure};
 use std::io::Cursor;
 
 const MAX_SIDE: u32 = 1568;
+const PHOTO_SIDE: u32 = 2200;
 
 pub fn shrink(bytes: &[u8]) -> Result<Vec<u8>> {
     ensure!(bytes.len() <= 50 * 1024 * 1024, "Картинка больше 50 МБ");
@@ -34,6 +35,19 @@ pub fn from_rgba(width: usize, height: usize, rgba: Vec<u8>) -> Result<Vec<u8>> 
     let mut out = Cursor::new(Vec::new());
     image::DynamicImage::from(picture).to_rgb8().write_to(&mut out, image::ImageFormat::Png)?;
     shrink(&out.into_inner())
+}
+
+/// Снимок для телефона: размер важнее точности.
+pub fn photo(width: u32, height: u32, rgba: Vec<u8>) -> Result<Vec<u8>> {
+    let picture = image::RgbaImage::from_raw(width, height, rgba).context("Повреждён снимок")?;
+    let mut picture = image::DynamicImage::from(picture);
+    if width.max(height) > PHOTO_SIDE {
+        picture = picture.resize(PHOTO_SIDE, PHOTO_SIDE, image::imageops::FilterType::Triangle);
+    }
+    let mut out = Cursor::new(Vec::new());
+    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82);
+    picture.to_rgb8().write_with_encoder(encoder)?;
+    Ok(out.into_inner())
 }
 
 pub fn data_url(bytes: &[u8]) -> String {

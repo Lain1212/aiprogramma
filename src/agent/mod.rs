@@ -57,6 +57,8 @@ impl Output {
 
 #[derive(Clone, Debug)]
 pub struct Question {
+    /// Чтобы ответ на прошлый вопрос не разрешил следующее действие.
+    pub id: u64,
     pub title: String,
     pub detail: String,
     pub danger: Option<&'static str>,
@@ -177,6 +179,7 @@ pub struct Agent {
     visit: Option<browser::Request>,
     pub addition: Option<ChatMessage>,
     pub stopped: bool,
+    questions: u64,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -204,6 +207,7 @@ impl Agent {
             visit: None,
             addition: None,
             stopped: false,
+            questions: 0,
             wake,
         }
     }

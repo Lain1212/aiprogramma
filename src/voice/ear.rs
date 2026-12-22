@@ -112,6 +112,23 @@ impl Ear {
     }
 }
 
+/// Делит запись на фразы: длинную движок целиком не разберёт.
+pub fn phrases(samples: &[i16], patience: Patience) -> Vec<Vec<i16>> {
+    let mut ear = Ear::new(patience);
+    let mut found = Vec::new();
+    let mut next = ear.push(samples);
+    while let Some(caught) = next {
+        if let Caught::Phrase(phrase) = caught {
+            found.push(phrase);
+        }
+        next = ear.push(&[]);
+    }
+    if let Caught::Phrase(phrase) = ear.finish() {
+        found.push(phrase);
+    }
+    found
+}
+
 pub fn loudness(samples: &[i16]) -> f32 {
     if samples.is_empty() {
         return 0.;

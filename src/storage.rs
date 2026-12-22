@@ -76,6 +76,7 @@ pub struct AppSettings {
     pub stats: bool,
     pub flash: bool,
     pub summon: bool,
+    pub phone: bool,
     pub voice: VoiceSettings,
 }
 
@@ -109,6 +110,7 @@ impl Default for AppSettings {
             stats: true,
             flash: true,
             summon: false,
+            phone: false,
             voice: VoiceSettings::default(),
         }
     }

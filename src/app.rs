@@ -4,6 +4,7 @@ mod header;
 mod jobs;
 mod markdown;
 mod models;
+mod phone;
 mod places;
 mod plugins;
 #[cfg(all(test, feature = "preview"))]
@@ -20,9 +21,11 @@ mod welcome;
 
 use crate::{
     desk::Desk,
-    images,
+    computer, images,
     monitor::{ResourceMonitor, ResourceSnapshot},
-    paths, platform,
+    paths,
+    phone::Phone,
+    platform,
     plugins::Plugin,
     presence,
     storage::{AppSettings, ChatMessage, ChatThread, Project, Role},
@@ -91,6 +94,7 @@ enum Tab {
     Model,
     Skills,
     Voice,
+    Phone,
     Program,
 }
 
@@ -171,6 +175,8 @@ pub struct App {
     autostart: bool,
     told: bool,
     talk: voice::Talk,
+    /// Пусто, только если не удалось создать ключ этого компьютера.
+    phone: Option<Phone>,
 }
 
 fn brand(ctx: &egui::Context) -> Option<egui::TextureHandle> {
@@ -187,11 +193,14 @@ impl App {
             let ctx = ctx.clone();
             Arc::new(move || ctx.request_repaint())
         };
-        let (desk, broken) = Desk::open(data, wake)?;
+        let (desk, broken) = Desk::open(data.clone(), wake.clone())?;
         let settings = &desk.settings;
         theme::apply(ctx, settings.look);
         ctx.set_zoom_factor(settings.zoom as f32 / 100.);
         let gentle = settings.gentle;
+        let talk = voice::Talk::new(ctx, gentle);
+        let name = sysinfo::System::host_name().unwrap_or_else(|| "Компьютер".into());
+        let phone = Phone::new(&data, name, talk.ears(), computer::screen, wake).ok();
         let mut monitor = ResourceMonitor::new();
         let usage = monitor.sample();
         let mut app = Self {
@@ -229,7 +238,8 @@ impl App {
             hotkey: None,
             autostart: presence::autostart(),
             told: true,
-            talk: voice::Talk::new(ctx, gentle),
+            talk,
+            phone,
         };
         app.refresh_models();
         app.refresh_plugins();
@@ -243,6 +253,9 @@ impl App {
         if !cfg!(test) {
             app.listen();
             app.tune_voice(ctx);
+            if app.desk.settings.phone {
+                app.tune_phone();
+            }
             if app.desk.settings.preload && !presence::quiet() {
                 app.desk.start_model();
             }
@@ -441,6 +454,7 @@ impl App {
 
     pub fn frame(&mut self, ctx: &egui::Context) {
         self.poll_job(ctx);
+        self.serve_phone(ctx);
         let result = self.desk.tick();
         self.report(|_| result);
         if self.desk.agent.idle() && self.desk.agent.addition.is_some() {
@@ -461,6 +475,9 @@ impl App {
             }
             if self.desk.settings.summon != self.saved.summon {
                 self.listen();
+            }
+            if self.desk.settings.phone != self.saved.phone {
+                self.tune_phone();
             }
             if self.desk.settings.voice != self.saved.voice {
                 self.tune_voice(ctx);
@@ -490,6 +507,7 @@ impl App {
             Page::Plugins => self.plugins_page(ctx),
             Page::Settings => self.settings_page(ctx),
         }
+        self.show_phone(ctx);
     }
 
     /// Новая страница проявляется, а не выскакивает.

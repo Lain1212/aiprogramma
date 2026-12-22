@@ -54,6 +54,10 @@ impl Talk {
         }
     }
 
+    pub fn ears(&self) -> impl Fn(&[i16]) -> anyhow::Result<String> + Send + Sync + 'static {
+        self.voice.ears()
+    }
+
     pub fn quiet(&mut self) {
         self.aloud = None;
         self.listen_next = false;
@@ -369,6 +373,12 @@ impl App {
         ui.label(theme::weak("Микрофон и колонки берутся те, что выбраны в Windows. Видеопамять голос не занимает. Опасное действие нужно подтвердить словом «разрешаю»."));
     }
 
+    pub(super) fn install_voice(&mut self, ctx: &egui::Context) {
+        self.spawn(ctx, Kind::Voice, |out, stop| {
+            voice::install(&voice::folder(), out, stop).map(Some)
+        });
+    }
+
     fn voice_card(&mut self, ui: &mut Ui) {
         let loading = self.job.as_ref().filter(|j| j.kind == Kind::Voice);
         let loading = loading.map(|j| (j.label.clone(), j.part.unwrap_or(0.), j.stop.clone()));
@@ -380,9 +390,7 @@ impl App {
                 ui.add_space(4.);
                 if theme::primary(ui, "Скачать голос").clicked() {
                     self.notice = None;
-                    self.spawn(ui.ctx(), Kind::Voice, |out, stop| {
-                        voice::install(&voice::folder(), out, stop).map(Some)
-                    });
+                    self.install_voice(ui.ctx());
                 }
                 return;
             };
