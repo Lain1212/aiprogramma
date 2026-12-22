@@ -84,8 +84,8 @@ pub fn install(dir: &Path, out: &Outbox, stop: &AtomicBool) -> Result<PathBuf> {
         }
     };
     extract(&zip, dir, needed).context("Не удалось распаковать движок голоса")?;
-    ensure!(installed(dir), "В архиве нет движка голоса");
     fs::remove_file(zip)?;
+    ensure!(installed(dir), "В архиве нет движка голоса");
     Ok(dir.to_owned())
 }
 

@@ -207,7 +207,9 @@ impl App {
             return self.talk.voice.say("Сначала выберите модель.", self.timbre());
         }
         self.follow();
-        if aloud {
+        if aloud && self.agent.host.ready().is_none() {
+            self.talk.voice.say("Включаю модель, секунду.", self.timbre());
+        } else if aloud {
             self.talk.voice.prepare(self.timbre());
         }
     }
