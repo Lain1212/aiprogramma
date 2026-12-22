@@ -120,9 +120,12 @@ mod imp {
             Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
         );
         cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
-        // Иначе PowerShell 5 отдаёт кириллицу в кодировке старой консоли.
+        // Начало: иначе PowerShell 5 отдаёт кириллицу в кодировке старой консоли.
+        // Конец: иначе вместо кода ошибки программы он всегда возвращает 1.
         cmd.arg(format!(
-            "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$OutputEncoding=[Console]::OutputEncoding;$ProgressPreference='SilentlyContinue'\n{script}"
+            "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$OutputEncoding=[Console]::OutputEncoding;$ProgressPreference='SilentlyContinue'\n\
+             {script}\n\
+             if($?){{exit 0}}elseif($LASTEXITCODE){{exit $LASTEXITCODE}}else{{exit 1}}"
         ));
         cmd
     }
