@@ -133,6 +133,8 @@ jobs:
             $titles = (Get-Process Photos -ErrorAction SilentlyContinue).MainWindowTitle
             if ($titles -contains 'снимок 100%.png') { "Открылось за $try с"; exit 0 }
           }
+          Get-Process | Where-Object MainWindowTitle | Format-Table ProcessName, MainWindowTitle -AutoSize
+          Get-ChildItem $env:LOCALAPPDATA\Packages -Filter *Photos* | Select-Object Name
           throw "Окна «Фото»: $titles"
 
   update:

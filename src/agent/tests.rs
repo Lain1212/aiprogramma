@@ -450,6 +450,7 @@ fn own_chats_are_not_an_answer() {
     }
     // Если попросил сам пользователь, можно.
     b.with(|a, c, _| a.stop(c, "Остановлено"));
+    b.out.send(Event::Done(Err(Failure::Stopped)));
     b.say(&format!("Посмотри, сколько файлов в {}", chats.display()));
     b.call("list_files", json!({"path":chats}));
     b.next_request();

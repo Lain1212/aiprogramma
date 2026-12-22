@@ -49,8 +49,17 @@ mod imp {
             FILE_ATTRIBUTE_HIDDEN, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
             MOVEFILE_WRITE_THROUGH, MoveFileExW, SetFileAttributesW,
         },
-        System::{JobObjects::*, Threading::CREATE_NO_WINDOW},
-        UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        System::{
+            Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
+            JobObjects::*,
+            Threading::CREATE_NO_WINDOW,
+        },
+        UI::{
+            Shell::{
+                SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+            },
+            WindowsAndMessaging::SW_SHOWNORMAL,
+        },
     };
 
     impl Process {
@@ -188,15 +197,25 @@ mod imp {
         Ok(())
     }
 
+    /// Открывает файл или ссылку так же, как двойной щелчок.
     fn start(what: &std::ffi::OsStr) -> bool {
         let (what, open) = (wide(what), wide("open".as_ref()));
-        let none = std::ptr::null();
-        // SAFETY: строки завершены нулём и живут до конца вызова.
-        let code = unsafe {
-            ShellExecuteW(std::ptr::null_mut(), open.as_ptr(), what.as_ptr(), none, none, SW_SHOWNORMAL)
-        };
-        // Всё, что не больше 32, — код ошибки.
-        code as usize > 32
+        // SAFETY: нулевая структура допустима, строки живут до конца вызова,
+        // а каждой удачной подготовке COM соответствует завершение.
+        unsafe {
+            let ready = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) >= 0;
+            let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+            info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+            info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+            info.lpVerb = open.as_ptr();
+            info.lpFile = what.as_ptr();
+            info.nShow = SW_SHOWNORMAL;
+            let started = ShellExecuteExW(&mut info) != 0;
+            if ready {
+                CoUninitialize();
+            }
+            started
+        }
     }
 
     /// Постоянные диски. Флешки и сетевые папки выбирают через «Другая папка».

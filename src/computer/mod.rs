@@ -402,6 +402,8 @@ mod tests {
         let menu = choose(&saved, "menuitem \"file")?;
         let again = choose(&menu, "menuitem \"save as")?;
         ensure!(again.files, "окно сохранения не открылось из меню");
+        // Окно выбора файла ещё догружается: модель в таком случае смотрит на него снова.
+        step(json!({"op":"inspect","window_id":again.window}))?;
         let back = step(json!({"op":"press_key","window_id":again.window,"key":"escape"}))?;
         ensure!(back.window == Some(id), "окно сохранения не закрылось");
         let closed = step(json!({"op":"press_key","window_id":id,"key":"alt+f4"}))?;
