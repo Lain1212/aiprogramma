@@ -44,7 +44,7 @@ cargo test --locked --release --target x86_64-pc-windows-msvc native_notepad_sav
 cargo test --locked --release --target x86_64-pc-windows-msvc window_task_with_a_real_model -- --ignored --nocapture
 ```
 
-Голос через настоящие микрофон и колонки. Тест скачивает 617 МБ, говорит вслух и слушает сам себя, поэтому на компьютере без виртуального кабеля поставьте микрофон рядом с колонками:
+Голос через настоящие микрофон и колонки. Тест скачивает 619 МБ, говорит вслух и слушает сам себя, поэтому на компьютере без виртуального кабеля поставьте микрофон рядом с колонками:
 
 ```powershell
 cargo test --locked --release --target x86_64-pc-windows-msvc live_voice -- --ignored --nocapture
