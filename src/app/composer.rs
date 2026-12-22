@@ -252,6 +252,13 @@ impl App {
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let ready = !self.input.trim().is_empty() || !self.attached.is_empty();
+            if self.talk.listening() {
+                if round(ui, icon::CHECK, true, "Готово").clicked() {
+                    self.talk_button();
+                }
+                ui.add_space(4.);
+                return self.model_button(ui);
+            }
             if self.agent.idle() {
                 if round(ui, icon::ARROW_UP, ready, "Отправить").clicked() && ready {
                     self.send();

@@ -65,6 +65,10 @@ impl Talk {
         self.voice.stage() != Stage::Idle || self.voice.speaking()
     }
 
+    pub fn listening(&self) -> bool {
+        self.voice.stage() == Stage::Listening
+    }
+
     pub fn speaking(&self) -> bool {
         self.voice.speaking()
     }
@@ -157,6 +161,7 @@ impl App {
             match news {
                 News::Heard(text) => self.heard(text),
                 News::Said if std::mem::take(&mut self.talk.listen_next) => self.listen_to_voice(),
+                News::Silence if self.working_here() => self.follow(),
                 News::Said | News::Silence => (),
                 News::Failed(why) => {
                     self.talk.aloud = None;
@@ -299,17 +304,13 @@ impl App {
             Some((_, name)) => format!("Сказать голосом ({name} из любой программы)"),
             None => "Сказать голосом".to_owned(),
         };
-        let (mark, hint) = match self.talk.voice.stage() {
-            Stage::Listening => (icon::CHECK, "Готово".to_owned()),
-            _ if self.talk.speaking() => (icon::SPEAKER_SLASH, "Замолчать (Esc)".to_owned()),
-            _ => (icon::MICROPHONE, hint),
-        };
-        if theme::quiet(ui, RichText::new(mark).size(18.), &hint).clicked() {
-            if self.talk.speaking() && self.talk.voice.stage() == Stage::Idle {
+        if self.talk.speaking() {
+            let mark = RichText::new(icon::SPEAKER_SLASH).size(18.);
+            if theme::quiet(ui, mark, "Замолчать (Esc)").clicked() {
                 self.talk.quiet();
-            } else {
-                self.talk_button();
             }
+        } else if theme::quiet(ui, RichText::new(icon::MICROPHONE).size(18.), &hint).clicked() {
+            self.talk_button();
         }
     }
 
