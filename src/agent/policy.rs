@@ -123,6 +123,18 @@ fn relative(script: &str, dir: &Path) -> bool {
     })
 }
 
+const BROWSERS: [&str; 6] =
+    ["\\edge", "\\chrome", "\\chromium", "\\vivaldi", "brave-browser", "yandexbrowser"];
+const PROFILES: [&str; 3] = ["\\user data", "\"user data", "'user data"];
+const LOGINS: [&str; 4] =
+    ["opera software\\opera", "firefox\\profiles", "cookies.sqlite", "key4.db"];
+
+pub fn logins(text: &str) -> bool {
+    let text = flat(text);
+    let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
+    has(&LOGINS) || has(&BROWSERS) && has(&PROFILES)
+}
+
 pub fn invited(messages: &[crate::storage::ChatMessage]) -> bool {
     let root = crate::paths::root();
     messages.iter().any(|m| m.role == crate::storage::Role::User && pries(&m.content, root))
@@ -302,6 +314,15 @@ pub fn command(text: &str) -> Risk {
     {
         return Risk::Danger("Команда удаляет файлы без корзины");
     }
+    if t.contains("--remote-debugging") {
+        return Risk::Danger("Команда даст другим программам управлять браузером");
+    }
+    if ["stop-process", "taskkill", "spps", "kill", "pkill"].iter().any(|w| word(w))
+        || t.contains(".kill(")
+        || t.contains("closemainwindow")
+    {
+        return Risk::Danger("Команда закрывает программы, несохранённое пропадёт");
+    }
     let plain = t.chars().all(|c| c.is_alphanumeric() || " -_./:".contains(c));
     let first = t.split_whitespace().next().unwrap_or("");
     if plain && !t.contains("//") && SAFE.contains(&first) { Risk::Free } else { Risk::Ask }
@@ -344,11 +365,37 @@ mod tests {
             "REG ADD HKCU\\Software",
             "git reset --hard",
             "Set-ItemProperty HKCU:\\Software",
+            "taskkill /IM msedge.exe",
+            "Get-Process msedge | Stop-Process -Force",
+            "(Get-Process code).Kill()",
+            "Start-Process chrome -ArgumentList '--remote-debugging-port=9222'",
         ] {
             assert!(matches!(command(bad), Risk::Danger(_)), "{bad}");
         }
         assert_eq!(command("Remove-Item old.txt"), Risk::Ask);
         assert_eq!(command("dotnet format-check"), Risk::Ask);
+        assert_eq!(command("npx kill-port 3000"), Risk::Ask);
+    }
+
+    #[test]
+    fn browser_profiles_are_closed() {
+        for bad in [
+            r"robocopy C:\Users\a\AppData\Local\Microsoft\Edge\User Data D:\copy /E",
+            "Get-ChildItem \"$env:LOCALAPPDATA/Google/Chrome/User Data\"",
+            r"cd ~\AppData\Local\Yandex\YandexBrowser; ls 'User Data'",
+            r"Copy-Item $env:APPDATA\Mozilla\Firefox\Profiles D:\copy -Recurse",
+            r"python steal.py key4.db",
+        ] {
+            assert!(logins(bad), "{bad}");
+        }
+        for ok in [
+            r"& 'C:\Program Files\Google\Chrome\Application\chrome.exe' https://ozon.ru",
+            "Start-Process msedge 'https://ozon.ru/cart'",
+            "git commit -m \"User data for the Chrome page\"",
+            r"Get-Content D:\Work\User Data\list.txt",
+        ] {
+            assert!(!logins(ok), "{ok}");
+        }
     }
 
     #[test]

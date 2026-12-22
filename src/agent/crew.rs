@@ -1,5 +1,5 @@
 use super::{
-    Agent, Env, Output, PRIVATE, State, files, given,
+    Agent, Env, LOGINS, Output, PRIVATE, State, files, given,
     policy::{Places, Risk},
     tools::{self, Access, Tool},
 };
@@ -292,6 +292,7 @@ fn allowed(
         Tool::Read { path, .. } | Tool::List { path, .. } => {
             ensure!(settings.mode != Mode::Chat, "Доступ к файлам выключен пользователем");
             ensure!(!tool.pries(), PRIVATE);
+            ensure!(!tool.logins(), LOGINS);
             ensure!(!files::is_image(path), "Помощник не видит картинки");
             ensure!(places.read(path) == Risk::Free, "К этому файлу помощнику нельзя");
         }

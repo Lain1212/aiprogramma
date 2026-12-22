@@ -41,6 +41,7 @@ const STEP_THOUGHTS: usize = 400;
 const DOUBT_THOUGHTS: usize = 500;
 const FAILED: &str = "Не выполнялось: предыдущий шаг не удался.";
 const PRIVATE: &str = "Это служебная папка приложения: переписка, настройки, журнал. Ответа на задачу там нет, а всё важное из разговора у тебя уже есть";
+const LOGINS: &str = "Профиль браузера закрыт: в нём пароли и входы пользователя. Не читай его, не копируй и не запускай браузер заново. Открой страницу в обычном браузере через Start-Process 'адрес' и работай в его окне через look, click и type_text";
 
 #[derive(Debug, Default)]
 pub struct Output {
@@ -573,6 +574,7 @@ impl Agent {
                     !tool.pries() || policy::invited(&chat.messages),
                     PRIVATE
                 );
+                anyhow::ensure!(!tool.logins(), LOGINS);
                 Ok(tool)
             });
             let tool = match parsed {

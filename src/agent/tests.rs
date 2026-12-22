@@ -455,6 +455,20 @@ fn own_chats_are_not_an_answer() {
 }
 
 #[test]
+fn browser_logins_are_closed_even_without_questions() {
+    let mut b = Bench::new(Mode::Auto);
+    let profile = "C:\\Users\\a\\AppData\\Local\\Google\\Chrome\\User Data";
+    b.say("Собери корзину в моём браузере");
+    b.call("run_command", json!({"command":format!("robocopy '{profile}' copy /E")}));
+    b.next_request();
+    b.call("list_files", json!({"path":profile}));
+    b.next_request();
+    for (outcome, text) in b.results() {
+        assert!(outcome == Outcome::Failed && text.contains("пароли и входы"), "{text}");
+    }
+}
+
+#[test]
 fn overflow_shrinks_the_history_and_retries() {
     let mut b = Bench::new(Mode::Chat);
     for i in 0..30 {

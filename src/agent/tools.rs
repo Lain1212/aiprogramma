@@ -479,6 +479,20 @@ impl Tool {
         }
     }
 
+    pub fn logins(&self) -> bool {
+        let closed = |path: &Path| policy::logins(&path.to_string_lossy());
+        match self {
+            Self::Command { command, dir, .. } => policy::logins(command) || closed(dir),
+            Self::Read { path, .. }
+            | Self::Write { path, .. }
+            | Self::Edit { path, .. }
+            | Self::List { path, .. }
+            | Self::Delete { path } => closed(path),
+            Self::Move { from, to } => closed(from) || closed(to),
+            _ => false,
+        }
+    }
+
     pub fn risk(&self, places: &Places) -> Risk {
         match self {
             Self::Command { command, dir, .. } if policy::foreign(command, dir) => {
