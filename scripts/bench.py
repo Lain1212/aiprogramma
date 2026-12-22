@@ -41,14 +41,19 @@ def run(name, extra, work):
         process.wait()
 
 
+CODE = "\n".join(
+    f"def price_{name}(count, discount):\n    total = count * {cost}\n    if discount > 0:\n        total = total * (100 - discount) / 100\n    return round(total, 2)\n"
+    for name, cost in [("tea", 100), ("coffee", 250), ("cake", 320), ("juice", 180)])
+
+
 def speed():
     ask(".", 1)
-    for text in ("Напиши функцию на Python, которая сортирует слова по длине, и объясни её.",
-                 "Почему небо голубое?",
-                 "Перепиши без изменений: " + "for i in range(10): print(i * 2)\n" * 8):
-        t = ask(text)["timings"]
+    for name, text in (("код", "Напиши функцию на Python, которая сортирует слова по длине, и объясни её."),
+                       ("текст", "Почему небо голубое?"),
+                       ("правка", "Поменяй цену кофе на 270 и выведи весь файл целиком без пояснений:\n" + CODE)):
+        t = ask(text, 260 if name == "правка" else 150)["timings"]
         extra = {k: v for k, v in t.items() if "draft" in k}
-        print(f"  {t['predicted_per_second']:.1f} ток/с, прочитано {t['prompt_n']}, из кэша {t.get('cache_n')} {extra}", flush=True)
+        print(f"  {name}: {t['predicted_per_second']:.1f} ток/с, всего {t['predicted_n']} {extra}", flush=True)
 
 
 def save():
@@ -66,7 +71,12 @@ def restore():
 
 mtp = lambda n: ["--spec-type", "draft-mtp", "--spec-draft-n-max", str(n)]
 run("обычный", [], speed)
-for n in (1, 2, 3):
-    run(f"MTP {n}", mtp(n), speed)
-run("сохранение", mtp(3), save)
-run("после перезапуска", mtp(3), restore)
+run("MTP 1", mtp(1), speed)
+run("MTP 3", mtp(3), speed)
+run("MTP 3, только уверенные", mtp(3) + ["--spec-draft-p-min", "0.8"], speed)
+run("повторы", ["--spec-type", "ngram-mod"], speed)
+run("повторы 24", ["--spec-type", "ngram-mod", "--spec-ngram-mod-n-min", "12", "--spec-ngram-mod-n-max", "32"], speed)
+run("MTP 3 и повторы", ["--spec-type", "ngram-mod,draft-mtp", "--spec-draft-n-max", "3"], speed)
+if "--state" in sys.argv:
+    run("сохранение", mtp(3), save)
+    run("после перезапуска", mtp(3), restore)

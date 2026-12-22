@@ -11,22 +11,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { model: Qwen3.5-4B, rev: 86835bf9949e4d14d6860f7910b1340ad4f271a9 }
-          - { model: Qwen3.5-0.8B, rev: cf8a611f6ed2c2060046219a19f12cd3d5ecd67c }
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+          - { os: ubuntu-latest, engine: ubuntu-x64 }
+          - { os: macos-latest, engine: macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Measure
         env:
-          BASE: https://huggingface.co/unsloth/${{ matrix.model }}-MTP-GGUF/resolve/${{ matrix.rev }}
+          BASE: https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF/resolve/86835bf9949e4d14d6860f7910b1340ad4f271a9
         run: |
           set -eu
           mkdir engine
-          curl -sSfL https://github.com/ggml-org/llama.cpp/releases/download/b13418/llama-b13418-bin-ubuntu-x64.tar.gz | tar xz -C engine
-          curl -sSfL -o model.gguf "$BASE/${{ matrix.model }}-Q4_K_M.gguf"
+          curl -sSfL https://github.com/ggml-org/llama.cpp/releases/download/b13418/llama-b13418-bin-${{ matrix.engine }}.tar.gz | tar xz -C engine
+          curl -sSfL -o model.gguf "$BASE/Qwen3.5-4B-Q4_K_M.gguf"
           curl -sSfL -o mmproj.gguf "$BASE/mmproj-F16.gguf"
           python3 scripts/bench.py "$(find "$PWD/engine" -name llama-server | head -1)" model.gguf mmproj.gguf || (tail -40 bench.log; exit 1)
-          grep -iE "error|mtp|fail" bench.log | sort -u | head -20 || true
+          grep -iE "using device|offloaded|error|fail" bench.log | sort -u | head -20 || true
