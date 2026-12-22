@@ -1296,6 +1296,7 @@ fn quick_task_with_a_real_model() {
     ] {
         let mut b = real(Mode::Auto);
         b.settings.think = true;
+        b.settings.web = true;
         let spent = b.perform(task);
         let results = b.results();
         let calls = results.len();

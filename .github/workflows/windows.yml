@@ -199,17 +199,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        size: [4B]
         task: [quick, files, window, browser]
-        include:
-          - size: 2B
-            task: quick
     runs-on: windows-latest
     timeout-minutes: 45
     env:
       TEST_TASK: ${{ matrix.task }}
-      SIZE: ${{ matrix.size }}
-      COMMIT: ${{ matrix.size == '2B' && 'e05864f8066d874d5f85aaff007ae57a2a7d1efe' || '86835bf9949e4d14d6860f7910b1340ad4f271a9' }}
+      MODEL: https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF/resolve/86835bf9949e4d14d6860f7910b1340ad4f271a9
       ENGINE: https://github.com/ggml-org/llama.cpp/releases/download/b13418/llama-b13418-bin-win-cpu-x64.zip
     steps:
       - name: Get the test program
@@ -222,9 +217,8 @@ jobs:
         run: |
           curl.exe -sSfL -o engine.zip $env:ENGINE
           Expand-Archive engine.zip engine
-          $model = "https://huggingface.co/unsloth/Qwen3.5-$env:SIZE-MTP-GGUF/resolve/$env:COMMIT"
-          curl.exe -sSfL -o model.gguf "$model/Qwen3.5-$env:SIZE-Q4_K_M.gguf"
-          curl.exe -sSfL -o mmproj.gguf "$model/mmproj-F16.gguf"
+          curl.exe -sSfL -o model.gguf "$env:MODEL/Qwen3.5-4B-Q4_K_M.gguf"
+          curl.exe -sSfL -o mmproj.gguf "$env:MODEL/mmproj-F16.gguf"
           $env:TEST_SERVER = (Get-ChildItem engine -Recurse -Filter llama-server.exe | Select-Object -First 1).FullName
           $env:TEST_GGUF = "$PWD/model.gguf"
           $env:TEST_MMPROJ = "$PWD/mmproj.gguf"

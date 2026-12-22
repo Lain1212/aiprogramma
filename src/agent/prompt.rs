@@ -137,8 +137,8 @@ pub(super) fn instructions(setup: &Setup, vision: bool, memory: &str) -> String 
         }
         if windows || browser {
             text.push_str(
-                "- Если просят открыть сайт в его браузере, выполни Start-Process 'адрес'. Какие браузеры \
-                 установлены, не проверяй.\n",
+                "- Если просят просто открыть сайт, это обычный браузер пользователя: выполни \
+                 Start-Process 'https://адрес'. Какие браузеры установлены, не проверяй.\n",
             );
         }
         if browser {
