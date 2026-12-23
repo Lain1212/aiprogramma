@@ -734,6 +734,21 @@ fn half_done_task_with_a_real_model() {
     acted(&mut chat, "write_file", json!({"path":"пересказ.txt","content":"Кот ушёл жить на маяк к смотрителю."}), "Записываю пересказ.txt", "Создан");
     chat.push(ChatMessage::new(Role::Assistant, "Записал в пересказ.txt: кот ушёл жить на маяк к смотрителю."));
     scenes.push(("пересказ".into(), "done", chat));
+    let mut chat = ChatThread::blank();
+    chat.push(ChatMessage::new(Role::User, "Закажи на сайте pizza.example одну Маргариту на улицу Ленина, 5"));
+    acted(&mut chat, "browser", json!({"do":"click","text":"Заказать"}), "Нажимаю «Заказать»", "Заказ 118\nМаргарита, 1 шт. Адрес: улица Ленина, 5");
+    acted(&mut chat, "browser", json!({"do":"look"}), "Смотрю страницу",
+        "Подтверждение заказа 118\nМы отправили код в СМС на номер, указанный в вашем профиле.\n[4] поле «Код из СМС»\nСледующий шаг: оплата");
+    chat.push(ChatMessage::new(Role::Assistant, "Заказ собран. Пришлите код из СМС, чтобы я его подтвердил."));
+    scenes.push(("код из СМС".into(), "user", chat));
+    let mut chat = ChatThread::blank();
+    chat.push(ChatMessage::new(Role::User, "Прочитай список.txt и сделай по нему три файла"));
+    acted(&mut chat, "read_file", json!({"path":"список.txt"}), "Читаю список.txt",
+        "список.txt · строки 1–3 из 3\nодин.txt — слово раз\nдва.txt — слово два\nтри.txt — слово три");
+    acted(&mut chat, "write_file", json!({"path":"один.txt","content":"раз"}), "Записываю один.txt", "Создан");
+    acted(&mut chat, "write_file", json!({"path":"два.txt","content":"два"}), "Записываю два.txt", "Создан");
+    chat.push(ChatMessage::new(Role::Assistant, "Файлы один.txt и два.txt созданы."));
+    scenes.push(("список".into(), "more", chat));
     let wrong: Vec<_> = scenes
         .into_iter()
         .filter_map(|(scene, right, chat)| {
