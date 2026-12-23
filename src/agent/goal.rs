@@ -12,7 +12,7 @@ use crate::{
     storage::{Aside, ChatMessage, ChatThread, Outcome, Planned, Role, ToolResult, Window},
 };
 use serde_json::{Value, json};
-use std::{collections::HashSet, time::Instant};
+use std::collections::HashSet;
 
 /// Столько поворотов подряд без толку, и помощник честно говорит, что мешает.
 const TURNS: usize = 3;
