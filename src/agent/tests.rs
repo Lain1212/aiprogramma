@@ -335,13 +335,15 @@ fn a_letter_cannot_delete_a_file_by_itself() {
     delete(&mut b, "отчёт.txt");
     assert!(!matches!(b.agent.state, State::Asking(_)), "об этом файле просил сам пользователь");
     b.next_request();
-    b.call("write_file", json!({"path":"черновик.txt","content":"1"}));
-    b.next_request();
-    delete(&mut b, "черновик.txt");
+    for path in ["черновик.txt", "новое/старое.txt"] {
+        b.call("write_file", json!({"path":path,"content":"1"}));
+        b.next_request();
+    }
+    delete(&mut b, "./черновик.txt");
     assert!(!matches!(b.agent.state, State::Asking(_)), "этот файл модель сделала сама");
     b.next_request();
     delete(&mut b, "старое.txt");
-    assert!(asks(&b));
+    assert!(asks(&b), "сама модель сделала другой файл с этим именем");
     b.with(|a, c, e| a.decide(c, e, Decision::More));
     b.next_request();
     delete(&mut b, "пароли.txt");

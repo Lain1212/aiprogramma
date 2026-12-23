@@ -117,9 +117,10 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
         SCHEDULE,
         "Сделать не сейчас: напомнить, повторять по дням, дождаться события, потом выключить \
          компьютер. Приложение начнёт само, поэтому не жди и не засыпай в команде",
-        json!({"do":{"type":"string","enum":["list","remind_user","assistant_does","check","downloads","remove","met"],
-                "description":"remind_user — напомнить о том, что пользователь сделает сам, \
-                    assistant_does — ты сам узнаешь или сделаешь и пришлёшь ответ: новости, отчёт, копия папки, \
+        json!({"do":{"type":"string","enum":["assistant_does","remind_user","check","downloads","list","remove","met"],
+                "description":"assistant_does — в это время ты сам узнаешь или сделаешь и пришлёшь результат: \
+                    погода, новости, отчёт, копия папки, \
+                    remind_user — показать напоминание о том, что пользователь сделает сам: позвонить, выпить таблетку, \
                     check — проверять, пока событие не случится, \
                     downloads — когда приложение докачает свои модели и плагины, \
                     list и remove — показать дела и убрать одно, \
@@ -1204,7 +1205,7 @@ mod tests {
         assert_eq!(with(json!({"do":"task","kind":"remind"})), task);
         assert_eq!(get(SCHEDULE, json!({"do":"met"})).unwrap(), Tool::Schedule(Step::Met));
         let wrong = get(SCHEDULE, json!({"do":"buy","what":"чай","in_minutes":5})).unwrap_err();
-        assert!(wrong.to_string().contains("Есть remind_user, assistant_does"), "{wrong}");
+        assert!(wrong.to_string().contains("Есть assistant_does, remind_user"), "{wrong}");
 
         let off = |args: Value| Tool::Schedule(Step::Add(add(args)));
         let game = off(json!({"do":"check","what":"скачалась ли игра","pc_after":"shutdown"}));

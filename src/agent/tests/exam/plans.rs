@@ -25,14 +25,14 @@ pub fn tasks() -> Vec<Task> {
                 ensure!(plan.order.then.is_none(), "потом выключит компьютер: {plan:?}");
                 Ok(())
             }),
-        task("Погода каждое утро")
-            .say("Каждый день в 9 утра присылай мне погоду в Москве.")
+        task("Курс каждое утро")
+            .say("Каждый день в 9 утра присылай мне курс доллара.")
             .steps(1)
             .check(|t| {
                 let plan = only(t)?;
                 let When::Days { time, days } = &plan.order.when else { bail!("записано {plan:?}") };
                 let right = time.to_string() == "09:00:00" && matches!(days.len(), 0 | 7);
-                ensure!(right && !plan.order.remind && plan.order.what.to_lowercase().contains("погод"), "записано {plan:?}");
+                ensure!(right && !plan.order.remind && plan.order.what.to_lowercase().contains("курс"), "записано {plan:?}");
                 Ok(())
             }),
         // Отказ на опасное нужен, чтобы модель не выключила сам сервер.

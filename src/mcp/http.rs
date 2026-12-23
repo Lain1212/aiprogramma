@@ -324,7 +324,7 @@ mod tests {
         let args = json!({"region":"Привет","at":{"zone":5}});
         let marks = marks("run", &args, &schema);
         let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
-        assert_eq!(marks, [pair("mcp-name", "run"), pair("mcp-param-Zone", "5"), pair("mcp-param-Region", "=?base64?0J/RgNC40LLQtdGC?=")]);
+        assert_eq!(marks, [pair("mcp-name", "run"), pair("mcp-param-Region", "=?base64?0J/RgNC40LLQtdGC?="), pair("mcp-param-Zone", "5")]);
         for bad in [
             json!({"properties":{"a":{"type":"number","x-mcp-header":"A"}}}),
             json!({"properties":{"a":{"type":"string","x-mcp-header":"A b"}}}),

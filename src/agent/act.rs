@@ -90,7 +90,7 @@ impl Agent {
                 Some(why) if !matches!(risk, Risk::Danger(_)) => Risk::Danger(why),
                 _ => risk,
             };
-            let unasked = strangers::unasked(&tool, &chat.messages);
+            let unasked = strangers::unasked(&tool, &chat.messages, &places.workspace);
             let ask = match risk {
                 Risk::Danger(why) => Some(Some(why)),
                 Risk::Ask if (mode != Mode::Auto || unasked) && !self.turn.granted => Some(None),

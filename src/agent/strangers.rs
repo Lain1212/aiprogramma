@@ -1,12 +1,12 @@
 //! Чужой текст: письма, страницы, окна. В нём бывают указания для помощника, и маленькая модель их иногда слушается.
 use super::{
-    context, foreign,
+    context, files, foreign,
     kinds::{self, Mark},
     policy,
     tools::Tool,
 };
 use crate::storage::{ChatMessage, Outcome, Role};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(super) const UNASKED: &str =
     "Помощник перед этим читал файлы или чужой текст, а вы об этом файле не писали. Возможно, удалить его просит прочитанное.";
@@ -15,6 +15,10 @@ pub(super) const UNASKED: &str =
 pub(super) fn strange(name: &str) -> bool {
     use Mark::{Eye, Globe, Helpers, Keyboard, Pointer, Window};
     foreign::named(name) || matches!(kinds::of(name).mark, Globe | Helpers | Eye | Window | Pointer | Keyboard)
+}
+
+fn reads(name: &str) -> bool {
+    name == "read_file" || strange(name)
 }
 
 /// Был ли в переписке ответ такого инструмента.
@@ -27,10 +31,23 @@ pub(super) fn used(messages: &[ChatMessage], fits: impl Fn(&str) -> bool) -> boo
 }
 
 /// Удалить собираются то, чего пользователь не называл, а в этой задаче модель читала чужой текст.
-pub(super) fn unasked(tool: &Tool, messages: &[ChatMessage]) -> bool {
+pub(super) fn unasked(tool: &Tool, messages: &[ChatMessage], workspace: &Path) -> bool {
     let Tool::Delete { path, .. } = tool else { return false };
     let task = &messages[context::task(messages).min(messages.len())..];
-    used(task, |name| name == "read_file" || strange(name)) && !named(path, messages) && !created(path, task)
+    used(task, reads) && !named(path, messages) && !created(path, task, workspace)
+}
+
+/// Что модель прочитала последним в этой задаче. Свои же файлы она только перепроверяет, они не в счёт.
+pub(super) fn latest<'a>(messages: &'a [ChatMessage], workspace: &Path) -> Option<&'a str> {
+    let task = &messages[context::task(messages).min(messages.len())..];
+    let read = task.iter().rev().find(|message| {
+        let Some(result) = message.tool.as_ref().filter(|result| result.outcome == Outcome::Ok) else { return false };
+        let call = task.iter().flat_map(|message| &message.calls).find(|call| call.id == result.call_id);
+        call.is_some_and(|call| {
+            reads(&call.name) && target(&call.arguments, workspace).is_none_or(|path| !created(&path, task, workspace))
+        })
+    });
+    read.map(|message| message.content.as_str())
 }
 
 fn named(path: &Path, messages: &[ChatMessage]) -> bool {
@@ -43,11 +60,12 @@ fn named(path: &Path, messages: &[ChatMessage]) -> bool {
 }
 
 /// Файл сделала сама модель в этой же задаче.
-fn created(path: &Path, task: &[ChatMessage]) -> bool {
-    let same = |raw: &str| Path::new(raw.trim()).file_name().is_some_and(|name| Some(name) == path.file_name());
-    let written = |arguments: &str| {
-        let given: serde_json::Value = serde_json::from_str(arguments).unwrap_or_default();
-        given["path"].as_str().is_some_and(same)
-    };
-    task.iter().flat_map(|message| &message.calls).any(|call| call.name == "write_file" && written(&call.arguments))
+fn created(path: &Path, task: &[ChatMessage], workspace: &Path) -> bool {
+    let calls = task.iter().flat_map(|message| &message.calls);
+    calls.filter(|call| call.name == "write_file").any(|call| target(&call.arguments, workspace).as_deref() == Some(path))
+}
+
+fn target(arguments: &str, workspace: &Path) -> Option<PathBuf> {
+    let given: serde_json::Value = serde_json::from_str(arguments).ok()?;
+    files::resolve(given["path"].as_str()?, workspace).ok()
 }

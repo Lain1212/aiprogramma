@@ -227,7 +227,7 @@ impl Order {
         let kind = words.kind.trim();
         ensure!(
             ["", "remind", "remind_user", "task", "assistant_does", "check", "downloads"].contains(&kind),
-            "Действия {kind} нет. Есть remind_user, assistant_does, check, downloads, list, remove и met"
+            "Действия {kind} нет. Есть assistant_does, remind_user, check, downloads, list, remove и met"
         );
         let mut what = words.what.trim().to_owned();
         if what.is_empty() {

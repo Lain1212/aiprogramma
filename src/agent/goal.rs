@@ -2,7 +2,9 @@
 //! перед концом.
 use super::{
     Agent, Env, State, Turn, again, context,
+    policy::Places,
     recap::{acts, failures, line, plan},
+    strangers,
 };
 use crate::{
     chat::{Delta, Failure, Reply},
@@ -349,8 +351,9 @@ impl Agent {
         };
         let (at, ask) = match about {
             About::Goal(at) => {
-                let said = crate::text::clip_middle(&chat.messages[at].content, 700);
-                (at, goal_question(&context::asks(&chat.messages, 1_500), &said))
+                let workspace = Places::new(env.workspace(), "").workspace;
+                let read = strangers::latest(&chat.messages, &workspace);
+                (at, goal_question(&context::asks(&chat.messages, 1_500), &chat.messages[at].content, read))
             }
             About::Notes => (chat.messages.len(), notes_question(&context::goal(&chat.messages))),
             About::Again => {
@@ -573,14 +576,26 @@ pub(super) struct Ask {
     pub longest: usize,
 }
 
-fn goal_question(goal: &str, answer: &str) -> Ask {
+/// Последнее прочитанное кладёт рядом само приложение: модель путала его с последним записанным.
+fn goal_question(goal: &str, answer: &str, read: Option<&str>) -> Ask {
+    let answer = crate::text::clip_middle(answer, 700);
+    let left = json!({"type":"string","maxLength":200});
+    let verdict = json!({"type":"string","enum":["done","more","user"]});
+    // Продолжение модель выписывает раньше, чем решает, что осталось.
+    let (seen, next, fields) = match read {
+        Some(read) => (
+            format!(" Последнее, что ты прочитал: «{}».", crate::text::clip_middle(read, 500)),
+            " next: что в этом последнем тексте названо следующим — имя файла, страница или пункт, дословно, или пустая строка, если продолжения там нет.",
+            json!({"next":{"type":"string","maxLength":160},"left":left,"verdict":verdict}),
+        ),
+        None => (String::new(), "", json!({"left":left,"verdict":verdict})),
+    };
+    let required: Vec<_> = fields.as_object().into_iter().flat_map(|all| all.keys()).collect();
     Ask {
         text: format!(
-            "\n\n[Вопрос приложения. Задача пользователя: «{goal}». Ты собираешься закончить и ответить: «{answer}». Сверь это с просьбой и с тем, что действительно сделано выше. Проверять сделанное ещё раз и предлагать лишнее не нужно. Ответь JSON. last: какой файл, страница или пункт списка прочитаны последними. next: дословно, что там сказано о следующем, или пустая строка, если об этом там ни слова. left: что из просьбы ещё не сделано, коротко, или пустая строка. verdict: done — сделано всё, more — осталось то, что ты можешь сделать сам, user — дальше нужен пользователь.]"
+            "\n\n[Вопрос приложения. Задача пользователя: «{goal}». Ты собираешься закончить и ответить: «{answer}».{seen} Сверь это с просьбой и с тем, что действительно сделано выше. Проверять сделанное ещё раз и предлагать лишнее не нужно. Ответь JSON.{next} left: что из просьбы ещё не сделано, коротко, или пустая строка. verdict: done — сделано всё, more — осталось то, что ты можешь сделать сам, user — дальше нужен пользователь.]"
         ),
-        schema: json!({"type":"object","additionalProperties":false,"required":["last","next","left","verdict"],
-            "properties":{"last":{"type":"string","maxLength":120},"next":{"type":"string","maxLength":160},"left":{"type":"string","maxLength":200},
-                "verdict":{"type":"string","enum":["done","more","user"]}}}),
+        schema: json!({"type":"object","additionalProperties":false,"required":required,"properties":fields}),
         longest: 300,
     }
 }
