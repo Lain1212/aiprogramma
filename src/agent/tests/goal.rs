@@ -86,6 +86,7 @@ fn the_question_about_the_goal_keeps_the_same_tools() {
     let tool = json!({"name":"echo","description":"Повторяет","inputSchema":{"type":"object"}});
     offer.add("unity", &crate::mcp::fixture::known(&[tool]), &Default::default());
     b.agent.offer = Arc::new(offer);
+    b.settle();
     let mut body = Value::Null;
     for i in 0..6 {
         body = b.write(i);

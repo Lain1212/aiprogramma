@@ -3,10 +3,17 @@ use crate::pointer;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::PathBuf, thread, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+    thread,
+    time::Duration,
+};
 
 mod input;
+mod numbers;
 mod state;
+use numbers::Numbers;
 use state::{Snapshot, Window, apps, windows};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -468,7 +475,12 @@ pub struct Desktop {
     grant: Option<Window>,
     uncertain_input: Option<String>,
     known: Option<(u64, BTreeMap<u64, String>)>,
+    /// Номера элементов в окнах, где помощник уже был: он вернётся и вспомнит их.
+    numbers: HashMap<(u64, u64), Numbers>,
 }
+
+/// Столько окон помнится сразу.
+const WINDOWS: usize = 16;
 
 impl Desktop {
     fn same_window(&self, window: &Window) -> bool {
@@ -561,12 +573,12 @@ impl Desktop {
         let Some(id) = action.keyboard() else { return Ok(()) };
         if self.last.as_ref().is_none_or(|s| s.window.id != id) {
             let window = state::resolve(driver, Some(id))?;
-            let snapshot = Snapshot::look(driver, window, false)?;
+            let snapshot = self.recognize(Snapshot::look(driver, window, false)?);
             if !self.same_window(&snapshot.window) {
                 self.grant = None;
             }
             self.known = None;
-            self.last = Some(snapshot);
+            self.keep(snapshot);
         }
         action.unbind();
         action.bind_observation(self.last.as_ref().map(|s| s.id.as_str()));
@@ -589,13 +601,13 @@ impl Desktop {
             Inspect { window_id } | Screenshot { window_id } => {
                 let window = state::resolve(driver, window_id.filter(|id| *id != 0))?;
                 let shot = matches!(action, Screenshot { .. });
-                let snapshot = Snapshot::look(driver, window, shot)?;
+                let snapshot = self.recognize(Snapshot::look(driver, window, shot)?);
                 self.observe(snapshot, None)
             }
             FindElement { window_id, query } => {
                 ensure!(!query.trim().is_empty(), "Нужна строка поиска");
                 let window = state::resolve(driver, Some(*window_id))?;
-                let snapshot = Snapshot::capture(driver, window, false)?;
+                let snapshot = self.recognize(Snapshot::capture(driver, window, false)?);
                 self.observe(snapshot, Some(query))
             }
             VerifyElement {
@@ -693,8 +705,24 @@ impl Desktop {
         let observation = snapshot.render(query);
         self.known =
             query.is_none().then(|| (snapshot.window.id, snapshot.lines()));
-        self.last = Some(snapshot);
+        self.keep(snapshot);
         Ok(observation)
+    }
+
+    fn recognize(&self, snapshot: Snapshot) -> Snapshot {
+        match self.numbers.get(&(snapshot.window.id, snapshot.window.pid)) {
+            Some(numbers) => snapshot.follow(numbers),
+            None => snapshot,
+        }
+    }
+
+    fn keep(&mut self, snapshot: Snapshot) {
+        let window = (snapshot.window.id, snapshot.window.pid);
+        if self.numbers.len() >= WINDOWS && !self.numbers.contains_key(&window) {
+            self.numbers.clear();
+        }
+        self.numbers.insert(window, snapshot.numbers.clone());
+        self.last = Some(snapshot);
     }
 
     fn keep_grant(&mut self, snapshot: &Snapshot) {
@@ -725,7 +753,10 @@ impl Desktop {
 
     fn window_observation(&mut self, driver: &mut dyn Rpc, window: Window) -> Result<Observation> {
         match Snapshot::arrival(driver, window.clone()) {
-            Ok(snapshot) => self.observe(snapshot, None),
+            Ok(snapshot) => {
+                let snapshot = self.recognize(snapshot);
+                self.observe(snapshot, None)
+            }
             Err(error) => {
                 let label = window.label();
                 Ok(Observation::info(

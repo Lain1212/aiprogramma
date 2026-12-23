@@ -119,7 +119,7 @@ fn recheck_element(before: &Snapshot, now: &Snapshot, index: u32, args: &mut Val
         parent = ancestor["parent_index"].as_u64();
     }
     ensure!(parent.is_none(), "Не удалось проверить путь к элементу");
-    args["element_index"] = json!(index);
+    args["element_index"] = json!(now.place(index));
     args["snapshot_id"] = json!(now.driver_id);
     Ok(())
 }
@@ -211,7 +211,7 @@ fn write(
 ) -> Result<Value> {
     if let Some(field) = only {
         let mut args = args.clone();
-        args["element_index"] = json!(field);
+        args["element_index"] = json!(now.place(field));
         args["snapshot_id"] = json!(now.driver_id);
         args["delivery_mode"] = json!("foreground");
         let sent = driver.call("type_text", args);
@@ -542,7 +542,7 @@ fn settle(
         };
         ensure!(window.same_owner(&now.window), "После ввода изменился владелец окна");
         let after = match Snapshot::capture(driver, window.clone(), image) {
-            Ok(after) => after,
+            Ok(after) => after.follow(&now.numbers),
             Err(_) if !late => continue,
             Err(e) => {
                 return Err(e)
@@ -620,13 +620,13 @@ impl Desktop {
             pointer::glide(at, id as isize);
         }
         let image = before.image.is_some() && (action.by_point() || before.poor());
-        let mut now = Snapshot::capture(driver, window.clone(), image)?;
+        let mut now = Snapshot::capture(driver, window.clone(), image)?.follow(&before.numbers);
         for _ in 0..4 {
             if action.keyboard().is_none() || cover(&before, &now).is_none() {
                 break;
             }
             driver.wait(PAUSE_MS * 2);
-            now = Snapshot::capture(driver, window.clone(), image)?;
+            now = Snapshot::capture(driver, window.clone(), image)?.follow(&before.numbers);
         }
         ensure!(
             before.image.is_some()
@@ -684,6 +684,7 @@ impl Desktop {
         let after = match settle(driver, action, &now, &mut seen, image)? {
             Outcome::Same(after) => after,
             Outcome::Opened(shot) => {
+                let shot = self.recognize(shot);
                 let mut obs = self.observe(shot, None)?;
                 obs.moved = true;
                 obs.text = format!("Открылось новое окно.\n{}", obs.text);

@@ -540,6 +540,27 @@ fn rebinds_index_to_new_qwen_snapshot_and_checks_value() {
 }
 
 #[test]
+fn a_click_reaches_its_element_after_the_window_has_grown() {
+    let mut driver = TestDriver::new("");
+    let mut desktop = driver.inspect();
+    for state in &mut driver.states {
+        state["elements"] = json!([
+            {"element_index":12,"role":"Text","label":"Сохранено"},
+            {"element_index":13,"role":"Edit","label":"Test","value":""},
+            {"element_index":14,"role":"Button","label":"OK"}
+        ]);
+    }
+    let id = desktop.last.as_ref().unwrap().id.clone();
+    let cmd = action(json!({"op":"click","window_id":87,"snapshot_id":id,"element_index":13}));
+    let seen = desktop.run(&mut driver, &cmd).unwrap();
+    let (_, sent) = driver.calls.iter().find(|(name, _)| name == "click").unwrap();
+    assert_eq!(sent["element_index"], 14);
+    assert!(!seen.full && seen.text.contains("14 Text \"Сохранено\"") && !seen.text.contains("Button"), "{}", seen.text);
+    let again = desktop.run(&mut driver, &DesktopAction::Inspect { window_id: Some(87) }).unwrap().text;
+    assert!(again.contains("12 Edit") && again.contains("13 Button \"OK\"") && again.contains("14 Text"), "{again}");
+}
+
+#[test]
 fn stale_replaced_or_disabled_elements_do_not_click() {
     for change in [
         "label",

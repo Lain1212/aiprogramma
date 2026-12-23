@@ -1,7 +1,10 @@
 use super::*;
 use crate::text::clip;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use std::{collections::BTreeMap, fmt::Write};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt::Write,
+};
 
 const TEXT_LIMIT: usize = 6_000;
 const MAX_CHANGES: usize = 12;
@@ -269,6 +272,9 @@ pub(super) struct Snapshot {
     pub image: Option<Vec<u8>>,
     pub degraded: bool,
     partial: bool,
+    pub numbers: Numbers,
+    /// Номер для модели и номер, который знает драйвер.
+    places: HashMap<u64, u64>,
 }
 
 impl Snapshot {
@@ -314,6 +320,8 @@ impl Snapshot {
         }
         let degraded =
             elements.is_empty() || s["degraded"] == true || s["element_bindings_retained"] == false;
+        let mut numbers = Numbers::default();
+        let places = numbers.apply(&mut elements, &window.title);
         let partial = s["capture_truncated"] == true || s["capture_complete"] == false;
         let driver_id = s["snapshot_id"]
             .as_str()
@@ -337,7 +345,17 @@ impl Snapshot {
             image: picture,
             degraded,
             partial,
+            numbers,
+            places,
         })
+    }
+
+    /// Возвращает элементам номера, под которыми модель их уже видела.
+    pub fn follow(mut self, numbers: &Numbers) -> Self {
+        self.numbers = numbers.clone();
+        let was = self.numbers.apply(&mut self.elements, &self.window.title);
+        self.places = was.into_iter().filter_map(|(new, old)| Some((new, *self.places.get(&old)?))).collect();
+        self
     }
 
     pub fn look(driver: &mut dyn Rpc, window: Window, image: bool) -> Result<Self> {
@@ -431,6 +449,11 @@ impl Snapshot {
 
     pub fn element(&self, index: u32) -> Option<&Value> {
         self.elements.iter().find(|e| e["element_index"] == index)
+    }
+
+    /// Как этот элемент называет драйвер в последнем осмотре.
+    pub fn place(&self, index: u32) -> Option<u64> {
+        self.places.get(&u64::from(index)).copied()
     }
 
     pub fn fields(&self) -> Vec<u32> {
