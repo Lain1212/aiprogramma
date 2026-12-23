@@ -219,6 +219,8 @@ pub struct App {
     server: String,
     /// Свой навык, который сейчас правят.
     lesson: Option<(String, Recipe)>,
+    /// Адрес своего ретранслятора, пока его пишут.
+    relay: String,
     brand: Option<egui::TextureHandle>,
     cache: Cache,
     v_down: bool,
@@ -262,6 +264,7 @@ impl App {
             link: String::new(),
             server: String::new(),
             lesson: None,
+            relay: settings.relay.clone(),
             brand: brand(ctx),
             cache: Cache::default(),
             v_down: false,

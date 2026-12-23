@@ -85,9 +85,8 @@ fn a_known_phone_comes_from_outside_and_a_forgotten_one_is_cut_off() {
     drop(live);
 }
 
-fn wait(room: &mut Room, fits: impl Fn(&Reach) -> bool) -> Reach {
+fn wait(room: &Room, fits: impl Fn(&Reach) -> bool) -> Reach {
     for _ in 0..600 {
-        room.phone.serve(&mut room.bench.desk);
         let reach = room.phone.reach();
         if fits(&reach) {
             return reach;
@@ -101,22 +100,24 @@ fn wait(room: &mut Room, fits: impl Fn(&Reach) -> bool) -> Reach {
 fn the_door_opens_only_when_asked_and_says_what_is_wrong() {
     let mut room = Room::new();
     let key = room.dir.join("away.key");
-    room.phone.serve(&mut room.bench.desk);
+    room.phone.away(false, "");
     assert_eq!((room.phone.reach(), room.phone.reach().words()), (Reach::Closed, ""));
     assert!(!key.exists(), "выключенный доступ ничего не заводит");
 
-    room.bench.desk.settings.relay = "relay.example.com".into();
-    room.bench.desk.settings.away = true;
-    let stuck = wait(&mut room, |reach| matches!(reach, Reach::Stuck(_)));
+    room.phone.away(true, "relay.example.com");
+    let stuck = wait(&room, |reach| matches!(reach, Reach::Stuck(_)));
     assert!(stuck.words().contains("https://") && stuck.door().is_none());
     let secret = std::fs::read(&key).unwrap();
 
     room.phone.turn(false).unwrap();
-    wait(&mut room, |reach| *reach == Reach::Closed);
+    wait(&room, |reach| *reach == Reach::Closed);
+    room.phone.away(true, "relay.example.com");
+    assert_eq!(room.phone.reach(), Reach::Closed, "без домашнего входа вести некуда");
     room.phone.turn(true).unwrap();
-    wait(&mut room, |reach| matches!(reach, Reach::Stuck(_)));
-    room.bench.desk.settings.away = false;
-    wait(&mut room, |reach| *reach == Reach::Closed);
+    room.phone.away(true, "relay.example.com");
+    wait(&room, |reach| matches!(reach, Reach::Stuck(_)));
+    room.phone.away(false, "");
+    wait(&room, |reach| *reach == Reach::Closed);
     assert_eq!((secret.len(), std::fs::read(&key).unwrap()), (32, secret));
 }
 
@@ -126,8 +127,8 @@ fn the_door_opens_only_when_asked_and_says_what_is_wrong() {
 fn live_away() {
     let (mut room, remote) = Room::paired();
     let since = Instant::now();
-    room.bench.desk.settings.away = true;
-    let door = wait(&mut room, |reach| matches!(reach, Reach::Open(_))).door().unwrap();
+    room.phone.away(true, "");
+    let door = wait(&room, |reach| matches!(reach, Reach::Open(_))).door().unwrap();
     println!("ИТОГ дверь открыта за {:.1} с: {}", since.elapsed().as_secs_f32(), door.relay);
     let world = world();
     let phone = world.block_on(Endpoint::builder(presets::N0).bind()).unwrap();
@@ -142,6 +143,6 @@ fn live_away() {
         let home = outside.live("").until(|line| line.get("home").is_some());
         assert_eq!(home["home"]["door"]["id"], door.id);
     });
-    room.bench.desk.settings.away = false;
-    wait(&mut room, |reach| *reach == Reach::Closed);
+    room.phone.away(false, "");
+    wait(&room, |reach| *reach == Reach::Closed);
 }

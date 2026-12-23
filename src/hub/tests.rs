@@ -3,6 +3,7 @@ use crate::{
     agenda::{Order, Power, When},
     chat::{Delta, Reply},
     desk::bench::Bench,
+    phone::Reach,
     runtime::{Event, Outbox},
     storage::{AppStore, ToolCall},
 };
@@ -224,6 +225,26 @@ fn a_task_that_did_not_work_out_does_not_turn_the_computer_off() {
     room.hub.turn();
     assert!(room.hub.desk.agent.idle() && room.hub.desk.agent.agenda.running().is_none());
     assert!(room.hub.desk.chat(&chat).unwrap().goal.missed && room.hub.plans.leaving.is_none());
+}
+
+#[test]
+fn the_phone_comes_from_outside_only_while_both_switches_are_on() {
+    let mut room = Room::new();
+    let mut after = |change: fn(&mut AppSettings), fits: fn(&Reach) -> bool| {
+        change(&mut room.hub.desk.settings);
+        room.hub.turn();
+        let start = Instant::now();
+        while !fits(&room.hub.phone.as_ref().unwrap().reach()) {
+            assert!(start.elapsed() < Duration::from_secs(10), "{:?}", room.hub.desk.settings);
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    // С таким адресом до сети дело не доходит.
+    after(|s| (s.away, s.relay) = (true, "без https".into()), |reach| *reach == Reach::Closed);
+    after(|s| s.phone = true, |reach| matches!(reach, Reach::Stuck(_)));
+    after(|s| s.away = false, |reach| *reach == Reach::Closed);
+    after(|s| s.away = true, |reach| matches!(reach, Reach::Stuck(_)));
+    after(|s| s.phone = false, |reach| *reach == Reach::Closed);
 }
 
 #[test]

@@ -270,7 +270,8 @@ impl Hub {
         let old = std::mem::replace(&mut self.saved, self.desk.settings.clone());
         let new = &self.saved;
         let engine = (new.context, new.gentle) != (old.context, old.gentle);
-        let (line, phone) = (new.line != old.line, new.phone != old.phone);
+        let line = new.line != old.line;
+        let phone = (new.phone, new.away, &new.relay) != (old.phone, old.away, &old.relay);
         let (voice, stay) = (new.voice != old.voice, new.stay != old.stay);
         if engine && self.desk.agent.host.running() {
             self.halt("Настройки модели изменились");

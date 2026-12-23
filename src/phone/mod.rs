@@ -200,6 +200,13 @@ impl Phone {
         Ok(())
     }
 
+    /// Пускать ли телефон не из дома. Без домашнего входа вести его некуда. Пустой `relay` — общие серверы.
+    pub fn away(&mut self, on: bool, relay: &str) {
+        let server = self.server.as_ref().filter(|_| on);
+        let wish = server.map(|server| Wish { port: server.port, relay: relay.trim().into() });
+        self.away.wish(&self.shared, wish);
+    }
+
     /// Ссылка для QR-кода: где искать компьютер, как его узнать и одноразовый код.
     pub fn invite(&mut self) -> Option<String> {
         let server = self.server.as_ref()?;
@@ -231,7 +238,6 @@ impl Phone {
     }
 
     /// Можно ли сейчас дойти до компьютера не из дома.
-    #[cfg_attr(not(test), expect(dead_code, reason = "Окно покажет это, когда появится переключатель"))]
     pub fn reach(&self) -> Reach {
         lock(&self.shared.reach).clone()
     }
@@ -239,9 +245,6 @@ impl Phone {
     /// Выполняет просьбы телефона. `true` — он просит скачать голос.
     pub fn serve(&mut self, desk: &mut Desk) -> bool {
         let mut voice = false;
-        let server = self.server.as_ref().filter(|_| desk.settings.away);
-        let relay = desk.settings.relay.trim();
-        self.away.wish(&self.shared, server.map(|it| Wish { port: it.port, relay: relay.into() }));
         desk.agent.parcels.open = self.shared.board().open > 0;
         while let Ok(call) = self.calls.try_recv() {
             match call {

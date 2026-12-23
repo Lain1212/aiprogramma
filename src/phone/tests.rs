@@ -391,9 +391,9 @@ fn a_computer_waits_for_a_real_phone() {
     std::fs::write(&gift, (0..5_000_000u32).map(|i| (i % 251) as u8).collect::<Vec<_>>()).unwrap();
     let desk = &mut room.bench.desk;
     desk.settings.phone = true;
-    desk.settings.away = true;
     desk.settings.workspace = work.to_string_lossy().into_owned();
     desk.models = vec![desk.settings.model_path.clone().into()];
+    room.phone.away(true, "");
     // Так эмулятор видит компьютер, на котором запущен.
     let [port, print, code] = ["p", "f", "c"].map(|key| &room.link[key]);
     let link = format!("localpc://pair?h=10.0.2.2&p={port}&f={print}&c={code}");

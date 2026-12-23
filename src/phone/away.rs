@@ -54,7 +54,6 @@ impl Reach {
     }
 
     /// Для окна. Пусто, если доступ выключен.
-    #[cfg_attr(not(test), expect(dead_code, reason = "Окно покажет это, когда появится переключатель"))]
     pub fn words(&self) -> &str {
         match self {
             Self::Closed => "",

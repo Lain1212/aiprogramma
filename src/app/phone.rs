@@ -1,9 +1,9 @@
 use super::{App, settings::section, theme};
 use crate::{
     hub::{Hub, Kind},
-    phone::Phone,
+    phone::{Phone, Reach},
 };
-use egui::{Color32, CornerRadius, Rect, RichText, Sense, Ui, emath::GuiRounding, vec2};
+use egui::{Color32, CornerRadius, Margin, Rect, RichText, Sense, Ui, emath::GuiRounding, vec2};
 use egui_phosphor::regular as icon;
 use qrcode::{Color, EcLevel, QrCode};
 
@@ -14,12 +14,44 @@ impl App {
     pub(super) fn phone_tab(&mut self, hub: &mut Hub, ui: &mut Ui) {
         section(ui, "Управлять с телефона", "Пишите помощнику с дивана: думает и работает этот компьютер, а телефон показывает те же чаты.", |ui| {
             theme::switch(ui, &mut hub.desk.settings.phone, "Пускать телефон по Wi-Fi", "Только привязанные телефоны и только в домашней сети. Компьютер не заснёт, пока это включено. Если Windows спросит про доступ к сети, нажмите «Разрешить»");
+            if hub.desk.settings.phone {
+                theme::switch(ui, &mut hub.desk.settings.away, "Пускать и не из дома", "Через интернет, пока приложение на телефоне открыто и вход подтверждён отпечатком или ПИН. Разрешить нужно ещё и на самом телефоне: дома он спросит сам");
+                if hub.desk.settings.away {
+                    self.outside(hub, ui);
+                }
+            }
         });
         let link = hub.phone.as_mut().and_then(Phone::invite);
         if let Some(link) = link {
             section(ui, "Привязать телефон", "", |ui| self.pairing(hub, ui, &link));
         }
         self.phones(hub, ui);
+    }
+
+    fn outside(&mut self, hub: &mut Hub, ui: &mut Ui) {
+        let reach = hub.phone.as_ref().map(Phone::reach).unwrap_or_default();
+        ui.horizontal(|ui| {
+            match reach {
+                Reach::Closed | Reach::Opening => theme::busy(ui),
+                Reach::Open(_) => theme::dot(ui, theme::c().good),
+                Reach::Stuck(_) => theme::dot(ui, theme::c().bad),
+            }
+            ui.add(egui::Label::new(theme::weak(reach.words())).wrap());
+        });
+        theme::unfold(ui, "relay", false, |ui| theme::caption(ui, theme::weak("Через кого идёт связь?")), |ui| {
+            ui.label(theme::weak("Телефон и компьютер находят друг друга через бесплатные серверы iroh. Серверы видят, что два устройства связаны, но не видят, о чём вы говорите. Иногда они могут быть медленными или не работать. Если есть свой сервер iroh-relay, впишите его адрес."));
+            ui.horizontal(|ui| {
+                let hint = RichText::new("https://relay.example.com").color(theme::c().weak);
+                let field = egui::TextEdit::singleline(&mut self.relay).hint_text(hint);
+                let width = (ui.available_width() - 130.).max(120.);
+                let field = ui.add(field.desired_width(width).margin(Margin::symmetric(10, 8)));
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let news = self.relay.trim() != hub.desk.settings.relay;
+                if news && (theme::second(ui, "Сохранить").clicked() || enter) {
+                    hub.desk.settings.relay = self.relay.trim().to_owned();
+                }
+            });
+        });
     }
 
     fn pairing(&mut self, hub: &mut Hub, ui: &mut Ui, link: &str) {
