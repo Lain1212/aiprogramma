@@ -284,6 +284,19 @@ def listed(text):
         sys.exit(f"В списке «{now}», а должно быть «{text}»")
 
 
+def returned():
+    """Итог пришёл в конец чата, а отметка осталась выше, под самой задачей."""
+    find("^Вернул, как было", 40)
+    listed("молоко")
+    mark = "^Файлы этой задачи возвращены$"
+    for _ in range(4):
+        if shown(mark):
+            return
+        shell("input swipe 540 600 540 1100 400")
+        time.sleep(1)
+    find(mark, 5)
+
+
 tap("Новый чат")
 tap("Сообщение")
 shell("input text spisok")
@@ -316,8 +329,7 @@ time.sleep(1)
 shot("27-undo")
 listed("молоко, хлеб")
 tap("^Вернуть$")
-find("^Файлы этой задачи возвращены$")
-listed("молоко")
+returned()
 shot("28-undone")
 done("файлы на компьютере вернулись, какими были")
 
@@ -398,8 +410,7 @@ question = "Вернуть файлы, как было"
 find(question)
 listed("молоко, хлеб")
 pin(question)
-find("^Файлы этой задачи возвращены$", 40)
-listed("молоко")
+returned()
 shot("34-undone-outside")
 done("снаружи файлы возвращаются только после ПИН")
 

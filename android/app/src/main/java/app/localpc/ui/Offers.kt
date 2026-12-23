@@ -43,7 +43,7 @@ internal fun Offered(offer: Offer, session: Session, free: Boolean) {
         val about = "Файлы на компьютере станут такими, какими были до этой задачи. Сколько их: ${offer.files}."
         Dialog(
             "Вернуть как было?",
-            listOf(about, offer.note).filter { it.isNotEmpty() }.joinToString("\n\n"),
+            if (offer.note.isEmpty()) about else "$about\n\n${offer.note}.",
             "Вернуть",
             { session.undo(offer.task) },
         ) { asking = false }
