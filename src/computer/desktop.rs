@@ -479,6 +479,7 @@ pub struct Desktop {
     last: Option<Snapshot>,
     grant: Option<Window>,
     uncertain_input: Option<String>,
+    unheard: Option<(u64, Value)>,
     known: Option<(u64, BTreeMap<u64, String>)>,
     /// Номера элементов в окнах, где помощник уже был: он вернётся и вспомнит их.
     numbers: HashMap<(u64, u64), Numbers>,

@@ -259,8 +259,8 @@ pub fn run(script: &str, dir: &Path, seconds: u64, cancel: &AtomicBool, how: &Ho
         _ if how.cage.is_none() => (String::new(), None),
         Some(line) if ok => (format!("\n[Команда шла с урезанными правами, и часть ей не дали: {line}]"), None),
         Some(line) => (String::new(), Some(Aside::Barred(line))),
-        None if ok => (String::new(), None),
-        None => (TIGHT.into(), Some(Aside::Unclear)),
+        None if ok || text.contains("CommandNotFoundException") => (String::new(), None),
+        None => (String::new(), Some(Aside::Unclear)),
     };
     Ok(Output { failed: !ok, settled, aside, ..Output::text(format!("{head}\n{body}{made}{note}{limits}")) })
 }
@@ -270,8 +270,6 @@ fn folders(dir: &Path) -> BTreeSet<OsString> {
     let folder = |entry: &std::fs::DirEntry| entry.file_type().is_ok_and(|kind| kind.is_dir());
     entries.filter(folder).map(|entry| entry.file_name()).collect()
 }
-
-const TIGHT: &str = "\n[Команда шла с урезанными правами: менять можно только рабочую и временную папку. Если помешало это, повтори её без изменений, и пользователя спросят про обычные права.]";
 
 const SITE: &str = "\n[Адрес передан браузеру, страница открывается. Если просили только открыть её, всё сделано: сразу ответь, ничего не проверяй.]";
 

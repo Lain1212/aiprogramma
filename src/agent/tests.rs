@@ -453,7 +453,7 @@ fn chat_mode_never_touches_the_computer() {
     let body = b.say("Привет");
     let tools = body["tools"].as_array().unwrap().iter();
     let names: Vec<_> = tools.map(|t| t["function"]["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["remember", kinds::SCHEDULE]);
+    assert_eq!(names, ["remember", kinds::REMIND, kinds::SCHEDULE]);
     b.call("run_command", json!({"command":"echo 1"}));
     b.next_request();
     assert_eq!(b.results()[0].0, Outcome::Failed);
@@ -478,6 +478,22 @@ fn stop_is_immediate_and_late_events_are_ignored() {
     b.reply("Ответ");
     assert_eq!(b.chat.messages[1].content, "Нача");
     assert_eq!(b.chat.messages[3].content, "Ответ");
+}
+
+#[test]
+fn a_call_glued_to_the_next_one_is_cut_at_the_seam() {
+    let mut b = Bench::new(Mode::Auto);
+    b.say("Что в папке?");
+    std::fs::write(b.dir.join("work/чай.txt"), "1").unwrap();
+    let glued = "чай.txt\n</function>\n</tool_call>\n<tool_call>\n<function=run_command>\n<parameter=command>\nGet-Date";
+    b.call("read_file", json!({"path":glued,"lines":1}));
+    let body = b.next_request();
+    assert_eq!(b.results()[0].0, Outcome::Ok, "{:?}", b.results());
+    assert!(!body["messages"].to_string().contains("function=run_command"));
+    b.call("write_file", json!({"path":"разметка.txt","content":"<function=a>\n</function>\n"}));
+    b.next_request();
+    let kept = std::fs::read_to_string(b.dir.join("work/разметка.txt")).unwrap();
+    assert!(kept.contains("</function>"), "похожее в тексте файла не трогается: {kept}");
 }
 
 fn asked_last(body: &Value) -> (String, usize) {
@@ -520,9 +536,9 @@ fn a_correction_cancels_the_rest_of_the_plan() {
     let body = b.next_request();
     let (text, _) = asked_last(&body);
     assert!(text.contains("хватит одного\\nи назови его главным"), "{text}");
-    let last = body["messages"].as_array().unwrap().iter().rfind(|m| m["role"] == "tool").unwrap();
-    let left = last["content"].as_str().unwrap().split("не выполнены").nth(1).unwrap_or_default();
+    let left = text.split("Ещё не сделано:").nth(1).unwrap_or_default();
     assert!(left.contains("write_file b.txt") && left.contains("write_file c.txt") && !left.contains("a.txt"), "{left}");
+    assert!(left.contains("хватит одного"), "последними идут слова пользователя: {left}");
     assert!(!b.chat.messages.iter().any(|m| m.content.contains("write_file")), "пользователь этого не видит");
     let outcomes: Vec<_> = b.results().into_iter().map(|(o, _)| o).collect();
     assert_eq!(outcomes, [Outcome::Ok, Outcome::Denied, Outcome::Denied]);
@@ -1747,6 +1763,29 @@ mod commands {
         run(&mut b, broken);
         let q = b.question();
         assert!(q.detail.contains("уже не вышла") && q.danger.is_none(), "{q:?}");
+        b.with(|a, c, e| a.decide(c, e, Decision::Once));
+        b.next_request();
+        let (outcome, text) = b.results().pop().unwrap();
+        assert!(outcome == Outcome::Failed && !text.contains("повтори её"), "{text}");
+        run(&mut b, broken);
+        b.next_request();
+        let (outcome, text) = b.results().pop().unwrap();
+        assert!(outcome == Outcome::Failed && text.contains("и с обычными правами"), "второй раз не спрашивают: {text}");
+        b.call("write_file", json!({"path":"скрипт.cmd","content":"снова исправлен"}));
+        b.next_request();
+        run(&mut b, broken);
+        b.next_request();
+        assert!(b.results().pop().unwrap().1.contains("код 5"), "после правки команда идёт снова");
+    }
+
+    #[test]
+    fn a_mistyped_command_has_nothing_to_do_with_rights() {
+        let mut b = Bench::new(Mode::Auto);
+        b.say("Собери");
+        run(&mut b, "nosuchprogram -r a");
+        b.next_request();
+        let (outcome, text) = b.results().remove(0);
+        assert!(outcome == Outcome::Failed && !text.contains("урезанными"), "{text}");
     }
 
     #[test]

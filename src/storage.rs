@@ -282,6 +282,8 @@ pub struct ChatMessage {
     /// Приписка приложения для модели, пользователю её не показывают.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hint: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub undone: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aside: Option<Aside>,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -309,6 +311,7 @@ impl ChatMessage {
             notice: None,
             looked: false,
             hint: String::new(),
+            undone: String::new(),
             aside: None,
             took: 0.,
             speed: 0.,

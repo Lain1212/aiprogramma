@@ -344,7 +344,10 @@ impl Agent {
         match plan(&chat.messages) {
             Some(plan) if !plan.left.is_empty() => true,
             Some(_) => self.turn.way.turns > 0,
-            None => self.turn.way.turns > 0 || acts(&chat.messages) >= LONG,
+            None => {
+                let acts = acts(&chat.messages);
+                self.turn.way.turns > 0 || acts >= LONG || acts > 1 && last_call(&chat.messages) == Some("open_app")
+            }
         }
     }
 
@@ -659,6 +662,10 @@ fn notes_question(goal: &str) -> Ask {
 fn answer(text: &str) -> Value {
     let inside = text.find('{').zip(text.rfind('}')).filter(|(from, to)| from < to);
     inside.and_then(|(from, to)| serde_json::from_str(&text[from..=to]).ok()).unwrap_or_default()
+}
+
+fn last_call(messages: &[ChatMessage]) -> Option<&str> {
+    messages.iter().rev().flat_map(|m| m.calls.iter().rev()).next().map(|call| call.name.as_str())
 }
 
 /// Подробности длинной задачи больше не помещаются, сейчас часть из них пропадёт.

@@ -64,6 +64,7 @@ pub const PLAN: &str = "plan";
 pub const BROWSER: &str = "browser";
 pub const PHONE: &str = "send_to_phone";
 pub const SCHEDULE: &str = "schedule";
+pub const REMIND: &str = "remind_user";
 pub const UNDO: &str = "undo_changes";
 pub const LEARN: &str = "save_skill";
 pub const RECALL: &str = "search_chats";
@@ -91,6 +92,7 @@ const ALL: &[Kind] = &[
     kind(PHONE, "Отправка на телефон", Phone, Changes, Plain),
     kind("remember", "Запись в память", Memory, Changes, Plain),
     kind(SCHEDULE, "Расписание", Clock, Changes, Plain),
+    kind(REMIND, "Напоминание", Clock, Changes, Plain),
     kind(RECALL, "Поиск по прошлым чатам", Memory, Looks, Text),
     kind("web_search", "Поиск в интернете", Globe, Looks, Text),
     kind("open_page", "Чтение сайта", Globe, Looks, Text),

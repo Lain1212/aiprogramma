@@ -289,6 +289,29 @@ fn a_menu_opens_with_a_real_click() {
 }
 
 #[test]
+fn a_press_the_window_did_not_hear_is_repeated_with_the_mouse() {
+    let mut driver = TestDriver::new("");
+    let mut desktop = driver.inspect();
+    let mut press = |driver: &mut TestDriver, index: u32| {
+        driver.calls.clear();
+        let click = action(json!({"op":"click","element_index":index,"window_id":87,
+            "snapshot_id":desktop.last.as_ref().unwrap().id}));
+        let seen = desktop.run(driver, &click).unwrap();
+        let sent = driver.calls.iter().find(|(name, _)| name == "click").unwrap();
+        (sent.1["delivery_mode"].as_str().unwrap().to_owned(), seen.verified)
+    };
+    assert_eq!(press(&mut driver, 13), ("background".into(), false));
+    assert_eq!(press(&mut driver, 12), ("background".into(), false), "другой элемент");
+    assert_eq!(press(&mut driver, 13), ("background".into(), false));
+    assert_eq!(press(&mut driver, 13), ("foreground".into(), false));
+    driver.states.push_back(state("s00000005", ""));
+    driver.states.push_back(state("s00000006", "нажато"));
+    assert!(press(&mut driver, 13).1);
+    driver.states.push_back(state("s00000007", "нажато"));
+    assert_eq!(press(&mut driver, 13).0, "background", "окно услышало, мышь больше не нужна");
+}
+
+#[test]
 fn text_goes_to_the_only_field() {
     let mut driver = TestDriver::new("чай");
     let mut desktop = driver.inspect();

@@ -226,11 +226,12 @@ impl Order {
         };
         let kind = words.kind.trim();
         ensure!(
-            ["", "remind", "remind_user", "task", "assistant_does", "check", "downloads"].contains(&kind),
-            "Действия {kind} нет. Есть assistant_does, remind_user, check, downloads, list, remove и met"
+            ["", "remind", "task", "check", "downloads"].contains(&kind),
+            "Действия {kind} нет. Есть task, check, downloads, list, remove и met"
         );
         let mut what = words.what.trim().to_owned();
-        if what.is_empty() {
+        let bare = what.is_empty();
+        if bare {
             let power = then.context("Не хватает поля what: о чём напомнить или что сделать")?;
             what = power.text().to_owned();
         }
@@ -239,7 +240,7 @@ impl Order {
             "downloads" => When::Loaded,
             _ => Self::time(words, now)?,
         };
-        let remind = !matches!(kind, "task" | "assistant_does" | "check");
+        let remind = bare && kind != "check" || !matches!(kind, "task" | "check");
         Ok(Self { what: crate::text::clip(&what, 2000), remind, when, then })
     }
 

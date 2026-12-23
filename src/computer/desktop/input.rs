@@ -251,14 +251,19 @@ fn needs_front(action: &DesktopAction, now: &Snapshot) -> bool {
     }
 }
 
+fn pressed(action: &DesktopAction, now: &Snapshot) -> Option<(u64, Value)> {
+    let Click { element_index: Some(i), .. } = action else { return None };
+    Some((now.window.id, now.element(*i)?.clone()))
+}
+
 fn dispatch(
     driver: &mut dyn Rpc,
     before: &Snapshot,
     now: &Snapshot,
     action: &DesktopAction,
+    front: bool,
 ) -> Result<Value> {
     let mut args = now.window.args();
-    let front = needs_front(action, now);
     let tool = match action {
         Click {
             element_index,
@@ -684,7 +689,10 @@ impl Desktop {
             );
         }
         // После нажатия драйвер возвращает вперёд прежнее окно, и раскрытое меню от этого закрылось бы.
-        if (typing || needs_front(action, &now)) && !driver.front(id) {
+        let button = pressed(action, &now);
+        let again = button.is_some() && self.unheard == button;
+        let front = again || needs_front(action, &now);
+        if (typing || front) && !driver.front(id) {
             let _ = now.window.focus(driver);
         }
         let mut seen: Vec<_> = list.iter().filter(|w| w.visible()).map(|w| w.id).collect();
@@ -695,8 +703,9 @@ impl Desktop {
             }
             _ => (),
         }
-        dispatch(driver, &before, &now, action)?;
+        dispatch(driver, &before, &now, action, front)?;
         self.uncertain_input = None;
+        self.unheard = None;
         let after = match settle(driver, action, &now, &mut seen, image)? {
             Outcome::Same(after) => after,
             Outcome::Opened(shot) => {
@@ -723,6 +732,9 @@ impl Desktop {
             && !verified
         {
             self.uncertain_input = Some(text.clone());
+        }
+        if !verified && after.image == now.image {
+            self.unheard = button;
         }
         if self.grant.is_some() && after.window.same_owner(&now.window) && after.editor() {
             self.grant = Some(after.window.clone());

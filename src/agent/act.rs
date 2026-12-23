@@ -411,6 +411,7 @@ impl Agent {
         };
         let said = output.text.clone();
         let mut stuck = None;
+        output.text.push_str(self.turn.guard.ended(output.failed));
         if output.failed {
             self.turn.halt = Some(FAILED);
             self.turn.smooth = false;
@@ -542,20 +543,15 @@ impl Agent {
         chat.push(message);
     }
 
-    /// До каких вызовов ещё не дошло. Одни отказы маленькая модель принимает за сделанное.
-    /// Стоит перед дополнением пользователя: после него этот список перебивал бы его слова.
     pub(super) fn unmade(&self) -> String {
         let calls = self.turn.queue.iter().chain(&self.turn.later).map(aimed);
         let calls: Vec<_> = calls.chain(self.turn.torn.clone()).collect();
-        if calls.is_empty() {
-            return String::new();
-        }
         let more = calls.len().saturating_sub(SHOWN);
         let mut list: String = calls.iter().take(SHOWN).map(|call| format!("\n- {call}")).collect();
         if more > 0 {
             list.push_str(&format!("\n- и ещё {more}"));
         }
-        format!("\n\n[Эти вызовы не выполнены, и ничего из них не сделано:{list}]")
+        list
     }
 
     pub(super) fn skip_rest(&mut self, chat: &mut ChatThread, env: &Env, why: &str) {

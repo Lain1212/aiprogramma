@@ -2,7 +2,7 @@ use super::{
     Output, files,
     foreign::Deed,
     judge::{self, Opens},
-    kinds::{HELPERS, LEARN, PHONE, PLAN, RECALL, SCHEDULE, SKILL, UNDO},
+    kinds::{HELPERS, LEARN, PHONE, PLAN, RECALL, REMIND, SCHEDULE, SKILL, UNDO},
     lesson::{self, Lesson},
     policy::{self, Places, Risk},
     recap::Plan,
@@ -113,22 +113,29 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
             &["query"],
         ));
     }
+    let minutes = "Через сколько минут, если просят «через …»";
+    let time = "Время, если его назвали: 18:30, завтра 09:00, 24.12.2026 09:00";
+    let days = "Если нужно повторять: daily, weekdays, weekends или дни: mon, wed";
+    all.push(function(
+        REMIND,
+        "Напомнить пользователю о том, что он сделает сам: позвонить, выпить таблетку. \
+         В нужное время он увидит только готовые слова, узнать или сделать что-то так нельзя",
+        json!({"what":s("О чём напомнить"),"in_minutes":n(minutes),"at":s(time),"repeat":s(days)}),
+        &["what"],
+    ));
     all.push(function(
         SCHEDULE,
-        "Сделать не сейчас: напомнить, повторять по дням, дождаться события, потом выключить \
+        "Сделать самому, но не сейчас: в назначенное время, по дням, после события, потом выключить \
          компьютер. Приложение начнёт само, поэтому не жди и не засыпай в команде",
-        json!({"do":{"type":"string","enum":["assistant_does","remind_user","check","downloads","list","remove","met"],
-                "description":"assistant_does — в это время ты сам узнаешь или сделаешь и пришлёшь результат: \
+        json!({"do":{"type":"string","enum":["task","check","downloads","list","remove","met"],
+                "description":"task — в это время ты узнаешь или сделаешь и пришлёшь результат: \
                     погода, новости, отчёт, копия папки, \
-                    remind_user — показать напоминание о том, что пользователь сделает сам: позвонить, выпить таблетку, \
                     check — проверять, пока событие не случится, \
                     downloads — когда приложение докачает свои модели и плагины, \
                     list и remove — показать дела и убрать одно, \
                     met — проверка дождалась своего события"},
-            "what":s("О чём напомнить или полное задание для тебя: эту переписку ты уже не увидишь"),
-            "in_minutes":n("Через сколько минут, если просят «через …»"),
-            "at":s("Время, если его назвали: 18:30, завтра 09:00, 24.12.2026 09:00"),
-            "repeat":s("Если нужно повторять: daily, weekdays, weekends или дни: mon, wed"),
+            "what":s("Полное задание для тебя: эту переписку ты уже не увидишь"),
+            "in_minutes":n(minutes),"at":s(time),"repeat":s(days),
             "every_minutes":n("Для check, по умолчанию 5"),
             "pc_after":{"type":"string","enum":["shutdown","sleep"],
                 "description":"Выключить или усыпить этот компьютер, когда дело закончится. Только если просят об этом компьютере"},
@@ -191,7 +198,7 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
         ),
         function(
             "run_command",
-            &format!("Выполнить команду {shell} и получить вывод. Несколько команд разделяй ;. Знака && и команды wmic здесь нет. Здесь же считай: суммы, строки и средние по файлу. Не для окон и не для ожидания ввода"),
+            &format!("Выполнить команду {shell} и получить вывод. Несколько команд разделяй ;. Знака && и команды wmic здесь нет, zip делает Compress-Archive. Здесь же считай: суммы, строки и средние по файлу. Не для окон и не для ожидания ввода"),
             json!({"command":s("Команда"),"dir":s("Папка запуска, по умолчанию рабочая"),
                 "timeout":n("Секунд до прерывания, по умолчанию 120")}),
             &["command"],
@@ -503,20 +510,23 @@ fn schedule(a: &Args) -> Result<Step> {
         "list" => Step::List,
         "remove" => Step::Remove(a.id.need("id")?),
         "met" => Step::Met,
-        act => Step::Add(agenda::Order::parse(
-            &agenda::Words {
-                what: &a.what,
-                // В старых переписках вид дела стоит отдельно: do=add, kind=task.
-                kind: if ["", "add"].contains(&act) { &a.kind } else { act },
-                at: &a.at,
-                minutes: a.in_minutes.get("in_minutes")?.filter(|n| *n > 0),
-                repeat: &a.repeat,
-                every: a.every_minutes.get("every_minutes")?.filter(|n| *n > 0),
-                then: &a.pc_after,
-            },
-            chrono::Local::now(),
-        )?),
+        "" | "add" if a.kind.trim().is_empty() => planned(a, "task")?,
+        "" | "add" => planned(a, &a.kind)?,
+        act => planned(a, act)?,
     })
+}
+
+fn planned(a: &Args, kind: &str) -> Result<Step> {
+    let words = agenda::Words {
+        what: &a.what,
+        kind,
+        at: &a.at,
+        minutes: a.in_minutes.get("in_minutes")?.filter(|n| *n > 0),
+        repeat: &a.repeat,
+        every: a.every_minutes.get("every_minutes")?.filter(|n| *n > 0),
+        then: &a.pc_after,
+    };
+    Ok(Step::Add(agenda::Order::parse(&words, chrono::Local::now())?))
 }
 
 fn browse(a: Args) -> Result<Action> {
@@ -587,6 +597,7 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
             Tool::Recall { query: a.query, number }
         }
         SCHEDULE => Tool::Schedule(schedule(&a)?),
+        REMIND => Tool::Schedule(planned(&a, "remind")?),
         "web_search" => {
             anyhow::ensure!(!a.query.trim().is_empty(), "Не хватает поля query");
             Tool::Search { query: a.query }
@@ -1134,17 +1145,21 @@ mod tests {
                 assert!(get(name, args.clone()).is_err(), "без поля what делать нечего");
                 args["do"] = json!("list");
             }
+            if name == REMIND {
+                assert!(get(name, args.clone()).is_err(), "без времени напоминать некогда");
+                args["in_minutes"] = json!(5);
+            }
             get(name, args).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
         let count = |access: Access| schemas(&access, &[]).len();
-        assert_eq!(schemas(&access(Mode::Chat, false), &skills).len(), 3);
-        assert_eq!((count(access(Mode::Chat, false)), count(access(Mode::Chat, true))), (2, 5));
+        assert_eq!(schemas(&access(Mode::Chat, false), &skills).len(), 4);
+        assert_eq!((count(access(Mode::Chat, false)), count(access(Mode::Chat, true))), (3, 6));
         let whole = access(Mode::Ask, true);
         assert_eq!(count(Access { helpers: 0, ..whole }) + 1, count(whole));
         assert!(count(Access { windows: false, ..whole }) < count(whole) - 5);
         assert_eq!(count(Access { browser: false, ..whole }) + 1, count(whole));
         assert_eq!(count(Access { phone: false, ..whole }) + 1, count(whole));
-        assert_eq!(count(Access { recall: true, ..access(Mode::Chat, false) }), 3, "вспоминать можно и в разговоре");
+        assert_eq!(count(Access { recall: true, ..access(Mode::Chat, false) }), 4, "вспоминать можно и в разговоре");
     }
 
     #[test]
@@ -1189,27 +1204,31 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_is_made_by_one_word() {
-        let add = |args: Value| match get(SCHEDULE, args) {
+    fn a_reminder_and_a_task_for_later_are_different_tools() {
+        let made = |name: &str, args: Value| match get(name, args) {
             Ok(Tool::Schedule(Step::Add(order))) => order,
             other => panic!("{other:?}"),
         };
-        let tea = add(json!({"do":"remind_user","what":"чай","in_minutes":5}));
+        let add = |args: Value| made(SCHEDULE, args);
+        let tea = made(REMIND, json!({"what":"чай","in_minutes":5}));
         assert!(tea.remind && tea.then.is_none());
         let news = json!({"what":"новости","at":"09:00","repeat":"daily"});
+        assert!(made(REMIND, news.clone()).remind);
         let with = |more: Value| {
             let mut args = news.clone();
             args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
             add(args)
         };
-        let task = with(json!({"do":"assistant_does"}));
-        assert_eq!(with(json!({"do":"task"})), task);
+        let task = with(json!({"do":"task"}));
         assert!(!task.remind);
+        assert_eq!(with(json!({})), task);
         assert_eq!(with(json!({"do":"add","kind":"task"})), task, "так писали раньше");
         assert_eq!(with(json!({"do":"task","kind":"remind"})), task);
         assert_eq!(get(SCHEDULE, json!({"do":"met"})).unwrap(), Tool::Schedule(Step::Met));
         let wrong = get(SCHEDULE, json!({"do":"buy","what":"чай","in_minutes":5})).unwrap_err();
-        assert!(wrong.to_string().contains("Есть assistant_does, remind_user"), "{wrong}");
+        assert!(wrong.to_string().contains("Есть task, check"), "{wrong}");
+        let bare = add(json!({"do":"task","in_minutes":60,"pc_after":"shutdown"}));
+        assert!(bare.remind && bare.power().is_none(), "выключить и так умеет приложение: {bare:?}");
 
         let off = |args: Value| Tool::Schedule(Step::Add(add(args)));
         let game = off(json!({"do":"check","what":"скачалась ли игра","pc_after":"shutdown"}));

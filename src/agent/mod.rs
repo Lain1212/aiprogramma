@@ -404,7 +404,7 @@ impl Agent {
         }
         let unmade = self.unmade();
         self.skip_rest(chat, env, "Не выполнялось: пользователь дополнил задачу.");
-        goal::hint(chat, &unmade);
+        message.undone = unmade;
         message.added = true;
         chat.push(message);
         let Turn { id, granted, sites, guard, started, snapshot, target, window, trail, way, .. } =

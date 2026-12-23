@@ -130,6 +130,33 @@ fn a_short_task_gets_no_extra_questions() {
     assert!(b.quiet() && b.notice().is_empty() && !b.chat.goal.open);
 }
 
+#[test]
+fn a_program_opened_at_the_end_leaves_work_ahead() {
+    let mut b = Bench::new(Mode::Auto);
+    let (computer, asked, done) = Computer::fake();
+    b.agent.computer = computer;
+    let open = |b: &mut Bench| {
+        b.call("open_app", json!({"name":"блокнот"}));
+        asked.try_recv().unwrap();
+        done.send(computer::Event::Done(screen("Блокнот открыт"))).unwrap();
+        b.next_request();
+    };
+    b.say("Создай папку, открой блокнот и напиши привет");
+    b.write(1);
+    open(&mut b);
+    b.verdict("Блокнот открыт, введи текст", "написать привет", "more");
+    let body = (b.asked)().expect("работа идёт дальше");
+    assert!(last(&body).contains("написать привет"), "{}", last(&body));
+    b.write(2);
+    b.reply("Готово");
+    assert!(b.quiet());
+
+    b.say("Открой блокнот");
+    open(&mut b);
+    b.reply("Открыл");
+    assert!(b.quiet(), "просили только открыть");
+}
+
 fn files(names: std::ops::Range<usize>) -> Vec<(&'static str, Value)> {
     names.map(|i| ("write_file", json!({"path":format!("{i}.txt"),"content":"1"}))).collect()
 }

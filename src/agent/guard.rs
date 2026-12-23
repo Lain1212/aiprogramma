@@ -15,6 +15,8 @@ use std::{collections::HashSet, fmt, path::PathBuf, time::SystemTime};
 /// Столько раз за задачу модель может толкнуться в закрытую дверь.
 const PUSHES: usize = 3;
 const AGAIN: &str = "С урезанными правами эта команда уже не вышла";
+const TIGHT: &str = "\n[Команда шла с урезанными правами: менять можно только рабочую и временную папку. Если она меняет что-то в другом месте, повтори её без изменений, и пользователя спросят про обычные права.]";
+const SPENT: &str = "Не выполнялось: эта команда не вышла и с обычными правами, и с тех пор ничего не изменилось. Сделай то же другой командой или скажи пользователю, что мешает";
 
 /// Ответ команды, который агент разбирает сам, а не показывает модели.
 #[derive(Debug)]
@@ -52,6 +54,10 @@ pub(super) struct Guard {
     barred: HashSet<String>,
     /// Последняя команда, которая не вышла непонятно почему. С тех пор ничего не менялось.
     failed: Option<String>,
+    usual: bool,
+    spent: Option<String>,
+    unclear: bool,
+    told: bool,
     pushes: usize,
 }
 
@@ -76,6 +82,15 @@ impl Guard {
     /// Что-то поменялось, и та же команда теперь может выйти: в скрипте исправили ошибку.
     pub fn moved_on(&mut self) {
         self.failed = None;
+        self.spent = None;
+    }
+
+    pub fn ended(&mut self, failed: bool) -> &'static str {
+        if std::mem::take(&mut self.usual) && failed {
+            self.spent = self.tool.as_ref().and_then(Tool::command).map(str::to_owned);
+        }
+        let news = std::mem::take(&mut self.unclear) && !std::mem::replace(&mut self.told, true);
+        if news { TIGHT } else { "" }
     }
 
     fn refused(&self, command: &str) -> bool {
@@ -120,6 +135,7 @@ impl Agent {
             // Ошибку увидит модель. Повторит команду слово в слово — тогда и спросим про обычные права.
             Aside::Unclear => {
                 self.turn.guard.failed = tool.command().map(str::to_owned);
+                self.turn.guard.unclear = true;
                 self.completed(chat, env, output);
             }
             Aside::Barred(why) => {
@@ -153,7 +169,14 @@ impl Agent {
         }
         let Tool::Command { command, .. } = &tool else { return };
         let free = env.settings.mode == Mode::Auto || self.turn.granted;
-        match self.turn.guard.rights(command, free) {
+        let guard = &self.turn.guard;
+        if verdict.level < Level::Hidden && guard.refused(command) && guard.spent.as_ref() == Some(command) {
+            if !self.rejected(chat, env, &tool.title(), &anyhow::anyhow!(SPENT)) {
+                self.next(chat, env);
+            }
+            return;
+        }
+        match guard.rights(command, free) {
             Rights::Usual => self.perform(tool, None),
             Rights::Tight(folders) => self.perform(tool, Some(folders)),
             Rights::Ask => {
@@ -204,6 +227,7 @@ impl Agent {
 
     fn perform(&mut self, tool: Tool, cage: Option<Vec<PathBuf>>) {
         self.turn.smooth = false;
+        self.turn.guard.usual = cage.is_none();
         self.state = State::Working(tool.title());
         let verdict = &self.turn.guard.verdict;
         let looked = verdict.level == Level::Free;

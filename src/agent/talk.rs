@@ -248,6 +248,9 @@ impl Agent {
         self.learn(&reply);
         self.turn.doubt = false;
         for call in &mut reply.calls {
+            if let Some(whole) = unglued(&call.arguments) {
+                call.arguments = whole;
+            }
             if let Some(fixed) = names::restore(&chat.messages, &call.arguments) {
                 call.arguments = fixed;
             }
@@ -294,6 +297,20 @@ impl Agent {
         }
         self.finish(chat, None);
     }
+}
+
+fn unglued(arguments: &str) -> Option<String> {
+    const SEAM: &str = "\n</function>\n</tool_call>";
+    let mut given: Value = serde_json::from_str(arguments).ok()?;
+    let mut glued = false;
+    for value in given.as_object_mut()?.values_mut() {
+        let whole = value.as_str().and_then(|text| Some(text[..text.find(SEAM)?].to_owned()));
+        if let Some(whole) = whole {
+            *value = Value::String(whole);
+            glued = true;
+        }
+    }
+    glued.then(|| given.to_string())
 }
 
 fn reserve(ready: &Ready) -> usize {
