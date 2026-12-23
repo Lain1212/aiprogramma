@@ -1130,6 +1130,10 @@ mod tests {
                 assert!(get(name, args.clone()).is_err());
                 args["name"] = json!("текст");
             }
+            if name == SCHEDULE {
+                assert!(get(name, args.clone()).is_err(), "без поля what делать нечего");
+                args["do"] = json!("list");
+            }
             get(name, args).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
         let count = |access: Access| schemas(&access, &[]).len();

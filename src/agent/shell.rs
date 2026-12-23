@@ -378,9 +378,9 @@ mod tests {
         assert!(!quiet.failed && quiet.text.contains("Windows"), "{}", quiet.text);
         let loud = run("Get-Item C:\\нет", &dir, 60, &go, &How::default()).unwrap();
         assert!(loud.failed && loud.text.starts_with("Ошибка, код 1"), "{}", loud.text);
-        let short = run("'a', 'b' | Measure-Object -Line; [pscustomobject]@{Дерево='ёлка'}", &dir, 60, &go, &How::default());
+        let short = run("'ёлка', 'сосна' | Measure-Object -Line", &dir, 60, &go, &How::default());
         let short = short.unwrap();
-        assert!(!short.failed && short.text.contains("Lines") && short.text.contains("ёлка"), "{}", short.text);
+        assert!(!short.failed && short.text.contains("Lines") && short.text.contains(" 2"), "{}", short.text);
         let both = run("[pscustomobject]@{Дерево='ёлка'}; cmd /c exit 3", &dir, 60, &go, &How::default()).unwrap();
         assert!(both.text.contains("код 3") && both.text.contains("ёлка"), "{}", both.text);
         let work = dir.join(uuid::Uuid::new_v4().to_string());
