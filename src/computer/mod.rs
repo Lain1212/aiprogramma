@@ -350,32 +350,74 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(windows)]
+    fn live() -> Result<Worker> {
+        let exe = std::path::PathBuf::from(std::env::var("TEST_CUA_DRIVER")?);
+        Ok(Worker { driver: Some(Driver::connect(&exe, Arc::default())?), task: "t".into(), ..Default::default() })
+    }
+
+    #[cfg(windows)]
+    fn act(worker: &mut Worker, action: serde_json::Value) -> Result<Observation> {
+        let action: DesktopAction = serde_json::from_value(action)?;
+        let request = Request { action, approval: Approval::Once, task: "t".into(), harm: |_| None };
+        let start = std::time::Instant::now();
+        let result = worker.run(&request, &Arc::default());
+        println!("{:.1} с · {}", start.elapsed().as_secs_f32(), request.action.summary());
+        let Event::Done(seen) = result? else { anyhow::bail!("неожиданный вопрос") };
+        println!("{}\nкартинка: {}\n", seen.text, seen.image.is_some());
+        Ok(seen)
+    }
+
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "interactive Windows only, opens Notepad with a missing file"]
+    fn native_question_is_answered() -> Result<()> {
+        use anyhow::Context;
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("Вопрос {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir)?;
+        let file = dir.join("новый.txt");
+        let mut worker = live()?;
+        let mut notepad = std::process::Command::new("notepad").arg(&file).spawn()?;
+        crate::pointer::begin(true);
+        let mut question = None;
+        for _ in 0..100 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let driver = worker.driver.as_mut().context("нет драйвера")?;
+            let list = driver.call("list_windows", json!({"on_screen_only":true}))?;
+            let list = list["structuredContent"]["windows"].as_array().cloned().unwrap_or_default();
+            question = list.iter().find(|w| w["title"] == "Notepad").cloned();
+            if question.is_some() {
+                break;
+            }
+        }
+        let question = question.context("Блокнот не спросил про новый файл")?;
+        let seen = act(&mut worker, json!({"op":"inspect","window_id":question["window_id"]}))?;
+        let yes = seen.element_labels.iter().find(|(_, label)| label.to_lowercase().starts_with("button \"yes"));
+        let (index, _) = yes.context("не видно кнопки")?;
+        let done = act(&mut worker, json!({"op":"click","window_id":seen.window,"snapshot_id":seen.snapshot_id,
+            "element_index":index}))?;
+        crate::pointer::begin(false);
+        let _ = notepad.kill();
+        ensure!(done.moved && file.is_file(), "кнопка не нажалась");
+        Ok(())
+    }
+
     #[test]
     #[cfg(windows)]
     #[ignore = "interactive Windows only, types into a new Notepad window and saves a file"]
     fn native_notepad_saves_a_file() -> Result<()> {
-        use anyhow::{Context, bail};
+        use anyhow::Context;
         let dir = std::env::temp_dir().join(format!("СИСЮЛИ {}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir)?;
         let file = dir.join("СИСЮЛИ.txt");
-        let exe = std::path::PathBuf::from(std::env::var("TEST_CUA_DRIVER")?);
-        let worker = std::cell::RefCell::new(Worker {
-            driver: Some(Driver::connect(&exe, Arc::default())?),
-            task: "t".into(),
-            ..Default::default()
-        });
+        let worker = std::cell::RefCell::new(live()?);
         let mut total = 0.;
         let mut step = |action: serde_json::Value| -> Result<Observation> {
-            let action: DesktopAction = serde_json::from_value(action)?;
-            let request = Request { action, approval: Approval::Once, task: "t".into(), harm: |_| None };
             let start = std::time::Instant::now();
-            let result = worker.borrow_mut().run(&request, &Arc::default());
-            let time = start.elapsed().as_secs_f32();
-            total += time;
-            println!("{time:.1} с · {}", request.action.summary());
-            let Event::Done(seen) = result? else { bail!("неожиданный вопрос") };
-            println!("{}\nкартинка: {}\n", seen.text, seen.image.is_some());
-            Ok(seen)
+            let seen = act(&mut worker.borrow_mut(), action);
+            total += start.elapsed().as_secs_f32();
+            seen
         };
         use serde_json::json;
         crate::pointer::begin(true);

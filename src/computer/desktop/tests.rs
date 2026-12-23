@@ -289,6 +289,20 @@ fn a_menu_opens_with_a_real_click() {
 }
 
 #[test]
+fn a_windows_question_is_answered_with_the_mouse() {
+    let mut driver = TestDriver::new("");
+    for state in &mut driver.states {
+        state["window_surface"] = json!({"class":"#32770"});
+    }
+    let mut desktop = driver.inspect();
+    let click = action(json!({"op":"click","element_index":13,"window_id":87,
+        "snapshot_id":desktop.last.as_ref().unwrap().id}));
+    desktop.run(&mut driver, &click).unwrap();
+    let sent = driver.calls.iter().find(|(name, _)| name == "click").unwrap();
+    assert_eq!(sent.1["delivery_mode"], "foreground");
+}
+
+#[test]
 fn a_press_the_window_did_not_hear_is_repeated_with_the_mouse() {
     let mut driver = TestDriver::new("");
     let mut desktop = driver.inspect();

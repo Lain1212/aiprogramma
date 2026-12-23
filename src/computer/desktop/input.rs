@@ -239,8 +239,9 @@ fn needs_front(action: &DesktopAction, now: &Snapshot) -> bool {
     match action {
         PressKey { .. } | TypeText { element_index: None, .. } => true,
         Click { element_index: Some(i), .. } if !action.advanced() => {
-            now.element(*i).is_some_and(|e| role(e, "MenuItem"))
-                && now.elements.iter().any(|e| role(e, "MenuBar"))
+            let question = now.surface["window_surface"]["class"] == "#32770";
+            let menu = || now.elements.iter().any(|e| role(e, "MenuBar"));
+            now.element(*i).is_some_and(|e| role(e, "Button") && question || role(e, "MenuItem") && menu())
         }
         _ => action.advanced(),
     }
