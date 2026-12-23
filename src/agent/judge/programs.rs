@@ -5,6 +5,7 @@ use super::{
     value::{ANY, CODE, NAME, Place, Value, WEB, holed},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use std::path::Path;
 
 pub const STEER: &str = "Даст другим программам управлять браузером";
 pub const LOSES: &str = "Сотрёт правки, которые не вернуть";
@@ -257,7 +258,7 @@ impl Facts<'_> {
         let Place::File(spot) = self.place(name, true) else { return false };
         let path = spot.path.to_string_lossy().to_lowercase();
         let mut roots: Vec<_> = ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)"].into_iter().filter_map(std::env::var_os).collect();
-        roots.extend(std::env::var_os("LOCALAPPDATA").map(|local| std::path::Path::new(&local).join("Programs").into_os_string()));
+        roots.extend(std::env::var_os("LOCALAPPDATA").map(|local| Path::new(&local).join("Programs").into_os_string()));
         roots.iter().any(|root| path.starts_with(&(root.to_string_lossy().to_lowercase() + "\\")))
     }
 

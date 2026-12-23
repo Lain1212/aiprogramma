@@ -277,6 +277,9 @@ pub fn list(path: &Path, find: &str, text: &str, cancel: &AtomicBool) -> Result<
     if by_name {
         let _ = writeln!(out, "Внутри файлов «{text}» нет, это совпадения в именах:");
     }
+    if rows.is_empty() && !find.is_empty() && text.is_empty() {
+        out.push_str("Файлов с таким именем нет. Слова внутри файлов ищет поле text.\n");
+    }
     for (i, (file, name, bytes, inside)) in rows.iter().enumerate() {
         if i == 300 || out.len() > MAX_CHARS {
             out.push_str("[список сокращён, уточни find]");
@@ -446,6 +449,8 @@ mod tests {
         let found = look("tmp");
         assert!(found.contains("найдено: 1\n") && found.contains("в именах") && found.contains("б.tmp"), "{found}");
         assert!(look("нигде").contains("найдено: 0\n"));
+        let named = |find: &str| list(&dir, find, "", &AtomicBool::new(false)).unwrap().text;
+        assert!(named("нигде").contains("ищет поле text"));
         fs::write(dir.join("а.txt"), "убрать все tmp").unwrap();
         let found = look("tmp");
         assert!(found.contains("а.txt") && !found.contains("б.tmp"), "{found}");

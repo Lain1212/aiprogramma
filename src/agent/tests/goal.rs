@@ -94,7 +94,7 @@ fn the_question_about_the_goal_keeps_the_same_tools() {
     assert!(body["tools"].to_string().contains("unity__echo"));
     b.reply("Готово");
     let question = (b.asked)().expect("вопрос о цели");
-    assert!(asks(&question, "verdict") && asks(&question, "last"));
+    assert!(asks(&question, "verdict") && asks(&question, "next"));
     assert!(last(&question).contains("сколько плохих."), "просьба нужна целиком: {}", last(&question));
     assert_eq!(question["tools"], body["tools"]);
 }
