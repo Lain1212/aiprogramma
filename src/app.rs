@@ -1,6 +1,7 @@
 mod composer;
 mod diff;
 mod header;
+mod line;
 mod markdown;
 mod models;
 mod phone;
@@ -21,13 +22,13 @@ mod voice;
 mod welcome;
 
 use crate::{
-    front::{Front, Opened, Screen},
+    front::{Front, Opened, Screen, Shape},
     hub::{self, Bell, Hub, Place, Sent, Shared},
     images,
     jobs::Jobs,
     monitor::{ResourceMonitor, ResourceSnapshot},
     platform, presence,
-    storage::{ChatThread, Look, Project},
+    storage::{AppSettings, Look, Project},
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -37,6 +38,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub use line::open_line;
 use picks::Pick;
 
 const ICON: &[u8] = include_bytes!("../assets/icon.png");
@@ -52,10 +54,7 @@ pub fn open(hub: &Shared, bell: &Bell, front: &Front, small: bool) -> eframe::Re
             .with_inner_size([1120., 780.])
             .with_min_inner_size([640., 480.]),
         #[cfg(all(test, windows))]
-        event_loop_builder: Some(Box::new(|builder| {
-            // Проверки идут не на главном потоке.
-            winit::platform::windows::EventLoopBuilderExtWindows::with_any_thread(builder, true);
-        })),
+        event_loop_builder: anywhere(),
         ..Default::default()
     };
     eframe::run_native(
@@ -67,10 +66,25 @@ pub fn open(hub: &Shared, bell: &Bell, front: &Front, small: bool) -> eframe::Re
             if small {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }
-            let opened = front.open(Shown(ctx.clone()));
-            Ok(Box::new(Window { app, hub: hub.clone(), bell: bell.clone(), _opened: opened }))
+            let opened = front.open(Shape::Window, Shown(ctx.clone()));
+            let strip = line::Strip::default();
+            Ok(Box::new(Window { app, strip, hub: hub.clone(), bell: bell.clone(), _opened: opened }))
         }),
     )
+}
+
+/// Проверки идут не на главном потоке.
+#[cfg(all(test, windows))]
+fn anywhere() -> Option<eframe::EventLoopBuilderHook> {
+    Some(Box::new(|builder| {
+        winit::platform::windows::EventLoopBuilderExtWindows::with_any_thread(builder, true);
+    }))
+}
+
+fn dress(ctx: &egui::Context, settings: &AppSettings) {
+    theme::install(ctx);
+    theme::apply(ctx, settings.look);
+    ctx.set_zoom_factor(settings.zoom as f32 / 100.);
 }
 
 struct Shown(egui::Context);
@@ -94,6 +108,7 @@ impl Screen for Shown {
 
 struct Window {
     app: App,
+    strip: line::Strip,
     hub: Shared,
     bell: Bell,
     _opened: Opened,
@@ -101,7 +116,13 @@ struct Window {
 
 impl eframe::App for Window {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        self.app.frame(&mut hub::lock(&self.hub), ctx);
+        let mut hub = hub::lock(&self.hub);
+        self.app.frame(&mut hub, ctx);
+        if hub.line.is_some() {
+            let id = egui::ViewportId::from_hash_of("line");
+            ctx.show_viewport_immediate(id, line::builder(), |ctx, _| self.strip.show(&mut hub, ctx));
+        }
+        drop(hub);
         self.bell.nudge();
     }
 }
@@ -204,10 +225,8 @@ fn brand(ctx: &egui::Context) -> Option<egui::TextureHandle> {
 
 impl App {
     pub fn new(ctx: &egui::Context, hub: &Hub) -> Self {
-        theme::install(ctx);
         let settings = &hub.desk.settings;
-        theme::apply(ctx, settings.look);
-        ctx.set_zoom_factor(settings.zoom as f32 / 100.);
+        dress(ctx, settings);
         let mut monitor = ResourceMonitor::new();
         let usage = monitor.sample();
         let wake = ctx.clone();
@@ -256,18 +275,10 @@ impl App {
         }
     }
 
-    fn open_chat(&mut self, hub: &mut Hub, chat: ChatThread) {
-        hub.open_chat(chat);
-        self.show_chat();
-    }
-
     /// Открывает чат по номеру, если он ещё есть.
     fn visit(&mut self, hub: &mut Hub, id: &str) {
-        if let Some(at) = hub.desk.chats.iter().position(|chat| chat.id == id) {
-            let chat = hub.desk.chats.remove(at);
-            return self.open_chat(hub, chat);
-        }
-        if hub.desk.current.id == id {
+        if hub.desk.chat(id).is_some() {
+            hub.show_chat(id);
             self.show_chat();
         }
     }

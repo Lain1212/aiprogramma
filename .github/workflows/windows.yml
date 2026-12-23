@@ -132,7 +132,7 @@ jobs:
           if ((Get-FileHash mesa.7z).Hash -ne 'C84F03AB5732298821E9D72C9D459F5301A1F1A98CE9A195F0E5FABFC8056D08') { throw 'Другой драйвер' }
           7z e mesa.7z x64/opengl32.dll x64/libgallium_wgl.dll | Out-Null
           $env:GALLIUM_DRIVER = 'llvmpipe'
-          $test = Start-Process ./tests.exe 'native_window_closes native_icon_near --ignored --nocapture --test-threads 1' -NoNewWindow -PassThru
+          $test = Start-Process ./tests.exe 'native_window_closes native_icon_near native_selection_is --ignored --nocapture --test-threads 1' -NoNewWindow -PassThru
           $null = $test.Handle
           $test.WaitForExit()
           if ($test.ExitCode -ne 0) { throw 'Failed' }

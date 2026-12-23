@@ -77,7 +77,8 @@ pub struct AppSettings {
     pub zoom: u32,
     pub stats: bool,
     pub flash: bool,
-    pub summon: bool,
+    /// Строка поверх любой программы.
+    pub line: bool,
     /// Работать и тогда, когда окно закрыто.
     pub stay: bool,
     /// Уже рассказали, где искать программу без окна.
@@ -118,7 +119,7 @@ impl Default for AppSettings {
             zoom: 100,
             stats: true,
             flash: true,
-            summon: false,
+            line: true,
             stay: true,
             stay_told: false,
             phone: false,
@@ -244,6 +245,9 @@ pub struct ChatMessage {
     pub added: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub spoken: bool,
+    /// Спросили из строки поверх чужой программы.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quick: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planned: Option<Planned>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -267,6 +271,7 @@ impl ChatMessage {
             images: Vec::new(),
             added: false,
             spoken: false,
+            quick: false,
             planned: None,
             notice: None,
             took: 0.,

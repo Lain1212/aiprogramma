@@ -10,7 +10,15 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wish {
     Window,
+    Line,
     Exit,
+}
+
+/// Что открыто: большое окно или строка поверх чужой программы.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Window,
+    Line,
 }
 
 /// То, что открыто на экране.
@@ -27,7 +35,7 @@ pub struct Front(Arc<Inner>);
 #[derive(Default)]
 struct Inner {
     wishes: Mutex<VecDeque<Wish>>,
-    screen: Mutex<Option<Box<dyn Screen>>>,
+    screen: Mutex<Option<(Shape, Box<dyn Screen>)>>,
     tray: Mutex<Option<Tray>>,
     waiter: Waiter,
 }
@@ -48,10 +56,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Front {
     /// Просит с любого потока. Окно, которое уже открыто, просто выйдет вперёд.
     pub fn ask(&self, wish: Wish) {
-        if let Some(screen) = &*lock(&self.0.screen) {
-            match wish {
-                Wish::Window => return presence::raise(),
-                Wish::Exit => screen.close(),
+        if let Some((shape, screen)) = &*lock(&self.0.screen) {
+            match (wish, shape) {
+                (Wish::Window, Shape::Window) => return presence::raise(),
+                // Строка сама появится рядом с окном или уже на экране.
+                (Wish::Line, _) => return screen.repaint(),
+                (Wish::Window, Shape::Line) | (Wish::Exit, _) => screen.close(),
             }
         }
         lock(&self.0.wishes).push_back(wish);
@@ -69,9 +79,10 @@ impl Front {
         }
     }
 
-    pub fn open(&self, screen: impl Screen + 'static) -> Opened {
-        *lock(&self.0.screen) = Some(Box::new(screen));
-        lock(&self.0.wishes).retain(|wish| *wish != Wish::Window);
+    pub fn open(&self, shape: Shape, screen: impl Screen + 'static) -> Opened {
+        *lock(&self.0.screen) = Some((shape, Box::new(screen)));
+        let done = |wish: &Wish| *wish == Wish::Line || (*wish == Wish::Window && shape == Shape::Window);
+        lock(&self.0.wishes).retain(|wish| !done(wish));
         Opened(self.clone())
     }
 
@@ -79,13 +90,8 @@ impl Front {
         lock(&self.0.screen).is_some()
     }
 
-    /// Вызывает окно или убирает его, если оно уже впереди.
-    pub fn toggle(&self) {
-        if self.opened() { presence::toggle() } else { self.ask(Wish::Window) }
-    }
-
     pub fn repaint(&self) {
-        if let Some(screen) = &*lock(&self.0.screen) {
+        if let Some((_, screen)) = &*lock(&self.0.screen) {
             screen.repaint();
         }
     }
@@ -93,15 +99,15 @@ impl Front {
     /// Сообщает, что помощник закончил или спрашивает.
     pub fn tell(&self, title: &str, text: &str) {
         match (&*lock(&self.0.screen), &*lock(&self.0.tray)) {
-            (Some(screen), _) => screen.flash(),
-            (None, Some(tray)) => tray.tell(title, text),
-            (None, None) => (),
+            (Some((Shape::Window, screen)), _) => screen.flash(),
+            (_, Some(tray)) => tray.tell(title, text),
+            (_, None) => (),
         }
     }
 
     /// То, что нельзя пропустить: подсказка у часов появится, даже если окно открыто.
     pub fn announce(&self, title: &str, text: &str) {
-        if let Some(screen) = &*lock(&self.0.screen) {
+        if let Some((_, screen)) = &*lock(&self.0.screen) {
             screen.flash();
         }
         if let Some(tray) = &*lock(&self.0.tray) {
@@ -167,7 +173,7 @@ mod tests {
         front.ask(Wish::Window);
         assert_eq!(front.next(), Wish::Window);
         let fake = Fake::default();
-        let opened = front.open(fake.clone());
+        let opened = front.open(Shape::Window, fake.clone());
         front.repaint();
         front.tell("Готово", "");
         front.ask(Wish::Exit);
@@ -184,5 +190,23 @@ mod tests {
         });
         assert_eq!(front.next(), Wish::Window);
         asker.join().unwrap();
+    }
+
+    #[test]
+    fn the_line_gives_way_to_the_window() {
+        let front = Front::default();
+        front.ask(Wish::Line);
+        assert_eq!(front.next(), Wish::Line);
+        let fake = Fake::default();
+        let opened = front.open(Shape::Line, fake.clone());
+        front.ask(Wish::Line);
+        front.ask(Wish::Window);
+        assert_eq!(fake.0[1].load(Ordering::Relaxed), 1, "строка уступает место");
+        drop(opened);
+        assert_eq!(front.next(), Wish::Window);
+        let _opened = front.open(Shape::Window, fake.clone());
+        front.ask(Wish::Line);
+        assert_eq!(fake.0[0].load(Ordering::Relaxed), 2, "строка появится рядом с окном");
+        assert!(lock(&front.0.wishes).is_empty());
     }
 }

@@ -255,7 +255,9 @@ fn one_answer_can_hold_a_plan_for_a_window() {
 fn chat_mode_never_touches_the_computer() {
     let mut b = Bench::new(Mode::Chat);
     let body = b.say("Привет");
-    assert_eq!(body["tools"].as_array().unwrap().len(), 1);
+    let tools = body["tools"].as_array().unwrap().iter();
+    let names: Vec<_> = tools.map(|t| t["function"]["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["remember", kinds::SCHEDULE]);
     b.call("run_command", json!({"command":"echo 1"}));
     b.next_request();
     assert_eq!(b.results()[0].0, Outcome::Failed);
@@ -772,7 +774,7 @@ fn a_skill_is_offered_and_read_without_a_question() {
 fn a_skill_can_be_called_by_name() {
     let mut b = skilled(Mode::Chat);
     let body = b.say("/pdf собери отчёт");
-    assert_eq!(body["tools"].as_array().unwrap().len(), 2);
+    assert!(body["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == kinds::SKILL));
     let messages = body["messages"].as_array().unwrap();
     let roles: Vec<_> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
     assert_eq!(roles, ["system", "user", "assistant", "tool"]);

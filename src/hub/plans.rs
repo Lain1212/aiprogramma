@@ -51,7 +51,7 @@ fn how(agent: &Agent, answer: Option<&ChatMessage>) -> How {
 impl Hub {
     /// Делает то, чему пришло время. Возвращает, когда заглянуть снова.
     pub(super) fn keep_time(&mut self) -> Option<Duration> {
-        let quiet = |kind| matches!(kind, Kind::Door | Kind::Power);
+        let quiet = |kind| matches!(kind, Kind::Door | Kind::Power | Kind::Paste);
         self.desk.agent.agenda.loading = self.jobs.find(|kind| !quiet(kind)).is_some();
         self.wind_up();
         let now = Utc::now();

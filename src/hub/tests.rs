@@ -89,6 +89,9 @@ fn the_user_is_told_once() {
 fn nothing_the_user_wrote_is_lost() {
     let mut room = Room::new();
     room.write("первое");
+    // Начатый ответ помощник договорит и только потом прочтёт дополнение.
+    room.out.send(Event::Delta(Delta::Text("Отвечаю".into())));
+    room.hub.turn();
     assert_eq!(room.write("и второе"), Sent::Added);
     room.hub.draft.text = "черновик".into();
     room.hub.halt("Остановлено");
@@ -117,6 +120,30 @@ fn a_model_that_arrives_during_a_task_does_not_break_it() {
     }
     assert_eq!(room.hub.desk.settings.model_path, "m.gguf");
     assert!(!room.hub.desk.agent.idle() && room.hub.notice.is_some());
+}
+
+#[test]
+fn a_question_about_a_selection_gets_its_own_chat() {
+    let mut room = Room::new();
+    let grabbed = Grabbed { text: "Hello".into(), program: "Почта".into(), window: 7, ..Grabbed::default() };
+    room.hub.call_line(grabbed.clone());
+    room.hub.ask_line("переведи");
+    let chat = room.hub.line.as_ref().unwrap().chat.clone().unwrap();
+    assert!(room.hub.line_works() && chat != room.hub.desk.current.id);
+    let asked = room.hub.desk.chat(&chat).unwrap().messages[0].clone();
+    assert!(asked.quick && asked.content.starts_with("переведи") && asked.content.ends_with("«Почта»:\nHello"));
+    room.hub.turn();
+    reply(&room.out, "Привет");
+    assert_eq!(room.hub.turn().told, None, "ответ уже перед глазами");
+    assert_eq!(room.hub.line_answer().unwrap().content, "Привет");
+    room.hub.ask_line("а теперь на французский");
+    assert!(room.hub.line_works());
+    room.hub.stop_line();
+    room.hub.expand_line();
+    assert!(room.hub.line.is_none() && room.hub.desk.current.id == chat);
+    room.hub.call_line(grabbed);
+    room.hub.call_line(Grabbed::default());
+    assert!(room.hub.line.is_none(), "второе нажатие убирает строку");
 }
 
 #[test]
@@ -156,10 +183,9 @@ fn a_check_is_quiet_until_it_is_met_and_then_the_computer_may_leave() {
     let chat = room.hub.desk.agent.chat_id.clone();
     reply(&room.out, "Ещё нет");
     assert_eq!(room.hub.turn().told, None);
-    assert!(room.hub.plans.leaving.is_none() && room.hub.desk.chat(&chat).is_some());
+    assert!(room.hub.desk.agent.idle() && room.hub.plans.leaving.is_none());
     let plan = room.hub.desk.agent.agenda.plans()[0].clone();
     assert_eq!((plan.chat.as_str(), plan.runs, plan.on), (chat.as_str(), 1, true));
-
 }
 
 #[test]

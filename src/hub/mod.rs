@@ -1,6 +1,7 @@
 //! Помощник целиком: чаты, модель, голос, телефон и загрузки. Живёт в своём потоке и не зависит от
 //! окна: окно только показывает его и передаёт просьбы.
 mod bell;
+mod line;
 mod link;
 mod loads;
 mod plans;
@@ -9,6 +10,7 @@ mod talk;
 mod tests;
 
 pub use bell::Bell;
+pub use line::Line;
 pub use loads::Kind;
 pub use plans::{Plans, SNOOZE};
 pub use talk::{Talk, key_name};
@@ -24,14 +26,20 @@ use crate::{
     phone::Phone,
     platform,
     plugins::{self, Plugin},
-    presence::{Choice, Hotkey, Keys},
+    presence::{
+        Choice, Hotkey, Keys,
+        grab::{self, Grabbed},
+    },
     storage::{AppSettings, ChatMessage, ChatThread, Role},
     text, update,
 };
 use anyhow::{Result, ensure};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        mpsc::{self, Receiver, Sender},
+    },
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -90,6 +98,8 @@ pub struct Hub {
     pub talk: Talk,
     pub jobs: Jobs<Kind>,
     pub plans: Plans,
+    /// Строка поверх чужой программы, пока она на экране.
+    pub line: Option<Line>,
     pub plugins: Vec<Plugin>,
     pub update: update::Check,
     /// Скачанная новая версия, которую осталось запустить.
@@ -102,6 +112,8 @@ pub struct Hub {
     pub dragging: bool,
     saved: AppSettings,
     summon: Option<Hotkey>,
+    /// Нажатия клавиш строки и то, что было выделено в этот момент.
+    calls: (Sender<Grabbed>, Receiver<Grabbed>),
     /// Модель, которую просили скачать последней: её и включать.
     wanted: Option<Kind>,
     told: bool,
@@ -170,6 +182,7 @@ impl Hub {
             talk,
             jobs: Jobs::new(wake),
             plans: Plans::default(),
+            line: None,
             plugins: Vec::new(),
             update: update::Check::default(),
             fresh: None,
@@ -180,6 +193,7 @@ impl Hub {
             phone: phone.ok(),
             dragging: false,
             summon: None,
+            calls: mpsc::channel(),
             wanted: None,
             told: true,
             awake: false,
@@ -212,6 +226,9 @@ impl Hub {
     pub fn turn(&mut self) -> Turn {
         self.collect();
         self.serve_phone();
+        while let Ok(grabbed) = self.calls.1.try_recv() {
+            self.call_line(grabbed);
+        }
         let ticked = self.desk.tick();
         let mut changed = !matches!(ticked, Ok(false));
         self.report(|_| ticked.map(drop));
@@ -253,13 +270,13 @@ impl Hub {
         let old = std::mem::replace(&mut self.saved, self.desk.settings.clone());
         let new = &self.saved;
         let engine = (new.context, new.gentle) != (old.context, old.gentle);
-        let (summon, phone) = (new.summon != old.summon, new.phone != old.phone);
+        let (line, phone) = (new.line != old.line, new.phone != old.phone);
         let (voice, stay) = (new.voice != old.voice, new.stay != old.stay);
         if engine && self.desk.agent.host.running() {
             self.halt("Настройки модели изменились");
             self.desk.agent.host.stop();
         }
-        if summon {
+        if line {
             self.listen();
         }
         if phone {
@@ -279,12 +296,17 @@ impl Hub {
 
     fn listen(&mut self) {
         self.summon = None;
-        if self.desk.settings.summon {
-            let front = self.front.clone();
-            self.summon = Hotkey::register(Keys::SUMMON, move || front.toggle());
+        if self.desk.settings.line {
+            let (calls, bell) = (self.calls.0.clone(), self.bell.clone());
+            self.summon = Hotkey::register(Keys::SUMMON, move || {
+                let _ = calls.send(grab::grab());
+                bell.ring();
+            });
             if self.summon.is_none() {
-                self.desk.settings.summon = false;
-                self.notice = Some("Ctrl+Alt+Пробел уже занято другой программой".into());
+                self.desk.settings.line = false;
+                self.notice = Some(
+                    "Строка поверх программ выключена: Ctrl+Alt+Пробел занято другой программой".into(),
+                );
             }
         }
     }
@@ -293,9 +315,12 @@ impl Hub {
     fn tell(&mut self) -> Option<Told> {
         let asks = matches!(self.desk.agent.state, State::Asking(_));
         let waits = asks || self.desk.agent.idle();
-        let news = waits && !std::mem::replace(&mut self.told, waits);
+        let before = std::mem::replace(&mut self.told, waits);
+        let news = waits && !before;
         let stopped = !asks && self.desk.agent.stopped;
-        if !news || stopped || !self.desk.settings.flash {
+        let line = self.line.as_ref().and_then(|line| line.chat.as_deref());
+        let seen = line == Some(self.desk.agent.chat_id.as_str());
+        if !news || stopped || seen || !self.desk.settings.flash {
             return None;
         }
         if let State::Asking(question) = &self.desk.agent.state {

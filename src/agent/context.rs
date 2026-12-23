@@ -20,6 +20,8 @@ const ADDED: &str = "[Пользователь дописал это, пока �
 
 const SPOKEN: &str = "[Сказано голосом, ответ прозвучит вслух. Ответь одной-тремя короткими фразами, без списков, таблиц и ссылок, если о них не просили. Слова могли распознаться неточно.]";
 
+const QUICK: &str = "[Спросили из строки поверх другой программы. Отвечай кратко. Если просят перевести, исправить или написать текст, верни только готовый текст, без вступления, кавычек и пояснений: его вставят на место выделенного.]";
+
 fn planned(planned: Planned) -> &'static str {
     match planned {
         Planned::Task => {
@@ -132,6 +134,9 @@ impl Window {
                     let mut text = crate::text::clip_middle(&m.content, longest);
                     if m.spoken {
                         text = format!("{SPOKEN}\n\n{text}");
+                    }
+                    if m.quick {
+                        text = format!("{QUICK}\n\n{text}");
                     }
                     if let Some(kind) = m.planned {
                         text = format!("{}\n\n{text}", planned(kind));

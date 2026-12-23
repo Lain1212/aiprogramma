@@ -40,15 +40,21 @@ pub fn run() -> Result<()> {
 
 /// Открывает окно, когда его просят. Заканчивается вместе с программой.
 fn show(hub: &Shared, bell: &Bell, front: &Front, mut small: bool) -> Result<()> {
-    while front.next() == Wish::Window {
-        app::open(hub, bell, front, small).map_err(|e| anyhow::anyhow!("Окно не открылось: {e}"))?;
-        small = false;
-        if !front.stays() {
-            break;
+    let trouble = |e: eframe::Error| anyhow::anyhow!("Окно не открылось: {e}");
+    loop {
+        match front.next() {
+            Wish::Exit => return Ok(()),
+            Wish::Line => app::open_line(hub, bell, front).map_err(trouble)?,
+            Wish::Window => {
+                app::open(hub, bell, front, small).map_err(trouble)?;
+                small = false;
+                if !front.stays() {
+                    return Ok(());
+                }
+                hub::lock(hub).stayed();
+            }
         }
-        hub::lock(hub).stayed();
     }
-    Ok(())
 }
 
 fn settle(front: &Front, home: &Path, hub: &Shared) {
@@ -85,7 +91,10 @@ mod tests {
         thread,
         time::{Duration, Instant},
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE};
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE},
+    };
 
     fn wait(what: &str, ready: impl Fn() -> bool) {
         let start = Instant::now();
@@ -96,10 +105,15 @@ mod tests {
         println!("ИТОГ {what}: {} мс", start.elapsed().as_millis());
     }
 
+    fn find(title: &str) -> HWND {
+        let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        // SAFETY: строка завершена нулём.
+        unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) }
+    }
+
     fn close() {
-        let title: Vec<u16> = presence::TITLE.encode_utf16().chain([0]).collect();
-        // SAFETY: строка завершена нулём, сообщение уходит в окно этой проверки.
-        unsafe { PostMessageW(FindWindowW(std::ptr::null(), title.as_ptr()), WM_CLOSE, 0, 0) };
+        // SAFETY: сообщение уходит в окно этой проверки.
+        unsafe { PostMessageW(find(presence::TITLE), WM_CLOSE, 0, 0) };
     }
 
     #[test]
@@ -125,9 +139,26 @@ mod tests {
                 thread::sleep(Duration::from_millis(300));
                 assert_eq!(hub::lock(&inside).draft.text, format!("черновик {round}"));
                 assert!(hub::lock(&inside).desk.settings.stay_told);
-                outside.toggle();
+                outside.ask(Wish::Window);
             }
             wait("окно вернулось", || outside.opened());
+            let line = || {
+                hub::lock(&inside).line = Some(hub::Line::default());
+                outside.ask(Wish::Line);
+            };
+            line();
+            wait("строка появилась рядом с окном", || !find(presence::LINE).is_null());
+            hub::lock(&inside).close_line();
+            outside.repaint();
+            wait("строка ушла", || find(presence::LINE).is_null());
+            assert!(outside.opened(), "окно осталось");
+            close();
+            wait("окно закрылось", || !outside.opened());
+            line();
+            wait("строка появилась без окна", || !find(presence::LINE).is_null());
+            assert!(find(presence::TITLE).is_null());
+            hub::lock(&inside).expand_line();
+            wait("строка стала окном", || !find(presence::TITLE).is_null());
             outside.ask(Wish::Exit);
         });
         show(&hub, &bell, &front, false).unwrap();

@@ -1,4 +1,5 @@
 //! Место программы в системе: одна копия, клавиши из любой программы, автозапуск и значок у часов.
+pub mod grab;
 #[cfg(windows)]
 mod tray;
 
@@ -10,6 +11,8 @@ use std::{
 };
 
 pub const TITLE: &str = "LocalPC Agent";
+/// Заголовок окошка строки: по нему его находит система.
+pub const LINE: &str = "LocalPC Agent: строка";
 pub const QUIET: &str = "--quiet";
 
 /// Что выбрали в меню значка у часов.
@@ -68,6 +71,7 @@ mod imp {
     };
     use windows_sys::Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, HWND},
+        Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute},
         System::{Registry::*, Threading::GetCurrentThreadId},
         UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     };
@@ -80,15 +84,15 @@ mod imp {
         text.encode_utf16().chain([0]).collect()
     }
 
-    fn window() -> HWND {
-        let (class, title) = (wide("Window Class"), wide(TITLE));
+    fn find(title: &str) -> HWND {
+        let (class, title) = (wide("Window Class"), wide(title));
         // SAFETY: строки завершены нулём и живут до конца вызова.
         unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) }
     }
 
     /// Выводит окно программы вперёд.
     pub fn raise() {
-        let window = window();
+        let window = find(TITLE);
         // SAFETY: несуществующее окно эти функции просто не находят.
         unsafe {
             if IsIconic(window) != 0 {
@@ -98,16 +102,12 @@ mod imp {
         }
     }
 
-    pub fn toggle() {
-        let window = window();
-        // SAFETY: см. raise.
-        unsafe {
-            if !window.is_null() && GetForegroundWindow() == window {
-                ShowWindow(window, SW_MINIMIZE);
-                return;
-            }
-        }
-        raise();
+    /// Скругляет углы окна без рамки. Windows 10 так не умеет, и там они останутся прямыми.
+    pub fn round(title: &str) {
+        let (what, how) = (DWMWA_WINDOW_CORNER_PREFERENCE as u32, DWMWCP_ROUND);
+        let bytes = size_of_val(&how) as u32;
+        // SAFETY: размер значения передан вместе с ним, несуществующее окно ничего не меняет.
+        unsafe { DwmSetWindowAttribute(find(title), what, (&raw const how).cast(), bytes) };
     }
 
     /// Главный поток ждёт, не переставая отвечать системе. После первого окна на нём остаётся
@@ -279,7 +279,7 @@ mod imp {
     }
     pub fn call(_: &Path) {}
     pub fn raise() {}
-    pub fn toggle() {}
+    pub fn round(_: &str) {}
     pub fn autostart() -> bool {
         false
     }

@@ -23,6 +23,8 @@ pub enum Kind {
     Door,
     /// Выключение или сон компьютера.
     Power,
+    /// Ответ вставляется в чужую программу.
+    Paste,
 }
 
 impl Hub {
@@ -134,7 +136,7 @@ impl Hub {
                 self.talk.installed = true;
                 self.tune_voice();
             }
-            (_, None) | (Kind::Door | Kind::Power, _) => (),
+            (_, None) | (Kind::Door | Kind::Power | Kind::Paste, _) => (),
         }
     }
 }
