@@ -14,6 +14,7 @@ use crate::{
 use serde_json::Value;
 use std::{path::PathBuf, thread, time::Duration};
 
+mod falls;
 mod goal;
 
 struct Bench {
@@ -1107,25 +1108,6 @@ fn helpers_open_only_addresses_that_were_found() {
     b.reply(&format!("Подробнее: {url}"));
     (b.asked)().unwrap();
     assert!(b.results()[0].1.contains(url) && !given(&b.chat.messages, url));
-}
-
-#[test]
-fn a_restarted_engine_goes_on_with_the_helper() {
-    let mut b = Bench::new(Mode::Ask);
-    b.say("Сравни");
-    b.call("ask_helpers", json!({"tasks":["Первое","Второе"]}));
-    (b.asked)().unwrap();
-    b.out.send(Event::Progress("Загружаю".into(), None));
-    b.out.send(Event::Done(Err(Failure::Other("Не хватило памяти".into()))));
-    b.tick();
-    assert!(matches!(b.agent.state, State::Waiting) && (b.asked)().is_none());
-    b.out.send(Event::Ready(Ready { ctx: 8192, vision: false, gpu: true, spills: None, pace: None }));
-    b.tick();
-    assert!((b.asked)().expect("второй помощник").to_string().contains("Второе"));
-    b.reply("Готово.");
-    (b.asked)().unwrap();
-    let text = &b.results()[0].1;
-    assert!(text.contains("Не хватило памяти") && text.contains("Готово."), "{text}");
 }
 
 #[test]

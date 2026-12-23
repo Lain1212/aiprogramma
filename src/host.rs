@@ -21,6 +21,8 @@ pub enum Signal {
     Ready,
     Delta(Delta),
     Done(Result<Reply, Failure>),
+    /// Движок упал и поднимается сам, потом придёт `Ready`.
+    Fell,
     Down(String),
 }
 
@@ -125,6 +127,15 @@ impl Host {
                     self.busy = false;
                     self.used = Instant::now();
                     return Some(Signal::Done(result));
+                }
+                Event::Fell => {
+                    self.stale = 0;
+                    self.busy = false;
+                    self.status = Status::Loading("Модель упала, перезапускаю".into(), None);
+                    if let Some(session) = &mut self.session {
+                        session.fell();
+                    }
+                    return Some(Signal::Fell);
                 }
                 Event::Exited(error) => {
                     self.stop();

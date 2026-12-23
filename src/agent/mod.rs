@@ -13,6 +13,7 @@ pub mod policy;
 mod prompt;
 mod recall;
 pub mod recap;
+mod rescue;
 mod shell;
 mod talk;
 pub mod tools;
@@ -190,6 +191,8 @@ struct Turn {
     trail: Trail,
     /// Модель в этой задаче не участвует: ответ — это итог последнего действия.
     alone: bool,
+    /// Движок упал, и об этом ещё не сказано в чате.
+    fell: bool,
 }
 
 pub struct Agent {
@@ -383,14 +386,8 @@ impl Agent {
         while let Some(signal) = self.host.poll() {
             changed |= !self.idle();
             match signal {
-                Signal::Ready => {
-                    self.warmed = None;
-                    match self.state {
-                        State::Waiting if self.crew.is_some() => self.help(chat, env),
-                        State::Waiting => self.generate(chat, env),
-                        _ => (),
-                    }
-                }
+                Signal::Ready => self.revived(chat, env),
+                Signal::Fell => self.fallen(chat),
                 Signal::Delta(delta) if self.crew.is_some() => self.overhear(delta),
                 Signal::Done(result) if self.crew.is_some() => {
                     self.helper_answered(chat, env, result)
@@ -400,7 +397,7 @@ impl Agent {
                     self.interrupt(chat, env);
                 }
                 Signal::Done(result) => self.answered(chat, env, result),
-                Signal::Down(error) if !self.idle() => self.finish(chat, Some(error)),
+                Signal::Down(error) if self.needs_model() => self.finish(chat, Some(error)),
                 Signal::Down(_) => (),
             }
         }

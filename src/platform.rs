@@ -64,7 +64,7 @@ mod imp {
         process::CommandExt,
     };
     use windows_sys::Win32::{
-        Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0},
+        Foundation::{FILETIME, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0},
         Storage::FileSystem::{
             FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ,
             GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, MOVEFILE_WRITE_THROUGH,
@@ -112,6 +112,18 @@ mod imp {
                     size_of_val(&state) as u32,
                 );
             }
+        }
+
+        /// Сколько времени процессора программа уже потратила.
+        pub fn spent(&self) -> Option<Duration> {
+            let mut times = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+            let [created, ended, kernel, user] = &mut times;
+            // SAFETY: дескриптор жив, все четыре структуры доступны для записи.
+            let known = unsafe {
+                GetProcessTimes(self.child.as_raw_handle(), created, ended, kernel, user)
+            };
+            let hundreds = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) + u64::from(t.dwLowDateTime);
+            (known != 0).then(|| Duration::from_nanos((hundreds(times[2]) + hundreds(times[3])) * 100))
         }
 
         pub fn kill_tree(&mut self) {
@@ -470,6 +482,9 @@ mod imp {
             Ok(Self { child: cmd.process_group(0).spawn()? })
         }
         pub fn full_speed(&self) {}
+        pub fn spent(&self) -> Option<Duration> {
+            None
+        }
         pub fn kill_tree(&mut self) {
             if matches!(self.child.try_wait(), Ok(None)) {
                 let _ = Command::new("/bin/kill")

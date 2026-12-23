@@ -10,6 +10,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::{
+    cell::Cell,
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     net::TcpListener,
@@ -25,7 +26,11 @@ use std::{
 };
 use tokio::time::{sleep, timeout};
 
+mod falls;
 mod notes;
+#[cfg(test)]
+pub mod trouble;
+use falls::{Falls, Next, Pulse};
 use notes::{Notes, Way};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +48,8 @@ pub enum Event {
     Ready(Ready),
     Delta(Delta),
     Done(Result<Reply, Failure>),
+    /// Движок упал и поднимается заново. Всё, о чём его спрашивали, нужно спросить ещё раз.
+    Fell,
     Exited(String),
 }
 
@@ -83,10 +90,13 @@ struct Request {
     body: Value,
     cancel: Arc<AtomicBool>,
     warm: bool,
+    run: usize,
 }
 
 pub struct Session {
     tx: Sender<Request>,
+    /// Который раз поднят движок. Вопросы к прошлому запуску новому не нужны.
+    run: usize,
     stop: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
@@ -111,7 +121,7 @@ impl Session {
                 out.send(Event::Exited(format!("{e:#}")));
             }
         })?;
-        Ok(Self { tx, stop, cancel: Arc::default(), worker: Some(worker) })
+        Ok(Self { tx, run: 0, stop, cancel: Arc::default(), worker: Some(worker) })
     }
 
     pub fn ask(&mut self, body: Value) -> Result<()> {
@@ -125,8 +135,12 @@ impl Session {
     fn submit(&mut self, body: Value, warm: bool) -> Result<()> {
         self.cancel = Arc::default();
         self.tx
-            .send(Request { body, cancel: self.cancel.clone(), warm })
+            .send(Request { body, cancel: self.cancel.clone(), warm, run: self.run })
             .map_err(|_| anyhow::anyhow!("Модель уже выключена"))
+    }
+
+    pub fn fell(&mut self) {
+        self.run += 1;
     }
 
     pub fn cancel(&self) {
@@ -137,7 +151,7 @@ impl Session {
     pub fn fake() -> (Self, impl Fn() -> Option<Value>) {
         let (tx, rx) = mpsc::channel::<Request>();
         let session =
-            Self { tx, stop: Arc::default(), cancel: Arc::default(), worker: None };
+            Self { tx, run: 0, stop: Arc::default(), cancel: Arc::default(), worker: None };
         (session, move || rx.try_recv().ok().map(|r| r.body))
     }
 }
@@ -387,6 +401,16 @@ fn explain(cause: Cause, model: &Model) -> String {
     }
 }
 
+fn explain_falls(cause: Cause, model: &Model) -> String {
+    match cause {
+        Cause::Unknown | Cause::Architecture => {
+            "Модель падает раз за разом. Перезагрузите компьютер и обновите драйвер видеокарты или выберите другую модель. Подробности в журнале.".into()
+        }
+        Cause::Vision => "Модель падает на картинке. Попробуйте без неё или выберите другую модель.".into(),
+        Cause::Memory => explain(cause, model),
+    }
+}
+
 fn open_log() -> Result<(PathBuf, File)> {
     let path = paths::log();
     fs::create_dir_all(path.parent().context("Нет папки журнала")?)?;
@@ -452,7 +476,7 @@ struct Launcher<'a> {
 }
 
 impl Launcher<'_> {
-    async fn launch(&self, plan: &Plan, vision: Option<&Path>) -> Result<Launch> {
+    async fn launch(&self, plan: &Plan, vision: Option<&Path>, again: bool) -> Result<Launch> {
         let (log, mut file) = open_log()?;
         let key = uuid::Uuid::new_v4().to_string();
         let mut auth = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))?;
@@ -504,7 +528,8 @@ impl Launcher<'_> {
             let seconds = started.elapsed().as_secs();
             if seconds != shown {
                 shown = seconds;
-                self.out.progress(format!("Загружаю модель · {seconds} с"), None);
+                let what = if again { "Перезапускаю" } else { "Загружаю" };
+                self.out.progress(format!("{what} модель · {seconds} с"), None);
             }
             if seconds > 1200 {
                 bail!("Модель не загрузилась за 20 минут. Проверьте диск и свободную память.")
@@ -569,11 +594,12 @@ async fn supervise(
             notes.give_up_draft(&identity);
         }
     };
-    let mut pending: Option<Request> = None;
+    let mut falls = Falls::default();
+    let mut run = 0;
     let mut index = 0;
     let mut last = Cause::Unknown;
     while let Some(plan) = plans.get(index) {
-        let mut server = match launcher.launch(plan, vision.as_deref()).await? {
+        let mut server = match launcher.launch(plan, vision.as_deref(), run > 0).await? {
             Launch::Ready(server) => server,
             Launch::Stopped => return Ok(()),
             Launch::Failed(Cause::Vision) if vision.is_some() => {
@@ -602,20 +628,32 @@ async fn supervise(
             timing: (plan.gpu == on_gpu)
                 .then_some((identity.as_str(), Way { draft: plan.draft, ..way })),
         });
-        if serve(&mut server, desk.as_ref(), &rx, &mut pending, out, stop).await? {
+        let line = Line { rx: &rx, run, out, stop };
+        if serve(&mut server, desk.as_ref(), &line, &mut falls).await? == End::Stopped {
             return Ok(());
         }
-        last = cause(&tail(&server.log, server.offset));
-        give_up(plan);
-        index += 1;
+        let (log, offset) = (server.log.clone(), server.offset);
+        // Подвисший процесс сам не закончится, а память нужна новому.
+        drop(server);
+        last = cause(&tail(&log, offset));
+        let next = falls.next(last, index + 1 == plans.len());
+        if next != Some(Next::Again) {
+            give_up(plan);
+            index += 1;
+        }
+        if next.is_none() {
+            break;
+        }
+        run += 1;
+        out.send(Event::Fell);
+        if unless(stop, sleep(falls.pause())).await.is_none() {
+            return Ok(());
+        }
     }
     if let Some(notes) = &notes {
         notes.forget_flags();
     }
-    if pending.is_some() {
-        out.send(Event::Done(Err(Failure::Other(explain(last, &model)))));
-    }
-    bail!(explain(last, &model))
+    bail!(if run > 0 { explain_falls(last, &model) } else { explain(last, &model) })
 }
 
 struct Desk<'a> {
@@ -624,33 +662,47 @@ struct Desk<'a> {
     timing: Option<(&'a str, Way)>,
 }
 
+/// Откуда приходят вопросы и куда уходят ответы.
+struct Line<'a> {
+    rx: &'a Receiver<Request>,
+    run: usize,
+    out: &'a Outbox,
+    stop: &'a AtomicBool,
+}
+
+#[derive(PartialEq)]
+enum End {
+    Stopped,
+    Fell,
+}
+
+// После этих ошибок llama-server жив, но считать уже не может: обычно не хватило памяти.
+fn broken(error: &str) -> bool {
+    ["Compute error", "failed to process mtmd chunk"].iter().any(|text| error.contains(text))
+}
+
 async fn serve(
     server: &mut Server,
     desk: Option<&Desk<'_>>,
-    rx: &Receiver<Request>,
-    pending: &mut Option<Request>,
-    out: &Outbox,
-    stop: &AtomicBool,
-) -> Result<bool> {
+    line: &Line<'_>,
+    falls: &mut Falls,
+) -> Result<End> {
+    let Line { rx, run, out, stop } = *line;
     loop {
         if stop.load(Ordering::Acquire) {
-            return Ok(true);
+            return Ok(End::Stopped);
         }
         if server.process.child.try_wait()?.is_some() {
-            return Ok(false);
+            return Ok(End::Fell);
         }
-        if pending.is_none() {
-            match rx.try_recv() {
-                Ok(request) => *pending = Some(request),
-                Err(mpsc::TryRecvError::Disconnected) => return Ok(true),
-                Err(mpsc::TryRecvError::Empty) => {
-                    sleep(Duration::from_millis(30)).await;
-                    continue;
-                }
+        let request = match rx.try_recv() {
+            Ok(request) if request.run == run => request,
+            Ok(_) => continue,
+            Err(mpsc::TryRecvError::Disconnected) => return Ok(End::Stopped),
+            Err(mpsc::TryRecvError::Empty) => {
+                sleep(Duration::from_millis(30)).await;
+                continue;
             }
-        }
-        let Some(request) = pending.as_ref() else {
-            continue;
         };
         let file = desk
             .filter(|_| request.warm)
@@ -659,57 +711,49 @@ async fn serve(
             && notes.has(file)
         {
             match unless(stop, server.slot("restore", file)).await {
-                None => return Ok(true),
+                None => return Ok(End::Stopped),
                 Some(Ok(())) => {
                     notes.touch(file);
-                    *pending = None;
                     out.send(Event::Done(Ok(Reply::default())));
                     continue;
                 }
                 Some(Err(_)) => notes.remove(file),
             }
         }
-        let visible = std::cell::Cell::new(false);
-        let moved = std::cell::Cell::new(Instant::now());
-        let mut stream = Box::pin(chat::stream(&server.client, &server.base, &request.body, |d| {
-            moved.set(Instant::now());
-            visible.set(visible.get() || !matches!(d, Delta::Reading(_)));
-            out.send(Event::Delta(d));
-        }));
+        let (heard, writes) = (Cell::new(false), Cell::new(false));
+        let answer = chat::stream(&server.client, &server.base, &request.body, &heard, |delta| {
+            writes.set(writes.get() || !matches!(delta, Delta::Reading(_)));
+            out.send(Event::Delta(delta));
+        });
+        let mut answer = Box::pin(answer);
+        let mut pulse = Pulse::default();
         let result = loop {
             if stop.load(Ordering::Acquire) {
-                return Ok(true);
+                return Ok(End::Stopped);
             }
             if request.cancel.load(Ordering::Acquire) {
                 break Err(Failure::Stopped);
             }
-            if let Ok(result) = timeout(TICK, &mut stream).await {
+            if let Ok(result) = timeout(TICK, &mut answer).await {
                 break result;
             }
-            if moved.get().elapsed().as_secs() > if visible.get() { 300 } else { 1800 } {
-                break Err(Failure::Other("Модель перестала отвечать. Попробуйте ещё раз.".into()));
+            if pulse.lost(heard.take(), writes.get(), || server.process.spent()) {
+                return Ok(End::Fell);
             }
         };
-        drop(stream);
-        if matches!(result, Err(Failure::Other(_))) {
-            // Процесс завершается чуть позже, чем обрывается запрос.
-            sleep(TICK * 3).await;
-            if server.process.child.try_wait()?.is_some() {
-                if visible.get() {
-                    *pending = None;
-                    out.send(Event::Done(Err(Failure::Other(
-                        "Модели не хватило памяти, ответ прерван. Перезапускаю её бережнее.".into(),
-                    ))));
-                }
-                return Ok(false);
-            }
+        drop(answer);
+        match &result {
+            Err(Failure::Lost(_)) => return Ok(End::Fell),
+            Err(Failure::Other(error)) if broken(error) => return Ok(End::Fell),
+            Ok(_) if !request.warm => falls.forget(),
+            _ => (),
         }
         if let (Some((notes, file)), Ok(reply)) = (&file, &result)
             && reply.reading > WORTH_KEEPING_SECS
             && notes.room()
         {
             let Some(saved) = unless(stop, server.slot("save", notes::PART)).await else {
-                return Ok(true);
+                return Ok(End::Stopped);
             };
             if saved.is_ok() {
                 notes.keep(file);
@@ -720,7 +764,6 @@ async fn serve(
         {
             desk.notes.timed(model, way, reply.answer_tokens, reply.tokens_per_second);
         }
-        *pending = None;
         out.send(Event::Done(result));
     }
 }
@@ -868,6 +911,33 @@ mod tests {
         for choice in ["auto", "required"] {
             ask(&simple, choice).unwrap_or_else(|e| panic!("{choice}: {e:?}"));
         }
+    }
+
+    #[test]
+    #[ignore = "Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
+    fn real_server_rises_after_a_fall_and_forgets_old_questions() {
+        let (mut session, rx, before) = real(8192);
+        session.ask(body("Отвечай кратко.", "Напиши длинный рассказ о море")).unwrap();
+        while !matches!(wait(&rx), Event::Delta(Delta::Text(_))) {}
+        trouble::kill();
+        let fell = Instant::now();
+        while !matches!(wait(&rx), Event::Fell) {}
+        // Спросили, ещё не зная о падении.
+        session.ask(body("Отвечай кратко.", "Столица Франции? Одно слово.")).unwrap();
+        session.fell();
+        let after = loop {
+            match wait(&rx) {
+                Event::Ready(ready) => break ready,
+                Event::Progress(..) => (),
+                event => panic!("{event:?}"),
+            }
+        };
+        println!("поднялся за {:.1} с", fell.elapsed().as_secs_f32());
+        assert_eq!((after.ctx, after.gpu), (before.ctx, before.gpu), "первый сбой прощается");
+        session.ask(body("Отвечай кратко.", "Сколько будет 2+2? Только число.")).unwrap();
+        let (text, reply) = done(&rx);
+        assert!(reply.is_ok() && text.contains('4'), "{text:?} {reply:?}");
+        assert!(rx.recv_timeout(Duration::from_secs(2)).is_err(), "старый вопрос не должен ожить");
     }
 
     #[test]

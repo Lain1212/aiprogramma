@@ -114,6 +114,19 @@ impl Way {
         Self { before: self.before, ..Self::default() }
     }
 
+    /// Куда вставить строку для человека. Ответ, который ещё пишется или сверяется с целью,
+    /// должен остаться последним.
+    pub fn make_room(&mut self, end: usize) -> usize {
+        match &mut self.quiz {
+            Some(Quiz { about: About::Goal(at), .. }) => {
+                *at += 1;
+                *at - 1
+            }
+            _ if self.carry => end - 1,
+            _ => end,
+        }
+    }
+
     /// Другой способ уже искали, и он пока ничего не дал.
     pub fn stuck(&self) -> bool {
         self.stalls > 0

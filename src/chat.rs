@@ -2,6 +2,7 @@ use crate::storage::ToolCall;
 use anyhow::{Context, Result, anyhow};
 use reqwest::Client;
 use serde_json::Value;
+use std::cell::Cell;
 
 /// Больше вызовов за один ответ не ждём: столько пишет только модель, которая не может остановиться.
 const CALLS: usize = 64;
@@ -36,6 +37,8 @@ pub struct Reply {
 pub enum Failure {
     Stopped,
     Overflow { prompt: usize, ctx: usize },
+    /// Сервер замолчал на полуслове: исправный так не делает.
+    Lost(String),
     Other(String),
 }
 
@@ -51,6 +54,8 @@ struct Parser {
     reply: Reply,
     done: bool,
     full: bool,
+    /// Сколько событий пришло. Пока модель пишет вызов инструмента, других признаков жизни нет.
+    events: usize,
 }
 
 impl Parser {
@@ -70,6 +75,7 @@ impl Parser {
     }
 
     fn event(&mut self, data: &str, emit: &mut impl FnMut(Delta)) -> Result<(), Failure> {
+        self.events += 1;
         if self.full {
             return Ok(());
         }
@@ -138,7 +144,7 @@ impl Parser {
 
     fn finish(mut self) -> Result<Reply, Failure> {
         if !self.done {
-            return Err(anyhow!("Сервер оборвал ответ").into());
+            return Err(Failure::Lost("Сервер оборвал ответ".into()));
         }
         for (i, call) in self.reply.calls.iter_mut().enumerate() {
             if call.id.is_empty() {
@@ -169,6 +175,7 @@ pub async fn stream(
     client: &Client,
     base: &str,
     body: &Value,
+    heard: &Cell<bool>,
     mut emit: impl FnMut(Delta),
 ) -> Result<Reply, Failure> {
     let mut res = client
@@ -176,7 +183,7 @@ pub async fn stream(
         .json(body)
         .send()
         .await
-        .context("Нет ответа от llama-server")?;
+        .map_err(|e| Failure::Lost(format!("Нет ответа от llama-server: {e}")))?;
     if !res.status().is_success() {
         let status = res.status();
         let raw = res.text().await.unwrap_or_default();
@@ -190,10 +197,14 @@ pub async fn stream(
     // Читаем до закрытия потока: статистика приходит вместе с последним событием.
     while !parser.full {
         match res.chunk().await {
-            Ok(Some(bytes)) => parser.feed(&bytes, &mut emit)?,
+            Ok(Some(bytes)) => {
+                let before = parser.events;
+                parser.feed(&bytes, &mut emit)?;
+                heard.set(heard.get() || parser.events > before);
+            }
             Ok(None) => break,
             Err(_) if parser.done => break,
-            Err(_) => return Err(anyhow!("Соединение с llama-server оборвалось").into()),
+            Err(_) => return Err(Failure::Lost("Соединение с llama-server оборвалось".into())),
         }
     }
     parser.finish()
@@ -289,7 +300,7 @@ mod tests {
         ));
         let cut = cut.unwrap();
         assert!(cut.calls.is_empty() && cut.finish == Finish::Length);
-        assert!(matches!(run(call).0, Err(Failure::Other(_))));
+        assert!(matches!(run(call).0, Err(Failure::Lost(_))));
         assert!(matches!(run("data: {\"choices\":\n\n").0, Err(Failure::Other(_))));
         assert_eq!(
             run("data: {\"error\":{\"type\":\"exceed_context_size_error\",\"n_prompt_tokens\":9000,\"n_ctx\":8192}}\n\n").0,

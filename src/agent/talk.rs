@@ -1,5 +1,5 @@
 use super::{
-    Agent, Env, State, config, context,
+    Agent, Env, State, context,
     goal::Stuck,
     names,
     prompt::{Key, Setup, instructions},
@@ -50,17 +50,7 @@ impl Agent {
     }
 
     pub(super) fn generate(&mut self, chat: &mut ChatThread, env: &Env) {
-        let Some(ready) = self.host.ready().cloned() else {
-            if !self.host.running() {
-                self.host.start(config(env.settings));
-            }
-            if let crate::host::Status::Failed(e) = &self.host.status {
-                let error = e.clone();
-                return self.finish(chat, Some(error));
-            }
-            self.state = State::Waiting;
-            return;
-        };
+        let Some(ready) = self.model(chat, env) else { return };
         self.warm(env);
         if self.consult(chat, env, &ready) {
             return;
@@ -118,7 +108,7 @@ impl Agent {
         };
         body["temperature"] = json!(temperature);
         body["top_p"] = json!(top_p);
-        let doubt = std::mem::take(&mut self.turn.doubt);
+        let doubt = self.turn.doubt;
         body["chat_template_kwargs"] = json!({"enable_thinking": settings.think || doubt});
         if self.turn.last {
             body["tool_choice"] = json!("none");
@@ -250,10 +240,13 @@ impl Agent {
                 return self.finish(chat, Some(note.into()));
             }
             Err(Failure::Stopped) => return self.finish(chat, None),
-            Err(Failure::Other(error)) => return self.finish(chat, Some(error)),
+            Err(Failure::Lost(error) | Failure::Other(error)) => {
+                return self.finish(chat, Some(error));
+            }
         };
         self.turn.overflow = 0;
         self.learn(&reply);
+        self.turn.doubt = false;
         for call in &mut reply.calls {
             if let Some(fixed) = names::restore(&chat.messages, &call.arguments) {
                 call.arguments = fixed;

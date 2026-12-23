@@ -32,13 +32,13 @@ impl Bench {
     }
 
     /// Ответ модели обрывается: место кончилось.
-    fn cut(&mut self, text: &str) {
+    pub(super) fn cut(&mut self, text: &str) {
         self.out.send(Event::Delta(Delta::Text(text.into())));
         self.out.send(Event::Done(Ok(Reply { finish: Finish::Length, ..Reply::default() })));
         self.tick();
     }
 
-    fn quiet(&mut self) -> bool {
+    pub(super) fn quiet(&mut self) -> bool {
         self.agent.idle() && (self.asked)().is_none()
     }
 

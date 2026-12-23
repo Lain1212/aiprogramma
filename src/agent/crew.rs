@@ -91,6 +91,20 @@ impl Crew {
         Self { helpers, queue: VecDeque::new(), extra: 0 }
     }
 
+    /// Помощник ждёт слова модели, а не конца своего действия.
+    pub fn listens(&self) -> bool {
+        self.queue.is_empty()
+    }
+
+    /// Недописанный ответ начнётся заново.
+    pub fn rewind(&mut self) {
+        if let Some(helper) = self.working() {
+            helper.chat.messages.pop();
+            helper.steps -= 1;
+            helper.note = "Ждёт модель".into();
+        }
+    }
+
     fn working(&mut self) -> Option<&mut Helper> {
         self.helpers.iter_mut().find(|h| h.stage == Stage::Working)
     }
@@ -126,10 +140,7 @@ impl Agent {
     }
 
     pub(super) fn help(&mut self, chat: &mut ChatThread, env: &Env) {
-        let Some(ready) = self.host.ready().cloned() else {
-            self.state = State::Waiting;
-            return;
-        };
+        let Some(ready) = self.model(chat, env) else { return };
         let Some(mut crew) = self.crew.take() else { return };
         let total = crew.helpers.len();
         if self.addition.is_some() {
@@ -151,6 +162,7 @@ impl Agent {
         helper.last = helper.steps >= STEPS || started.elapsed() > LIMIT;
         if helper.last
             && let Some(found) = helper.chat.messages.last_mut().filter(|m| m.role == Role::Tool)
+            && !found.content.ends_with(WRAP_UP)
         {
             found.content.push_str(WRAP_UP);
         }
@@ -210,7 +222,7 @@ impl Agent {
             Err(Failure::Overflow { .. }) => {
                 helper.end(Stage::Failed, "Не получилось: материалы не поместились в память.".into())
             }
-            Err(Failure::Other(error)) => {
+            Err(Failure::Lost(error) | Failure::Other(error)) => {
                 helper.end(Stage::Failed, format!("Не получилось: {error}"))
             }
             Ok(reply) => {
