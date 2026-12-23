@@ -16,8 +16,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Держит связь, пока помощник работает, а телефон в кармане. */
 class Watcher : Service() {
@@ -47,6 +49,7 @@ class Watcher : Service() {
                 }
             }
         }
+        withTimeoutOrNull(10_000) { session.task.first { it != null } }
         var asked: Long? = null
         var last: Task? = session.task.value
         session.task.distinctUntilChangedBy { listOf(it?.chat, it?.text, it?.ask?.id) }.collectLatest { task ->

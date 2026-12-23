@@ -82,15 +82,21 @@ class Session(context: Context) {
     private var line: Line? = null
     private var loop: Job? = null
     private var rest: Job? = null
+    private var pocketed = false
 
     val view: StateFlow<View> = state.asStateFlow()
     val task: StateFlow<Task?> = work.asStateFlow()
+
+    /** Есть ли за чем следить. Только что отправленное тоже считается, хотя работа ещё не началась. */
+    val busy: Boolean
+        get() = work.value != null || state.value.run { sending || thread?.head?.doing?.busy == true }
 
     // Связь
 
     /** Приложение на экране. */
     fun wake() {
         rest?.cancel()
+        pocketed = false
         listening.value = state.value.chat
         connect()
     }
@@ -98,6 +104,7 @@ class Session(context: Context) {
     /** Приложение свернули. Пока идёт работа, связь держит [Watcher]. */
     fun doze() {
         rest?.cancel()
+        pocketed = true
         work.value?.let { listening.value = it.chat }
         rest = scope.launch {
             // Камера и выбор фото тоже закрывают приложение, но ненадолго.
@@ -238,6 +245,8 @@ class Session(context: Context) {
             val doing = threads[row.id]?.head?.doing
             Task(row.id, row.title, doing?.text, doing?.ask)
         }
+        // Следующую задачу могли дать с компьютера и в другом чате.
+        if (pocketed) work.value?.let { listening.value = it.chat }
     }
 
     /** Чем закончился разговор: для уведомления. */

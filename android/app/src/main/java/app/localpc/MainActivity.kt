@@ -47,8 +47,8 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         if (isChangingConfigurations) return
+        if (session.busy) Watcher.start(this)
         session.doze()
-        if (session.task.value != null) Watcher.start(this)
     }
 
     companion object {
