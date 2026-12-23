@@ -249,6 +249,9 @@ enum class Mark {
     @SerialName("phone")
     Phone,
 
+    @SerialName("clock")
+    Clock,
+
     @SerialName("other")
     Other,
 }

@@ -386,6 +386,15 @@ fn holds(snapshot: &Snapshot, text: &str) -> usize {
         .count()
 }
 
+/// В поле пока только начало текста: медленная программа ещё принимает буквы.
+fn unfinished(before: &Snapshot, after: &Snapshot, action: &DesktopAction) -> bool {
+    let TypeText { text, .. } = action else { return false };
+    let starts: Vec<&str> = text.char_indices().skip(1).map(|(end, _)| &text[..end]).collect();
+    after.elements.iter().filter(|e| !before.elements.contains(e)).any(|e| {
+        e["value"].as_str().is_some_and(|value| starts.iter().any(|start| value.ends_with(start)))
+    })
+}
+
 fn closes(action: &DesktopAction) -> bool {
     matches!(action, PressKey { key, .. } if key.replace(' ', "").eq_ignore_ascii_case("alt+f4"))
 }
@@ -546,8 +555,9 @@ fn settle(
                 continue;
             }
         }
+        let moving = std::mem::replace(&mut last_seen, after.elements.clone()) != after.elements;
         let growing = matches!(action, TypeText { .. })
-            && std::mem::replace(&mut last_seen, after.elements.clone()) != after.elements
+            && (moving || unfinished(now, &after, action))
             && started.elapsed() < PATIENCE * 2;
         let done = effect(now, &after, action).0 || after.image != now.image;
         let expected = (dialog && window.title == now.window.title || closing && !done)

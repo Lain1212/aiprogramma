@@ -190,6 +190,19 @@ fn text_without_a_number_goes_to_the_only_field_at_the_cursor() {
 }
 
 #[test]
+fn a_slow_field_has_time_to_take_the_whole_text() {
+    let mut driver = TestDriver::new("ча");
+    for _ in 0..12 {
+        driver.states.push_back(state("s00000004", "ча"));
+    }
+    driver.states.push_back(state("s00000005", "чай"));
+    let mut desktop = driver.inspect();
+    let mut cmd = action(json!({"op":"type_text","window_id":87,"text":"чай"}));
+    desktop.prelook(&mut driver, &mut cmd).unwrap();
+    assert!(desktop.run(&mut driver, &cmd).unwrap().verified);
+}
+
+#[test]
 fn a_dialog_that_opens_during_reading_is_found() {
     let mut dialog = window();
     dialog["window_id"] = json!(90);

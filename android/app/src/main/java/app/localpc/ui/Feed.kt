@@ -310,6 +310,7 @@ private fun icon(mark: Mark): ImageVector = when (mark) {
     Mark.Helpers -> Icons.UsersThree
     Mark.Skill -> Icons.PuzzlePiece
     Mark.Phone -> Icons.DeviceMobile
+    Mark.Clock -> Icons.Clock
     Mark.Other -> Icons.Wrench
 }
 

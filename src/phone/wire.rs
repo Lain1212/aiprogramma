@@ -294,7 +294,7 @@ wire! {
 
     known Mark {
         Terminal, File, Create, Edit, Search, Folder, Trash, Memory, Globe, Play, Eye, Pointer,
-        Keyboard, Window, Helpers, Skill, Phone, Other,
+        Keyboard, Window, Helpers, Skill, Phone, Clock, Other,
     }
 
     known Outcome { Ok, Failed, Denied }
