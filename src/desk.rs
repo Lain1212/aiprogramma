@@ -36,6 +36,7 @@ pub struct Desk {
     pub own: Plugin,
     /// Навыки, какими их видят чаты, где с тех пор появились новые.
     before: HashMap<String, Vec<Skill>>,
+    offers: offers::Offers,
     pub models: Vec<PathBuf>,
     pub missing_vision: Option<&'static Asset<'static>>,
     /// Прежние сообщения изменились, а не только добавились новые.
@@ -66,6 +67,7 @@ impl Desk {
             skills: Vec::new(),
             own,
             before: HashMap::new(),
+            offers: offers::Offers::default(),
             models: Vec::new(),
             missing_vision: None,
             reshaped: false,

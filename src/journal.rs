@@ -14,7 +14,10 @@ use std::{
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -204,8 +207,9 @@ type Tasks = BTreeMap<i64, Task>;
 #[derive(Clone)]
 pub struct Journal {
     root: PathBuf,
-    /// Прочитанное с диска: окно спрашивает о задачах на каждый кадр.
+    /// Прочитанное с диска.
     book: Arc<Mutex<HashMap<String, Tasks>>>,
+    edition: Arc<AtomicU64>,
 }
 
 fn folders(dir: &Path) -> impl Iterator<Item = PathBuf> + use<> {
@@ -219,7 +223,16 @@ fn named(dir: &Path) -> Option<String> {
 
 impl Journal {
     pub fn new(root: PathBuf) -> Self {
-        Self { root, book: Arc::default() }
+        Self { root, book: Arc::default(), edition: Arc::default() }
+    }
+
+    /// Растёт с каждой записью: пока число прежнее, и ответы журнала прежние.
+    pub fn edition(&self) -> u64 {
+        self.edition.load(Ordering::Acquire)
+    }
+
+    fn renew(&self) {
+        self.edition.fetch_add(1, Ordering::Release);
     }
 
     fn with<T>(&self, chat: &str, f: impl FnOnce(&mut Tasks) -> T) -> T {
@@ -287,6 +300,7 @@ impl Journal {
 
     pub fn forget(&self, chat: &str) {
         self.book.lock().unwrap_or_else(PoisonError::into_inner).remove(chat);
+        self.renew();
         let _ = fs::remove_dir_all(self.root.join(chat));
     }
 
@@ -309,6 +323,7 @@ impl Journal {
                 && let (Some(name), Some(Ok(task))) = (named(chat), named(dir).map(|task| task.parse()))
             {
                 self.with(&name, |tasks| tasks.remove(&task));
+                self.renew();
                 let _ = fs::remove_dir(chat);
             }
         }
@@ -368,6 +383,7 @@ impl Place {
         file.write_all(format!("\n{}", serde_json::to_string(&line)?).as_bytes())?;
         file.sync_all()?;
         self.journal.with(&self.chat, |tasks| tasks.entry(self.task).or_default().apply(line));
+        self.journal.renew();
         Ok(())
     }
 

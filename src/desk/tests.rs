@@ -92,6 +92,9 @@ fn a_finished_task_is_undone_by_a_button() {
     let first = offer(&b, &id, 3).unwrap();
     assert_eq!((first.files, first.done, first.note.as_str()), (1, false, ""));
     assert_eq!(offer(&b, &id, 2), None, "кнопка бывает только в конце задачи");
+    let mut same = b.desk.chat(&id).unwrap().clone();
+    same.messages.iter_mut().for_each(|message| message.role = Role::Tool);
+    assert_eq!(b.desk.offer(&same, 3).as_ref(), Some(&first), "пока чат и журнал прежние, заново не считается");
 
     b.desk.send(&id, user("запиши два")).unwrap();
     b.act("write_file", json!({"path":"2.txt","content":"два"}));
