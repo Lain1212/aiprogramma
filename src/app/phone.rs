@@ -3,11 +3,11 @@ use crate::{
     phone::{Hearing, Phone},
     platform,
 };
-use egui::{Color32, emath::GuiRounding, CornerRadius, RichText, Sense, Ui, vec2};
+use egui::{Color32, CornerRadius, Rect, RichText, Sense, Ui, emath::GuiRounding, vec2};
 use egui_phosphor::regular as icon;
-use qrcode::{Color, QrCode};
+use qrcode::{Color, EcLevel, QrCode};
 
-const QR: f32 = 232.;
+const QR: f32 = 240.;
 const APK: &str = "https://github.com/Lain1212/aiprogramma/releases/latest/download/LocalPC-Agent.apk";
 
 impl App {
@@ -112,21 +112,21 @@ impl App {
     }
 }
 
-/// Код всегда чёрный на белом: так его видит любая камера.
+/// Код всегда чёрный на белом и с широким полем: так его видит любая камера.
 fn code(ui: &mut Ui, link: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(QR, QR), Sense::hover());
     let paint = ui.painter();
     paint.rect_filled(rect, CornerRadius::same(14), Color32::WHITE);
-    let Ok(code) = QrCode::new(link) else { return };
-    let side = code.width();
+    let Ok(code) = QrCode::with_error_correction_level(link, EcLevel::L) else { return };
     let pixels = ui.ctx().pixels_per_point();
-    let cell = ((QR - 24.) * pixels / side as f32).floor().max(1.) / pixels;
-    let start = rect.center() - egui::Vec2::splat(cell * side as f32 / 2.);
-    let start = start.round_to_pixels(pixels);
+    let inside = rect.shrink(QR * 0.09);
+    let edge = |part: usize| inside.width() * part as f32 / code.width() as f32;
     for (index, color) in code.to_colors().into_iter().enumerate() {
         if color == Color::Dark {
-            let at = start + vec2((index % side) as f32, (index / side) as f32) * cell;
-            paint.rect_filled(egui::Rect::from_min_size(at, vec2(cell, cell)), 0., Color32::BLACK);
+            let (column, row) = (index % code.width(), index / code.width());
+            let corner = |x, y| (inside.min + vec2(edge(x), edge(y))).round_to_pixels(pixels);
+            let square = Rect::from_min_max(corner(column, row), corner(column + 1, row + 1));
+            paint.rect_filled(square, 0., Color32::BLACK);
         }
     }
 }

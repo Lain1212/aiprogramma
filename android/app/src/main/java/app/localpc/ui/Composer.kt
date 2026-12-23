@@ -33,10 +33,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -60,9 +64,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -74,7 +76,7 @@ import kotlinx.coroutines.launch
 /** Сообщение, которое ещё не отправлено. */
 @Stable
 class Draft {
-    var text by mutableStateOf(TextFieldValue())
+    val text = TextFieldState()
     val images = mutableStateListOf<String>()
 
     /** Номер сообщения, которое исправляют. */
@@ -83,18 +85,16 @@ class Draft {
 
     val empty get() = text.text.isBlank() && images.isEmpty()
 
-    fun write(words: String) {
-        text = TextFieldValue(words, TextRange(words.length))
-    }
+    fun write(words: String) = text.setTextAndPlaceCursorAtEnd(words)
 
     fun add(words: String) {
         if (words.isBlank()) return
-        val before = text.text.trimEnd()
+        val before = text.text.trimEnd().toString()
         write(if (before.isEmpty()) words else "$before $words")
     }
 
     fun clear() {
-        text = TextFieldValue()
+        text.clearText()
         images.clear()
         editing = null
     }
@@ -173,7 +173,7 @@ fun Composer(session: Session, view: View, draft: Draft, focus: FocusRequester, 
     }
 
     fun send() {
-        val text = draft.text.text.trim()
+        val text = draft.text.text.trim().toString()
         val index = draft.editing
         if (index != null) {
             session.edit(index, text)
@@ -227,7 +227,6 @@ fun Composer(session: Session, view: View, draft: Draft, focus: FocusRequester, 
             } else {
                 BasicTextField(
                     draft.text,
-                    { draft.text = it },
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = 44.dp, max = 190.dp)
@@ -237,7 +236,7 @@ fun Composer(session: Session, view: View, draft: Draft, focus: FocusRequester, 
                     textStyle = Type.body.copy(color = shades.text),
                     keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
                     cursorBrush = SolidColor(shades.accent),
-                    decorationBox = { field ->
+                    decorator = { field ->
                         if (draft.text.text.isEmpty()) {
                             val hint = when {
                                 recognizing -> "Разбираю речь…"
@@ -364,7 +363,7 @@ private fun Tile(name: String, icon: ImageVector, modifier: Modifier, onClick: (
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Sheet(gone: () -> Unit, content: @Composable (close: () -> Unit) -> Unit) {
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val state = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))
     val scope = rememberCoroutineScope()
     ModalBottomSheet(gone, sheetState = state, containerColor = shades.back, contentColor = shades.text) {
         Column(Modifier.padding(bottom = 20.dp)) {

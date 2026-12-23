@@ -1,6 +1,7 @@
 package app.localpc.ui
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.BackHandler
@@ -204,7 +205,11 @@ private fun Strip(session: Session, view: View) {
         if (order > 0) {
             Notice("На компьютере новее: $version. Обновите приложение", "Скачать") {
                 hidden = true
-                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, APK.toUri())) }
+                try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, APK.toUri()))
+                } catch (_: ActivityNotFoundException) {
+                    session.say("На телефоне нет браузера. Адрес: $APK")
+                }
             }
         } else {
             Notice("На компьютере старая версия. Обновите её там в настройках", "Понятно") { hidden = true }

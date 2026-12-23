@@ -132,7 +132,9 @@ impl Site {
             (_, "/") => html(self.shop("Популярное", |tea| tea.2 < 380)),
             (_, "/search") => {
                 let query = value(&ask.query, "q").to_lowercase();
-                html(self.shop("Поиск", |tea| query.split_whitespace().all(|word| tea.1.to_lowercase().contains(word))))
+                // Как в настоящих магазинах, окончания слов не важны.
+                let stem = |word: &str| word.chars().take(4).collect::<String>();
+                html(self.shop("Поиск", |tea| query.split_whitespace().all(|word| tea.1.to_lowercase().contains(&stem(word)))))
             }
             (_, path) if path.starts_with("/tea/") => html(self.shop("Чай", |tea| path.ends_with(tea.0))),
             _ => Answer { head: "404 Not Found\r\nContent-Type: text/plain".into(), body: String::new() },

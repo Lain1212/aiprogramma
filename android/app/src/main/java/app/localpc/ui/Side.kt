@@ -25,6 +25,10 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -37,8 +41,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.localpc.BuildConfig
@@ -67,11 +69,12 @@ internal fun era(at: Long, today: LocalDate, zone: ZoneId): String {
 @Composable
 fun Side(session: Session, view: View, close: () -> Unit) {
     val home = view.home
-    var search by rememberSaveable { mutableStateOf("") }
+    val search = rememberTextFieldState()
+    val wanted = search.text.trim()
     var menu by remember { mutableStateOf<ChatRow?>(null) }
     var settings by rememberSaveable { mutableStateOf(false) }
     var folded by rememberSaveable { mutableStateOf(emptyList<String>()) }
-    val chats = home?.chats.orEmpty().filter { it.title.contains(search.trim(), ignoreCase = true) }
+    val chats = home?.chats.orEmpty().filter { it.title.contains(wanted, ignoreCase = true) }
     fun open(row: ChatRow) {
         session.open(row.id)
         close()
@@ -87,7 +90,7 @@ fun Side(session: Session, view: View, close: () -> Unit) {
         Row(Modifier.padding(start = 12.dp, top = 12.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("LocalPC Agent", style = Type.title)
         }
-        Search(search) { search = it }
+        Search(search)
         Spacer(Modifier.height(6.dp))
         Entry("Новый чат", icon = Icons.NotePencil, onClick = {
             session.fresh()
@@ -97,12 +100,12 @@ fun Side(session: Session, view: View, close: () -> Unit) {
             val pinned = chats.filter { it.pinned }
             group("Закреплённые", pinned, view.chat, { menu = it }, ::open)
             val projects = home?.projects.orEmpty()
-            if (search.isBlank() && projects.isNotEmpty() || chats.any { it.project.isNotEmpty() && !it.pinned }) {
+            if (wanted.isEmpty() && projects.isNotEmpty() || chats.any { it.project.isNotEmpty() && !it.pinned }) {
                 item("projects") { Label("Проекты") }
             }
             for (project in projects) {
                 val inside = chats.filter { it.project == project.id && !it.pinned }
-                if (search.isNotBlank() && inside.isEmpty()) continue
+                if (wanted.isNotEmpty() && inside.isEmpty()) continue
                 item(project.id) {
                     val open = project.id !in folded
                     Folder(project, open, { folded = if (open) folded + project.id else folded - project.id }) {
@@ -123,7 +126,7 @@ fun Side(session: Session, view: View, close: () -> Unit) {
             }
             if (home != null && chats.isEmpty()) {
                 item("empty") {
-                    val text = if (search.isBlank()) "Здесь появятся ваши чаты" else "Ничего не нашлось"
+                    val text = if (wanted.isEmpty()) "Здесь появятся ваши чаты" else "Ничего не нашлось"
                     Text(text, Modifier.padding(12.dp), style = Type.small, color = shades.weak)
                 }
             }
@@ -189,7 +192,7 @@ private fun Folder(project: Project, open: Boolean, toggle: () -> Unit, start: (
 }
 
 @Composable
-private fun Search(text: String, change: (String) -> Unit) {
+private fun Search(state: TextFieldState) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(shades.raised).padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(9.dp),
@@ -197,18 +200,19 @@ private fun Search(text: String, change: (String) -> Unit) {
     ) {
         Glyph(Icons.MagnifyingGlass, 18.dp, shades.weak)
         BasicTextField(
-            text,
-            change,
+            state,
             Modifier.weight(1f).padding(vertical = 12.dp),
             textStyle = Type.body.copy(color = shades.text),
-            singleLine = true,
+            lineLimits = TextFieldLineLimits.SingleLine,
             cursorBrush = SolidColor(shades.accent),
-            decorationBox = { field ->
-                if (text.isEmpty()) Text("Найти чат", style = Type.body, color = shades.weak)
+            decorator = { field ->
+                if (state.text.isEmpty()) Text("Найти чат", style = Type.body, color = shades.weak)
                 field()
             },
         )
-        if (text.isNotEmpty()) Touch(Icons.X, "Очистить", Modifier.size(32.dp), 15.dp, shades.weak) { change("") }
+        if (state.text.isNotEmpty()) {
+            Touch(Icons.X, "Очистить", Modifier.size(32.dp), 15.dp, shades.weak) { state.clearText() }
+        }
     }
 }
 
@@ -261,19 +265,18 @@ fun ChatMenu(session: Session, view: View, row: ChatRow, gone: () -> Unit) {
 
 @Composable
 private fun Rename(title: String, done: (String) -> Unit) {
-    var text by remember { mutableStateOf(TextFieldValue(title, TextRange(title.length))) }
+    val text = rememberTextFieldState(title)
     val shape = RoundedCornerShape(14.dp)
     Text("Название чата", Modifier.padding(start = 12.dp, bottom = 10.dp), style = Type.title)
     BasicTextField(
         text,
-        { text = it },
         Modifier.fillMaxWidth().clip(shape).background(shades.field).border(1.dp, shades.line, shape).padding(14.dp),
         textStyle = Type.body.copy(color = shades.text),
         cursorBrush = SolidColor(shades.accent),
-        maxLines = 3,
+        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
     )
     Spacer(Modifier.height(12.dp))
-    Wide("Сохранить", Modifier.fillMaxWidth(), enabled = text.text.isNotBlank()) { done(text.text.trim()) }
+    Wide("Сохранить", Modifier.fillMaxWidth(), enabled = text.text.isNotBlank()) { done(text.text.trim().toString()) }
 }
 
 @Composable

@@ -86,7 +86,11 @@ class Finder(context: Context) {
                     repeat(12) {
                         if (!isActive) return@use
                         for (target in targets(way)) {
-                            runCatching { socket.send(DatagramPacket(call, call.size, target, BEACON)) }
+                            try {
+                                socket.send(DatagramPacket(call, call.size, target, BEACON))
+                            } catch (_: IOException) {
+                                // Не всякая сеть пускает широковещательный запрос.
+                            }
                         }
                         val packet = DatagramPacket(ByteArray(64), 64)
                         try {
