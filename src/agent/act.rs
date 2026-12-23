@@ -22,6 +22,8 @@ use std::{
     thread,
 };
 
+/// Столько вызовов в одном ходе. Ход побольше не ужать, когда место в памяти модели кончается.
+pub(super) const PORTION: usize = 16;
 const FAILED: &str = "Не выполнялось: предыдущий шаг не удался.";
 pub(super) const PRIVATE: &str = "Это служебная папка приложения: переписка, настройки, журнал. Ответа на задачу там нет, а всё важное из разговора у тебя уже есть";
 pub(super) const LOGINS: &str = "Профиль браузера закрыт: в нём пароли и входы пользователя. Не читай его, не копируй и не запускай браузер заново";
@@ -36,7 +38,7 @@ impl Agent {
         let places = Places::new(env.workspace(), env.settings.picture_folder());
         let vision = self.host.ready().is_some_and(|r| r.vision);
         let mode = env.settings.mode;
-        while let Some(call) = self.turn.queue.front().cloned() {
+        while let Some(call) = self.upcoming(chat) {
             let parsed = foreign::parse(&call, &self.offer, &self.servers)
                 .map(|deed| deed.map(Tool::Foreign))
                 .unwrap_or_else(|| tools::parse(&call, &places.workspace, vision))
@@ -95,7 +97,25 @@ impl Agent {
         if self.turn.alone {
             return self.conclude(chat);
         }
+        self.mention_torn(chat);
         self.generate(chat, env);
+    }
+
+    /// Следующий вызов. Остаток длинного ответа идёт новым ходом, модель для этого не спрашивают.
+    fn upcoming(&mut self, chat: &mut ChatThread) -> Option<ToolCall> {
+        if self.turn.queue.is_empty() && !self.turn.later.is_empty() {
+            chat.push(ChatMessage::new(Role::Assistant, ""));
+            self.deal(chat);
+        }
+        self.turn.queue.front().cloned()
+    }
+
+    /// Записывает в последнее сообщение вызовы, которые пойдут этим ходом.
+    pub(super) fn deal(&mut self, chat: &mut ChatThread) {
+        let Some(last) = chat.messages.last_mut() else { return };
+        let count = self.turn.later.len().min(PORTION);
+        last.calls = self.turn.later.drain(..count).collect();
+        self.turn.queue = last.calls.clone().into();
     }
 
     pub(super) fn ask(&mut self, tool: Tool, danger: Option<&'static str>, window: bool) {
@@ -465,6 +485,8 @@ impl Agent {
     }
 
     pub(super) fn skip_rest(&mut self, chat: &mut ChatThread, env: &Env, why: &str) {
+        self.turn.later.clear();
+        self.turn.torn = None;
         while let Some(call) = self.turn.queue.front().cloned() {
             self.record(chat, env, kinds::of(&call.name).label, Output::text(why.into()), true);
         }

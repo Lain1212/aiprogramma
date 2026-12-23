@@ -1,5 +1,5 @@
 use super::{
-    Agent, Env, LOGINS, Output, PRIVATE, State, files, given,
+    Agent, Env, LOGINS, Output, PORTION, PRIVATE, State, files, given,
     policy::{Places, Risk},
     tools::{self, Access, Tool},
 };
@@ -216,10 +216,12 @@ impl Agent {
             Ok(reply) => {
                 let answer = helper.chat.messages.last_mut();
                 if !reply.calls.is_empty() && !helper.last {
+                    // Об остальном помощник попросит снова: он видит, что уже сделано.
+                    let calls = &reply.calls[..reply.calls.len().min(PORTION)];
                     if let Some(answer) = answer {
-                        answer.calls = reply.calls.clone();
+                        answer.calls = calls.to_vec();
                     }
-                    crew.queue = reply.calls.clone().into();
+                    crew.queue = calls.to_vec().into();
                     self.learn(&reply);
                     return self.errand(chat, env);
                 }

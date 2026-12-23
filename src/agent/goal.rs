@@ -468,6 +468,14 @@ impl Agent {
         self.generate(chat, env);
     }
 
+    /// Целые вызовы из оборванного ответа выполнены, а про последний модель должна знать, что его не было.
+    pub(super) fn mention_torn(&mut self, chat: &mut ChatThread) {
+        let Some(name) = self.turn.torn.take() else { return };
+        hint(chat, &format!(
+            "\n[Вызов {name} не поместился в ответ и не выполнялся. Сделай его сейчас, длинный текст раздели на несколько вызовов.]"
+        ));
+    }
+
     /// Следующий ответ дописывается к прошлому сообщению.
     pub(super) fn carries(&mut self, chat: &mut ChatThread) -> bool {
         let carry = std::mem::take(&mut self.turn.way.carry);

@@ -107,6 +107,67 @@ fn a_short_task_gets_no_extra_questions() {
     assert!(b.quiet() && b.notice().is_empty() && !b.chat.goal.open);
 }
 
+fn files(names: std::ops::Range<usize>) -> Vec<(&'static str, Value)> {
+    names.map(|i| ("write_file", json!({"path":format!("{i}.txt"),"content":"1"}))).collect()
+}
+
+/// Сколько вызовов в каждом ходе. Заодно проверяет, что у каждого есть ответ.
+fn portions(body: &Value) -> Vec<usize> {
+    let messages = body["messages"].as_array().unwrap();
+    let counts = messages.iter().filter_map(|m| m["tool_calls"].as_array()).map(Vec::len);
+    let counts: Vec<_> = counts.collect();
+    let told: Vec<_> = messages.iter().filter(|m| m["role"] == "tool").collect();
+    assert_eq!(told.len(), counts.iter().sum::<usize>());
+    assert!(told.iter().all(|m| !m.to_string().contains("Не выполн")));
+    counts
+}
+
+#[test]
+fn every_call_of_a_long_answer_is_done() {
+    let mut b = Bench::new(Mode::Auto);
+    // Места хватает: здесь переписка не ужимается.
+    b.agent.ratio = 6.;
+    b.say("Создай сорок файлов");
+    b.out.send(Event::Delta(Delta::Text("Создаю".into())));
+    b.plan(&files(0..40));
+    let body = b.next_request();
+    assert_eq!(portions(&body), [16, 16, 8]);
+    assert_eq!(std::fs::read_dir(b.dir.join("work")).unwrap().count(), 40);
+    b.verdict("Готово", "", "done");
+    assert!(b.quiet() && b.notice().is_empty());
+}
+
+#[test]
+fn whole_calls_of_a_cut_answer_are_done() {
+    let mut b = Bench::new(Mode::Auto);
+    b.say("Создай файлы");
+    let calls = files(0..2).into_iter().map(|(name, args)| ToolCall {
+        id: args["path"].to_string(),
+        name: name.into(),
+        arguments: args.to_string(),
+    });
+    let reply = Reply { calls: calls.collect(), finish: Finish::Length, ..Reply::default() };
+    b.out.send(Event::Delta(Delta::Tool("write_file".into())));
+    b.out.send(Event::Done(Ok(reply)));
+    let body = b.next_request();
+    assert!(last(&body).contains("write_file не поместился"), "{}", last(&body));
+    assert_eq!(std::fs::read_dir(b.dir.join("work")).unwrap().count(), 2);
+    assert!(!last(&b.write(2)).contains("не поместился"));
+}
+
+#[test]
+fn the_rest_of_a_long_answer_is_dropped_with_its_way() {
+    let mut b = Bench::new(Mode::Auto);
+    b.say("Создай файлы");
+    let mut calls = vec![("write_file", json!({})); 4];
+    calls.extend(files(0..30));
+    b.plan(&calls);
+    assert!(last(&b.next_request()).contains("не ведёт к цели"));
+    b.write(50);
+    let made: Vec<_> = std::fs::read_dir(b.dir.join("work")).unwrap().flatten().collect();
+    assert_eq!(made.iter().map(|f| f.file_name()).collect::<Vec<_>>(), ["50.txt"]);
+}
+
 #[test]
 fn a_repeated_step_leads_to_another_way() {
     let mut b = Bench::new(Mode::Auto);

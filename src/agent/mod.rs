@@ -32,7 +32,7 @@ use crate::{
     runtime::Config,
     storage::{AppSettings, AppStore, ChatMessage, ChatThread, Mode, Project, Role, ToolCall},
 };
-use act::{LOGINS, PRIVATE, given};
+use act::{LOGINS, PORTION, PRIVATE, given};
 pub use crew::{Helper, Stage};
 use parcels::Parcels;
 use prompt::{Key, Setup};
@@ -170,6 +170,10 @@ struct Turn {
     repeats: HashMap<u64, usize>,
     errors: HashMap<String, usize>,
     queue: VecDeque<ToolCall>,
+    /// Вызовы из того же ответа, которым не хватило места в этом ходе.
+    later: VecDeque<ToolCall>,
+    /// Вызов, на котором ответ оборвался.
+    torn: Option<String>,
     snapshot: Option<String>,
     target: String,
     window: Option<u64>,

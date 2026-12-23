@@ -270,13 +270,15 @@ impl Agent {
                 return self.finish(chat, Some(note.into()));
             }
         }
-        if reply.finish == Finish::Length {
+        let cut = reply.finish == Finish::Length;
+        if cut && reply.calls.is_empty() {
             return self.cut_off(chat, env, tool);
         }
         last.content.truncate(last.content.trim_end().len());
         if !reply.calls.is_empty() {
-            last.calls = reply.calls.clone();
-            self.turn.queue = reply.calls.into();
+            self.turn.later = reply.calls.into();
+            self.turn.torn = tool.filter(|_| cut);
+            self.deal(chat);
             self.turn.halt = None;
             self.turn.skipped = false;
             return self.next(chat, env);

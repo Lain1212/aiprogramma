@@ -3,6 +3,9 @@ use anyhow::{Context, Result, anyhow};
 use reqwest::Client;
 use serde_json::Value;
 
+/// Больше вызовов за один ответ не ждём: столько пишет только модель, которая не может остановиться.
+const CALLS: usize = 64;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Delta {
     Text(String),
@@ -47,6 +50,7 @@ struct Parser {
     pending: Vec<u8>,
     reply: Reply,
     done: bool,
+    full: bool,
 }
 
 impl Parser {
@@ -66,6 +70,9 @@ impl Parser {
     }
 
     fn event(&mut self, data: &str, emit: &mut impl FnMut(Delta)) -> Result<(), Failure> {
+        if self.full {
+            return Ok(());
+        }
         if data == "[DONE]" {
             self.done = true;
             return Ok(());
@@ -101,8 +108,9 @@ impl Parser {
         }
         for part in delta["tool_calls"].as_array().into_iter().flatten() {
             let index = part["index"].as_u64().unwrap_or(0) as usize;
-            if index >= 16 {
-                return Err(anyhow!("Слишком много вызовов инструментов").into());
+            if index >= CALLS {
+                (self.full, self.done) = (true, true);
+                return Ok(());
             }
             while self.reply.calls.len() <= index {
                 self.reply.calls.push(ToolCall::default());
@@ -138,7 +146,8 @@ impl Parser {
             }
         }
         if self.reply.finish == Finish::Length {
-            self.reply.calls.clear();
+            // Оборвался только последний вызов. Сервер мог закрыть в нём кавычки, и он выглядел бы целым.
+            self.reply.calls.pop();
         }
         Ok(self.reply)
     }
@@ -179,7 +188,7 @@ pub async fn stream(
     }
     let mut parser = Parser::default();
     // Читаем до закрытия потока: статистика приходит вместе с последним событием.
-    loop {
+    while !parser.full {
         match res.chunk().await {
             Ok(Some(bytes)) => parser.feed(&bytes, &mut emit)?,
             Ok(None) => break,
@@ -193,6 +202,7 @@ pub async fn stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn run(body: &str) -> (Result<Reply, Failure>, Vec<Delta>) {
         let mut parser = Parser::default();
@@ -240,6 +250,35 @@ mod tests {
             reply.unwrap().calls,
             [ToolCall { id: "a".into(), name: "read_file".into(), arguments: "{\"path\":1}".into() }]
         );
+    }
+
+    fn asked(count: usize) -> String {
+        let call = |i: usize| {
+            let call = json!({"index":i,"id":i.to_string(),"function":{"name":"x","arguments":"{}"}});
+            format!("data: {}\n\n", json!({"choices":[{"delta":{"tool_calls":[call]}}]}))
+        };
+        (0..count).map(call).collect()
+    }
+
+    fn end(reason: &str) -> String {
+        format!("data: {}\n\n", json!({"choices":[{"delta":{},"finish_reason":reason}]}))
+    }
+
+    #[test]
+    fn many_calls_are_not_an_error_and_an_endless_answer_is_stopped() {
+        let calls = |body: String| run(&body).0.unwrap();
+        assert_eq!(calls(asked(22) + &end("tool_calls")).calls.len(), 22);
+        for endless in [asked(CALLS + 30), asked(CALLS + 1) + &end("length")] {
+            let reply = calls(endless);
+            assert_eq!((reply.calls.len(), reply.finish), (CALLS, Finish::Stop));
+            assert_eq!(reply.calls[CALLS - 1].arguments, "{}");
+        }
+    }
+
+    #[test]
+    fn a_cut_answer_loses_only_the_last_call() {
+        let reply = run(&(asked(3) + &end("length"))).0.unwrap();
+        assert_eq!((reply.calls.len(), reply.finish), (2, Finish::Length));
     }
 
     #[test]
