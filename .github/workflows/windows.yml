@@ -229,12 +229,11 @@ jobs:
 
   model:
     needs: build
-    if: ${{ !inputs.only || contains(inputs.only, 'model') || contains(inputs.only, 'long') }}
+    if: ${{ !inputs.only || contains(inputs.only, 'model') || contains(inputs.only, 'long') || contains(inputs.only, 'quiz') }}
     strategy:
       fail-fast: false
       matrix:
-        # Длинная задача идёт до часа, её можно запустить и отдельно: only=long.
-        task: ${{ fromJSON(inputs.only && !contains(inputs.only, 'model') && '["long"]' || '["foreign","long"]') }}
+        task: ${{ fromJSON(contains(inputs.only, 'quiz') && '["quiz"]' || contains(inputs.only, 'long') && '["long"]' || '["foreign","quiz","long"]') }}
     runs-on: windows-latest
     timeout-minutes: ${{ matrix.task == 'long' && 75 || 45 }}
     env:

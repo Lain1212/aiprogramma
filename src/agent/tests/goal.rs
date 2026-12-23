@@ -700,7 +700,7 @@ const LONG: &str = "В папке reviews лежат отзывы. Начни с
 #[test]
 #[ignore = "Interactive Windows. Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
 fn half_done_task_with_a_real_model() {
-    if skipped("long") {
+    if skipped("quiz") {
         return;
     }
     let mut b = real(Mode::Auto);
@@ -739,7 +739,7 @@ fn half_done_task_with_a_real_model() {
 #[test]
 #[ignore = "Interactive Windows. Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
 fn words_about_an_unfinished_task_with_a_real_model() {
-    if skipped("long") {
+    if skipped("quiz") {
         return;
     }
     let mut b = real(Mode::Auto);
