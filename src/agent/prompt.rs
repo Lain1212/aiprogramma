@@ -4,6 +4,7 @@ use super::{
     tools::Access,
 };
 use crate::{
+    mcp::Offer,
     paths,
     storage::{Mode, Tone},
 };
@@ -24,10 +25,11 @@ pub(super) struct Setup {
     wishes: String,
     project: Option<(String, String)>,
     skills: Vec<(String, String)>,
+    programs: Option<String>,
 }
 
 impl Setup {
-    pub fn of(env: &Env) -> Self {
+    pub fn of(env: &Env, offer: &Offer) -> Self {
         let settings = env.settings;
         Self {
             access: Access::of(settings),
@@ -37,6 +39,7 @@ impl Setup {
             wishes: settings.wishes.clone(),
             project: env.project.map(|p| (p.name.clone(), p.wishes.trim().to_owned())),
             skills: env.listed.iter().map(|s| (s.name.clone(), s.about.clone())).collect(),
+            programs: offer.told(),
         }
     }
 }
@@ -124,6 +127,9 @@ pub(super) fn instructions(setup: &Setup, vision: bool, memory: &str) -> String 
             paths::desktop().display(),
             if windows { ", например open_app, type_text и press_key" } else { "" },
         ));
+        if let Some(programs) = &setup.programs {
+            text.push_str(&format!("- {programs}\n"));
+        }
         if !setup.pictures.is_empty() {
             text.push_str(&format!(
                 "- Картинки сохраняй в {}, если пользователь не назвал другое место.\n",

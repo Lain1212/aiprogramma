@@ -118,6 +118,21 @@ impl Offer {
         ]
     }
 
+    /// Без этой строки модель не вспоминает о подключённых программах и лезет в консоль.
+    pub fn told(&self) -> Option<String> {
+        if self.tools.is_empty() {
+            return None;
+        }
+        let servers = crate::text::clip(&self.servers.join(", "), 200);
+        let way = match self.direct() {
+            true => String::new(),
+            false => format!(" Нужный инструмент сначала найди через {FIND}, потом вызови через {USE}."),
+        };
+        Some(format!(
+            "К тебе подключены программы: {servers}. Если просьба про них, работай их инструментами, а не командами и окнами.{way}"
+        ))
+    }
+
     pub fn find(&self, query: &str) -> String {
         let query = query.to_lowercase();
         let words: Vec<_> = query.split(|c: char| !c.is_alphanumeric()).map(stem).filter(|word| word.len() > 1).collect();
@@ -192,17 +207,19 @@ mod tests {
             offer.schemas().iter().map(|x| x["function"]["name"].as_str().unwrap().to_owned()).collect()
         };
         assert_eq!(names(&offer), ["Unity_MCP__read_console", "Unity_MCP__manage_scene"]);
+        assert!(offer.told().is_some_and(|text| text.contains("Unity MCP") && !text.contains(FIND)));
         assert_eq!(offer.get("Unity_MCP__manage_scene").unwrap().tool, "manage scene!");
         let many = (0..20).map(|i| tool(&format!("do_{i}"), "Делает")).collect();
         offer.add("много", &known(many), &BTreeSet::from(["do_3".to_owned()]));
         assert_eq!(names(&offer), [FIND, USE]);
         assert!(offer.schemas()[0].to_string().contains("Unity MCP, много"));
+        assert!(offer.told().is_some_and(|text| text.contains("Unity MCP, много") && text.contains(FIND)));
         assert!(offer.get("server__do_2").is_some() && offer.get("server__do_3").is_none());
         let long = known(vec![tool("a", &"слово ".repeat(5000))]);
         let mut one = Offer::default();
         one.add("x", &long, &BTreeSet::new());
         assert_eq!(names(&one), ["x__a"], "длинное описание обрезано и не мешает");
-        assert_eq!(Offer::default().schemas(), Vec::<Value>::new());
+        assert_eq!((Offer::default().schemas(), Offer::default().told()), (Vec::new(), None));
     }
 
     #[test]

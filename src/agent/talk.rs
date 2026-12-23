@@ -73,7 +73,7 @@ impl Agent {
     }
 
     pub(super) fn warm(&mut self, env: &Env) {
-        let setup = Setup::of(env);
+        let setup = Setup::of(env, &self.offer);
         if self.warmed.as_ref() == Some(&setup) {
             return;
         }
@@ -212,7 +212,7 @@ impl Agent {
     }
 
     pub(super) fn system(&mut self, chat: &ChatThread, env: &Env, vision: bool) -> String {
-        let key = Key { chat: chat.id.clone(), vision, setup: Setup::of(env) };
+        let key = Key { chat: chat.id.clone(), vision, setup: Setup::of(env, &self.offer) };
         if let Some((_, text)) = self.system.as_ref().filter(|(k, _)| *k == key) {
             return text.clone();
         }

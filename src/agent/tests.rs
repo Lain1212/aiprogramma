@@ -64,7 +64,7 @@ impl Bench {
     }
 
     fn settle(&mut self) {
-        let setup = self.with(|_, _, env| Setup::of(env));
+        let setup = self.with(|a, _, env| Setup::of(env, &a.offer));
         self.agent.warmed = Some(setup);
     }
 
@@ -1152,7 +1152,7 @@ fn a_confirmed_action_is_not_checked_for_a_minute() {
     b.agent.speed = 5.;
     b.call("write_file", json!({"path":"b.txt","content":"1"}));
     assert_eq!(budget(b.next_request()), LEAST_STEP as u64);
-    let system = instructions(&b.with(|_, _, env| Setup::of(env)), true, "");
+    let system = instructions(&b.with(|a, _, env| Setup::of(env, &a.offer)), true, "");
     assert!(!system.contains("чего не проверил") && system.contains("Не перепроверяй"));
 }
 
@@ -1294,7 +1294,10 @@ fn many_foreign_tools_are_found_by_search_and_helpers_have_none() {
     let (mut b, _site) = connected(Mode::Auto, 30);
     b.settings.helpers = 2;
     b.settle();
-    assert_eq!(offered(&b.say("Скажи серверу привет")), ["find_tools", "use_tool"]);
+    let body = b.say("Скажи серверу привет");
+    assert_eq!(offered(&body), ["find_tools", "use_tool"]);
+    let system = body["messages"][0]["content"].to_string();
+    assert!(system.contains("подключены программы: fake") && system.contains("find_tools"), "{system}");
     b.call("find_tools", json!({"query":"echo text"}));
     b.next_request();
     assert!(b.results()[0].1.contains("fake__echo — Does echo"), "{}", b.results()[0].1);
