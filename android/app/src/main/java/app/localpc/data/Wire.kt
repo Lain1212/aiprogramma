@@ -1,5 +1,3 @@
-// Создано из src/phone/wire.rs, руками не менять.
-// Если проверка нашла разницу, свежий файл лежит в снимках задания Check.
 package app.localpc.data
 
 import kotlinx.serialization.ExperimentalSerializationApi

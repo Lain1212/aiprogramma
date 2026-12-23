@@ -4,8 +4,6 @@ use std::{collections::HashSet, fmt::Write};
 
 const FILE: &str = include_str!("../../android/app/src/main/java/app/localpc/data/Wire.kt");
 const HEAD: &str = "\
-// Создано из src/phone/wire.rs, руками не менять.
-// Если проверка нашла разницу, свежий файл лежит в снимках задания Check.
 package app.localpc.data
 
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -72,7 +70,6 @@ impl<T: Shape> Shape for Vec<T> {
 }
 
 pub struct Field {
-    pub notes: &'static [&'static str],
     pub name: &'static str,
     pub kind: String,
     pub blank: String,
@@ -89,9 +86,8 @@ impl Book {
         self.known.insert(name)
     }
 
-    pub fn class(&mut self, about: &[&str], name: &str, fields: &[Field]) {
+    pub fn class(&mut self, name: &str, fields: &[Field]) {
         self.text.push('\n');
-        self.notes("", about);
         self.body("", name, fields, "");
     }
 
@@ -105,21 +101,12 @@ impl Book {
         self.text.push_str("}\n");
     }
 
-    pub fn union(
-        &mut self,
-        about: &[&str],
-        name: &str,
-        tag: &str,
-        variants: &[(&[&str], &str, &[Field])],
-    ) {
-        self.text.push('\n');
-        self.notes("", about);
+    pub fn union(&mut self, name: &str, tag: &str, variants: &[(&str, &[Field])]) {
         let _ = write!(
             self.text,
-            "@OptIn(ExperimentalSerializationApi::class)\n@Serializable\n@JsonClassDiscriminator(\"{tag}\")\nsealed interface {name} {{\n"
+            "\n@OptIn(ExperimentalSerializationApi::class)\n@Serializable\n@JsonClassDiscriminator(\"{tag}\")\nsealed interface {name} {{\n"
         );
-        for (notes, variant, fields) in variants {
-            self.notes("    ", notes);
+        for (variant, fields) in variants {
             let _ = writeln!(self.text, "    @SerialName(\"{}\")", variant.to_lowercase());
             self.body("    ", variant, fields, &format!(" : {name}"));
             self.text.push('\n');
@@ -135,18 +122,10 @@ impl Book {
         }
         let _ = writeln!(self.text, "{pad}@Serializable\n{pad}data class {name}(");
         for field in fields {
-            self.notes(&format!("{pad}    "), field.notes);
-            let Field { name, kind, blank, .. } = field;
+            let Field { name, kind, blank } = field;
             let _ = writeln!(self.text, "{pad}    val {name}: {kind} = {blank},");
         }
         let _ = writeln!(self.text, "{pad}){parent}");
-    }
-
-    fn notes(&mut self, pad: &str, notes: &[&str]) {
-        if !notes.is_empty() {
-            let text: Vec<_> = notes.iter().map(|note| note.trim()).collect();
-            let _ = writeln!(self.text, "{pad}/** {} */", text.join(" "));
-        }
     }
 }
 

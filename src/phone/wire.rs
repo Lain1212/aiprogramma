@@ -9,17 +9,15 @@ use crate::{
 macro_rules! wire {
     () => {};
     (
-        $(#[doc = $about:expr])*
         struct $name:ident {
-            $($(#[doc = $note:expr])* $field:ident: $kind:ty),* $(,)?
+            $($field:ident: $kind:ty),* $(,)?
         }
         $($rest:tt)*
     ) => {
-        $(#[doc = $about])*
         #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
         #[serde(default)]
         pub struct $name {
-            $($(#[doc = $note])* pub $field: $kind,)*
+            $(pub $field: $kind,)*
         }
 
         #[cfg(test)]
@@ -35,8 +33,8 @@ macro_rules! wire {
             fn describe(book: &mut Book) {
                 if book.new_word(stringify!($name)) {
                     $(<$kind>::describe(book);)*
-                    let fields = [$(field!($(#[doc = $note])* $field: $kind)),*];
-                    book.class(&[$($about),*], stringify!($name), &fields);
+                    let fields = [$(field!($field: $kind)),*];
+                    book.class(stringify!($name), &fields);
                 }
             }
         }
@@ -44,11 +42,9 @@ macro_rules! wire {
         wire! { $($rest)* }
     };
     (
-        $(#[doc = $about:expr])*
         enum $name:ident { $first:ident $(, $next:ident)* $(,)? }
         $($rest:tt)*
     ) => {
-        $(#[doc = $about])*
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
         #[serde(rename_all = "lowercase")]
         pub enum $name {
@@ -81,21 +77,17 @@ macro_rules! wire {
         wire! { $($rest)* }
     };
     (
-        $(#[doc = $about:expr])*
         union $name:ident by $tag:literal {
             $(
-                $(#[doc = $note:expr])*
                 $variant:ident $({ $($field:ident: $kind:ty),* $(,)? })?
             ),* $(,)?
         }
         $($rest:tt)*
     ) => {
-        $(#[doc = $about])*
         #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
         #[serde(rename_all = "lowercase", tag = $tag)]
         pub enum $name {
             $(
-                $(#[doc = $note])*
                 $variant $({ $(#[serde(default)] $field: $kind),* })?,
             )*
             #[default]
@@ -116,9 +108,8 @@ macro_rules! wire {
             fn describe(book: &mut Book) {
                 if book.new_word(stringify!($name)) {
                     $($($(<$kind>::describe(book);)*)?)*
-                    book.union(&[$($about),*], stringify!($name), $tag, &[
+                    book.union(stringify!($name), $tag, &[
                         $((
-                            &[$($note),*] as &[&str],
                             stringify!($variant),
                             &[$($(field!($field: $kind)),*)?] as &[Field],
                         )),*
@@ -133,9 +124,8 @@ macro_rules! wire {
 
 #[cfg(test)]
 macro_rules! field {
-    ($(#[doc = $note:expr])* $name:ident: $kind:ty) => {
+    ($name:ident: $kind:ty) => {
         Field {
-            notes: &[$($note),*],
             name: stringify!($name),
             kind: <$kind>::name(),
             blank: <$kind>::blank(),
