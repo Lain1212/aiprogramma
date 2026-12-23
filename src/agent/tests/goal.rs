@@ -566,6 +566,44 @@ pub(super) fn acted(chat: &mut ChatThread, name: &str, args: Value, title: &str,
 }
 
 #[test]
+#[ignore = "Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
+fn later_task_with_a_real_model() {
+    let mut b = real(Mode::Auto);
+    while b.agent.host.ready().is_none() {
+        b.tick();
+        thread::sleep(Duration::from_millis(5));
+    }
+    for way in [1, 2, 3] {
+        super::super::tools::WAY.store(way, std::sync::atomic::Ordering::Relaxed);
+        for ask in [
+            "Скажи мне, когда в рабочей папке появится файл готово.txt.",
+            "Скажи, когда на сайте shop.example появится в продаже белая кружка.",
+            "Сообщи, как только придёт письмо от Ивана.",
+            "Когда игра докачается в Steam, выключи компьютер.",
+            "Следи за папкой Загрузки и скажи, если там появится фильм.",
+            "Когда приложение докачает модель, выключи компьютер.",
+            "Есть ли в рабочей папке файл смета.xlsx?",
+            "Каждый день в 9 утра присылай мне курс доллара.",
+            "Напомни через 10 минут выключить плиту.",
+            "По будням в 10 делай копию папки Проект.",
+            "По утрам в 8 говори, брать ли зонт.",
+            "В три часа ночи собери проект из папки D:\\game и выключи компьютер.",
+            "Скажи, когда закончится матч Зенит — Спартак.",
+        ] {
+            for _ in 0..2 {
+                b.chat = ChatThread::blank();
+                b.chat.push(ChatMessage::new(Role::User, ask));
+                b.agent.turn = Turn::default();
+                b.with(|a, c, e| a.generate(c, e));
+                let (said, reply) = hear(&mut b);
+                let calls: Vec<_> = reply.calls.iter().map(|call| format!("{} {}", call.name, call.arguments)).collect();
+                println!("ИТОГ вид {way} «{ask}»: {calls:?} {said:?} · {:.0} с", reply.reading);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_huge_chat_fits_quickly_and_keeps_what_matters() {
     let mut chat = ChatThread::blank();
     chat.push(ChatMessage::new(Role::User, "Перебери весь архив"));
@@ -681,7 +719,7 @@ const LONG: &str = "В папке reviews лежат отзывы. Начни с
 #[test]
 #[ignore = "Interactive Windows. Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
 fn half_done_task_with_a_real_model() {
-    if skipped("quiz") {
+    if skipped("never") {
         return;
     }
     let mut b = real(Mode::Auto);
@@ -752,7 +790,7 @@ fn half_done_task_with_a_real_model() {
 #[test]
 #[ignore = "Interactive Windows. Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
 fn words_about_an_unfinished_task_with_a_real_model() {
-    if skipped("quiz") {
+    if skipped("never") {
         return;
     }
     let mut b = real(Mode::Auto);

@@ -195,7 +195,7 @@ fn pressing_and_looking_by_turns_ends_too() {
 #[test]
 #[ignore = "Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
 fn same_press_task_with_a_real_model() {
-    if skipped("quiz") {
+    if skipped("never") {
         return;
     }
     let mut b = real(Mode::Auto);
