@@ -1,6 +1,7 @@
 package app.localpc.ui
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -15,7 +16,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,14 +28,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.clearText
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
@@ -43,7 +39,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,7 +51,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -65,54 +59,17 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import app.localpc.Draft
 import app.localpc.Session
 import app.localpc.View
 import app.localpc.data.Ears
-import app.localpc.data.Mode
-import app.localpc.data.Power
+import app.localpc.data.modern
 import kotlinx.coroutines.launch
 
-/** Сообщение, которое ещё не отправлено. */
-@Stable
-class Draft {
-    val text = TextFieldState()
-    val images = mutableStateListOf<String>()
-
-    /** Номер сообщения, которое исправляют. */
-    var editing by mutableStateOf<Int?>(null)
-    var loading by mutableStateOf(0)
-
-    val empty get() = text.text.isBlank() && images.isEmpty()
-
-    fun write(words: String) = text.setTextAndPlaceCursorAtEnd(words)
-
-    fun add(words: String) {
-        if (words.isBlank()) return
-        val before = text.text.trimEnd().toString()
-        write(if (before.isEmpty()) words else "$before $words")
-    }
-
-    fun clear() {
-        text.clearText()
-        images.clear()
-        editing = null
-    }
-}
-
-val Mode.label: String
-    get() = when (this) {
-        Mode.Chat -> "Разговор"
-        Mode.Ask -> "Спрашивать"
-        Mode.Auto -> "Сам"
-    }
-
-private const val PICTURES = 6
-
 @Composable
-fun Composer(session: Session, view: View, draft: Draft, focus: FocusRequester, picture: (String) -> Unit, screen: () -> Unit) {
+fun Composer(session: Session, view: View, draft: Draft, focus: FocusRequester, screen: () -> Unit) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -121,18 +78,7 @@ fun Composer(session: Session, view: View, draft: Draft, focus: FocusRequester, 
     var recognizing by remember { mutableStateOf(false) }
     var sheet by rememberSaveable { mutableStateOf("") }
     val busy = view.thread?.head?.doing?.busy == true
-    val full = "Не больше шести картинок в сообщении"
-
-    fun take(photos: List<Uri>) {
-        if (photos.size > PICTURES - draft.images.size) session.say(full)
-        for (photo in photos.take(PICTURES - draft.images.size)) scope.launch {
-            draft.loading += 1
-            val bytes = context.shrink(photo)
-            if (bytes == null) session.say("Не удалось открыть картинку")
-            bytes?.let { session.keep(it) }?.let(draft.images::add)
-            draft.loading -= 1
-        }
-    }
+    val modern = view.home?.modern != false
 
     fun record() {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -143,14 +89,17 @@ fun Composer(session: Session, view: View, draft: Draft, focus: FocusRequester, 
             if (sound == null) return@launch session.say("Микрофон занят или недоступен")
             if (sound.isEmpty()) return@launch
             recognizing = true
-            session.listen(sound)?.let(draft::add)
+            session.listen(sound)?.let { draft.add(it) }
             recognizing = false
         }
     }
 
     var target by rememberSaveable { mutableStateOf<Uri?>(null) }
-    val gallery = rememberLauncherForActivityResult(PickMultipleVisualMedia(PICTURES), ::take)
-    val camera = rememberLauncherForActivityResult(TakePicture()) { done -> if (done) take(listOfNotNull(target)) }
+    val gallery = rememberLauncherForActivityResult(PickMultipleVisualMedia(Draft.PICTURES)) { draft.attach(it, photo = true) }
+    val files = rememberLauncherForActivityResult(PickFiles()) { draft.attach(it, photo = false) }
+    val camera = rememberLauncherForActivityResult(TakePicture()) { done ->
+        if (done) draft.attach(listOfNotNull(target), photo = true)
+    }
     fun shoot() {
         val place = context.shot()
         target = place
@@ -174,17 +123,6 @@ fun Composer(session: Session, view: View, draft: Draft, focus: FocusRequester, 
         }
     }
 
-    fun send() {
-        val text = draft.text.text.trim().toString()
-        val index = draft.editing
-        if (index != null) {
-            session.edit(index, text)
-            draft.clear()
-        } else {
-            session.send(text, draft.images.toList()) { draft.clear() }
-        }
-    }
-
     val shape = RoundedCornerShape(26.dp)
     Column(
         Modifier
@@ -201,28 +139,7 @@ fun Composer(session: Session, view: View, draft: Draft, focus: FocusRequester, 
                 Touch(Icons.X, "Не менять", size = 17.dp, tint = shades.weak) { draft.clear() }
             }
         }
-        AnimatedVisibility(draft.images.isNotEmpty() || draft.loading > 0) {
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(4.dp), Arrangement.spacedBy(8.dp)) {
-                draft.images.forEach { name ->
-                    Box {
-                        Picture(session, name, 72.dp, open = picture)
-                        Box(
-                            Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(4.dp)
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = .6f))
-                                .clickable(onClickLabel = "Убрать картинку") { draft.images.remove(name) },
-                            contentAlignment = Alignment.Center,
-                        ) { Glyph(Icons.X, 13.dp, Color.White, "Убрать картинку") }
-                    }
-                }
-                if (draft.loading > 0) {
-                    Box(Modifier.size(72.dp), contentAlignment = Alignment.Center) { Singularity(26.dp) }
-                }
-            }
-        }
+        AnimatedVisibility(draft.cargo.isNotEmpty()) { Luggage(draft, modern) }
         AnimatedContent(recording, label = "input") { on ->
             if (on) {
                 Listening(recorder)
@@ -242,6 +159,7 @@ fun Composer(session: Session, view: View, draft: Draft, focus: FocusRequester, 
                         if (draft.text.text.isEmpty()) {
                             val hint = when {
                                 recognizing -> "Разбираю речь…"
+                                draft.cargo.isNotEmpty() -> "Что с этим сделать?"
                                 busy -> "Можно поправить на ходу"
                                 else -> "Напишите, что сделать"
                             }
@@ -260,15 +178,17 @@ fun Composer(session: Session, view: View, draft: Draft, focus: FocusRequester, 
                 Spacer(Modifier.weight(1f))
                 Touch(Icons.Check, "Готово", tint = shades.onAccent, fill = shades.accent) { recorder.stop() }
             } else {
-                Touch(Icons.Plus, "Добавить картинку", tint = shades.weak) { sheet = "add" }
+                Touch(Icons.Plus, "Добавить фото или файл", tint = shades.weak) { sheet = "add" }
                 Box(Modifier.weight(1f)) { Brainpower(view) { sheet = "model" } }
                 Touch(Icons.Microphone, "Сказать голосом", tint = shades.weak, enabled = view.online && !recognizing, onClick = ::speak)
                 if (busy && draft.empty) {
                     Touch(Icons.StopFill, "Стоп", size = 18.dp, tint = shades.back, fill = shades.text) {
-                        session.stop(draft::add)
+                        session.stop { draft.add(it) }
                     }
+                } else if (draft.leaving) {
+                    Touch(Icons.X, "Пока не отправлять", size = 18.dp, fill = shades.hover, onClick = draft::hold)
                 } else {
-                    val ready = view.online && !draft.empty && !view.sending && draft.loading == 0
+                    val ready = view.online && !draft.empty && !view.sending
                     Touch(
                         Icons.ArrowUp,
                         "Отправить",
@@ -276,7 +196,7 @@ fun Composer(session: Session, view: View, draft: Draft, focus: FocusRequester, 
                         tint = if (ready) shades.onAccent else shades.weak,
                         fill = if (ready) shades.accent else shades.hover,
                         enabled = ready,
-                        onClick = ::send,
+                        onClick = draft::send,
                     )
                 }
             }
@@ -285,44 +205,43 @@ fun Composer(session: Session, view: View, draft: Draft, focus: FocusRequester, 
 
     when (sheet) {
         "add" -> Sheet({ sheet = "" }) { close ->
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), Arrangement.spacedBy(10.dp)) {
-                Tile("Камера", Icons.Camera, Modifier.weight(1f)) {
-                    close()
-                    if (allowed(Manifest.permission.CAMERA)) shoot() else eyes.launch(Manifest.permission.CAMERA)
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Tile("Камера", Icons.Camera, Modifier.weight(1f)) {
+                        close()
+                        if (allowed(Manifest.permission.CAMERA)) shoot() else eyes.launch(Manifest.permission.CAMERA)
+                    }
+                    Tile("Фото", Icons.Image, Modifier.weight(1f)) {
+                        close()
+                        gallery.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
+                    }
                 }
-                Tile("Фото", Icons.Image, Modifier.weight(1f)) {
-                    close()
-                    gallery.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (modern) Tile("Файл", Icons.File, Modifier.weight(1f)) {
+                        close()
+                        try {
+                            files.launch(arrayOf("*/*"))
+                        } catch (_: ActivityNotFoundException) {
+                            session.say("На телефоне нечем выбрать файл")
+                        }
+                    }
+                    Tile("Экран ПК", Icons.Monitor, Modifier.weight(1f)) {
+                        close()
+                        screen()
+                    }
                 }
-                Tile("Экран ПК", Icons.Monitor, Modifier.weight(1f)) {
-                    close()
-                    screen()
+                if (!modern) {
+                    Text(
+                        "Чтобы отправлять файлы, обновите приложение на компьютере",
+                        Modifier.padding(horizontal = 12.dp),
+                        style = Type.small,
+                        color = shades.weak,
+                    )
                 }
             }
         }
         "model" -> Sheet({ sheet = "" }) { Powers(session, view) }
         "voice" -> Sheet({ sheet = "" }) { close -> VoiceNeeded(session, view, close) }
-    }
-}
-
-@Composable
-private fun Brainpower(view: View, open: () -> Unit) {
-    val model = view.home?.models?.find { it.chosen }
-    val mode = view.home?.mode ?: return
-    Row(
-        Modifier.clip(CircleShape).clickable(onClickLabel = "Модель и режим", onClick = open).padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            model?.name ?: "Выбрать модель",
-            Modifier.weight(1f, fill = false),
-            style = Type.small,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(mode.label, style = Type.small, color = shades.weak, maxLines = 1)
-        Glyph(Icons.CaretDown, 12.dp, shades.weak)
     }
 }
 
@@ -370,43 +289,6 @@ fun Sheet(gone: () -> Unit, content: @Composable (close: () -> Unit) -> Unit) {
         Column(Modifier.padding(bottom = 20.dp)) {
             content { scope.launch { state.hide() }.invokeOnCompletion { gone() } }
         }
-    }
-}
-
-@Composable
-private fun Powers(session: Session, view: View) {
-    val home = view.home ?: return
-    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("Модель", Modifier.padding(start = 12.dp, bottom = 4.dp), style = Type.title)
-        if (home.models.isEmpty()) {
-            Text("Скачайте модель на компьютере: раздел «Модели»", Modifier.padding(12.dp), style = Type.small, color = shades.weak)
-        }
-        for (model in home.models) {
-            Entry(
-                model.name,
-                about = model.about,
-                fill = if (model.chosen) shades.raised else Color.Transparent,
-                onClick = { if (!model.chosen) session.choose(model.id) },
-            ) { if (model.chosen) Glyph(Icons.Check, 19.dp, shades.accent, "Выбрана") }
-        }
-        if (home.engine.text.isNotEmpty()) {
-            val failed = home.engine.state == Power.Failed
-            Text(home.engine.text, Modifier.padding(12.dp), style = Type.small, color = if (failed) shades.bad else shades.weak)
-        }
-        Text("Что можно без спроса", Modifier.padding(start = 12.dp, top = 14.dp, bottom = 4.dp), style = Type.title)
-        Pills(Mode.entries.map { it to it.label }, home.mode) { session.tune(mode = it) }
-        Text(
-            when (home.mode) {
-                Mode.Chat -> "Только разговор, без доступа к компьютеру"
-                Mode.Ask -> "Смотрит сам, перед изменениями спросит"
-                Mode.Auto -> "Делает без вопросов, кроме опасного"
-            },
-            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            style = Type.small,
-            color = shades.weak,
-        )
-        Turn("Рассуждать", "Думает дольше, но ошибается реже", home.think) { session.tune(think = it) }
-        Turn("Искать в интернете", "Сам решает, когда это нужно", home.web) { session.tune(web = it) }
     }
 }
 

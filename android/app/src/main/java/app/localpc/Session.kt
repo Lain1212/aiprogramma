@@ -21,6 +21,8 @@ import app.localpc.data.Mode
 import app.localpc.data.News
 import app.localpc.data.Order
 import app.localpc.data.Refused
+import app.localpc.data.Shelf
+import app.localpc.data.Spoiled
 import app.localpc.data.Store
 import app.localpc.data.Stranger
 import app.localpc.data.Verdict
@@ -35,6 +37,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,6 +76,9 @@ class Session(context: Context) {
 
     /** Какой чат слушаем. В кармане это тот, где идёт работа, а не тот, что открыт. */
     private val listening = MutableStateFlow("")
+
+    /** Приложение на экране. Только тогда компьютер предлагает телефону файлы. */
+    private val aboard = MutableStateFlow(true)
     private val threads = object : LinkedHashMap<String, Thread>(16, .75f, true) {
         override fun removeEldestEntry(eldest: Map.Entry<String, Thread>) = size > 12
     }
@@ -83,6 +89,10 @@ class Session(context: Context) {
     private var loop: Job? = null
     private var rest: Job? = null
     private var pocketed = false
+    private val shelf = Shelf(context)
+    val carrier = Carrier(this, scope)
+    val draft = Draft(this, context, shelf, carrier, scope)
+    val parcels = Parcels(this, shelf, carrier)
 
     val view: StateFlow<View> = state.asStateFlow()
     val task: StateFlow<Task?> = work.asStateFlow()
@@ -98,7 +108,9 @@ class Session(context: Context) {
         rest?.cancel()
         pocketed = false
         listening.value = state.value.chat
+        aboard.value = true
         connect()
+        carrier.resume()
     }
 
     /** Приложение свернули. Пока идёт работа, связь держит [Watcher]. */
@@ -109,6 +121,8 @@ class Session(context: Context) {
         rest = scope.launch {
             // Камера и выбор фото тоже закрывают приложение, но ненадолго.
             delay(60_000)
+            aboard.value = false
+            carrier.pause()
             if (work.value == null) sleep()
         }
     }
@@ -131,8 +145,8 @@ class Session(context: Context) {
                     val found = line ?: finder.find(computer) ?: throw IOException()
                     line = found
                     remember(computer, found)
-                    listening.collectLatest { chat ->
-                        found.live(chat).collect {
+                    listening.combine(aboard, ::Pair).collectLatest { (chat, open) ->
+                        found.live(chat, open).collect {
                             pause = 400
                             hear(chat, it)
                         }
@@ -223,6 +237,8 @@ class Session(context: Context) {
         threads.clear()
         pictures.evictAll()
         listening.value = ""
+        draft.astray()
+        parcels.clear()
         state.update { View(computer = it.computer, look = it.look, pairing = it.pairing) }
     }
 
@@ -273,11 +289,15 @@ class Session(context: Context) {
         listening.value = ""
     }
 
-    fun send(text: String, images: List<String>, sent: () -> Unit) {
+    /** [sent] узнаёт, что помешало, или получает `null`, если всё ушло. */
+    fun send(text: String, images: List<String>, files: List<String>, sent: (Exception?) -> Unit) {
         val (chat, project) = state.value.run { chat to project }
         state.update { it.copy(sending = true) }
-        order(Order.Send(chat, project, text, images), { state.update { it.copy(sending = false) } }) { done ->
-            sent()
+        val after = { trouble: Exception? ->
+            state.update { it.copy(sending = false) }
+            sent(trouble)
+        }
+        order(Order.Send(chat, project, text, images, files), after) { done ->
             if (state.value.chat == chat && done.chat != chat) open(done.chat)
         }
     }
@@ -301,30 +321,49 @@ class Session(context: Context) {
 
     fun choose(model: String) = order(Order.Model(model))
 
+    /** Запускает или останавливает модель на компьютере. */
+    fun power(on: Boolean) = order(Order.Engine(on))
+
+    /** Файл сохранён или не нужен: компьютеру больше не нужно его предлагать. */
+    fun settle(parcel: String) = whisper(Order.Parcel(parcel))
+
+    fun discard(files: List<String>) = whisper(Order.Discard(files))
+
     fun tune(mode: Mode? = null, think: Boolean? = null, web: Boolean? = null) =
         order(Order.Set(mode, think, web))
 
     fun fetchVoice() = order(Order.Voice)
 
-    private fun order(order: Order, after: () -> Unit = {}, then: (Done) -> Unit = {}) {
+    private fun order(order: Order, after: (Exception?) -> Unit = {}, then: (Done) -> Unit = {}) {
         scope.launch {
-            try {
+            val trouble = try {
                 then(reach().order(order))
+                null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                tell(e)
-            } finally {
-                after()
+                e.also(::tell)
+            }
+            after(trouble)
+        }
+    }
+
+    /** Просьба, о неудаче которой человеку знать незачем. */
+    private fun whisper(order: Order) {
+        scope.launch {
+            try {
+                reach().order(order)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Компьютер сам забудет о файле через час.
             }
         }
     }
 
-    private fun reach(): Line = line ?: throw IOException()
+    internal fun reach(): Line = line ?: throw IOException()
 
     // Картинки и звук
-
-    suspend fun keep(picture: ByteArray): String? = attempt { reach().keep(picture) }
 
     suspend fun screen(): ByteArray? = attempt { reach().screen() }
 
@@ -351,12 +390,13 @@ class Session(context: Context) {
 
     // Мелочи
 
-    private fun tell(e: Exception) = say(
-        when (e) {
-            is Refused, is Stranger -> e.message.orEmpty()
-            else -> "Компьютер не отвечает, попробуйте ещё раз"
-        },
-    )
+    private fun tell(e: Exception) = say(words(e))
+
+    /** Что случилось, словами. */
+    internal fun words(e: Exception): String = when (e) {
+        is Refused, is Stranger, is Spoiled -> e.message.orEmpty()
+        else -> "Компьютер не отвечает, попробуйте ещё раз"
+    }
 
     fun say(text: String?) = state.update { it.copy(notice = text) }
 

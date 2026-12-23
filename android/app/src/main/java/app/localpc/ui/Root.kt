@@ -36,6 +36,7 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +50,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,6 +60,7 @@ import app.localpc.BuildConfig
 import app.localpc.Notices
 import app.localpc.Session
 import app.localpc.View
+import app.localpc.data.compareVersions
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalTime
@@ -84,13 +88,29 @@ private fun Room(session: Session, view: View) {
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
-    val draft = remember { Draft() }
+    val draft = session.draft
     var picture by rememberSaveable { mutableStateOf<String?>(null) }
     var screen by rememberSaveable { mutableStateOf(false) }
     AskToNotify(session, view)
     BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
     BackHandler(!drawer.isOpen && view.chat.isNotEmpty()) { session.fresh() }
-    LaunchedEffect(view.chat) { draft.editing?.let { draft.clear() } }
+    LaunchedEffect(view.chat) { if (draft.editing?.chat.let { it != null && it != view.chat }) draft.clear() }
+    // Окно ещё выезжает, а клавиатура откроется, только когда оно станет главным.
+    val front = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(front, draft.calling) {
+        if (!front || !draft.calling) return@LaunchedEffect
+        scope.launch { drawer.close() }
+        focus.requestFocus()
+        keyboard?.show()
+        draft.calling = false
+    }
+    val glass = LocalView.current
+    val moving = session.carrier.moving
+    DisposableEffect(moving) {
+        // Погасший экран остановил бы передачу.
+        glass.keepScreenOn = moving
+        onDispose { glass.keepScreenOn = false }
+    }
 
     ModalNavigationDrawer(
         drawerContent = { Side(session, view) { scope.launch { drawer.close() } } },
@@ -109,16 +129,14 @@ private fun Room(session: Session, view: View) {
             Strip(session, view)
             val thread = view.thread
             if (view.chat.isEmpty()) {
-                Hello(view, Modifier.weight(1f)) {
+                Hello(view, busy = draft.shared && !draft.empty, Modifier.weight(1f)) {
                     draft.write(it)
                     focus.requestFocus()
                 }
             } else if (thread != null) {
                 val hands = remember(session) {
                     Hands(session, { picture = it }) {
-                        draft.write(it.text)
-                        draft.images.clear()
-                        draft.editing = it.index
+                        draft.edit(session.view.value.chat, it)
                         focus.requestFocus()
                     }
                 }
@@ -126,8 +144,10 @@ private fun Room(session: Session, view: View) {
             } else {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Singularity(40.dp) }
             }
+            ParcelCards(session, view)
             Bubble(session, view)
-            Composer(session, view, draft, focus, { picture = it }) { screen = true }
+            Gift(session, view, draft)
+            Composer(session, view, draft, focus) { screen = true }
             Spacer(Modifier.height(10.dp))
         }
     }
@@ -139,7 +159,7 @@ private fun Room(session: Session, view: View) {
         BackHandler { screen = false }
         ScreenViewer(session, { bytes ->
             screen = false
-            scope.launch { session.keep(bytes)?.let(draft.images::add) }
+            draft.attach(bytes)
         }) { screen = false }
     }
 }
@@ -160,14 +180,15 @@ private fun AskToNotify(session: Session, view: View) {
 @Composable
 private fun Top(session: Session, view: View, menu: () -> Unit) {
     var open by remember { mutableStateOf(false) }
+    var power by remember { mutableStateOf(false) }
     val row = view.home?.chats?.find { it.id == view.chat }
     Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Touch(Icons.List, "Чаты", onClick = menu)
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             val title = view.thread?.head?.title?.ifEmpty { null } ?: row?.title
             if (view.chat.isNotEmpty() && title != null) {
                 Row(
-                    Modifier.clip(CircleShape).clickable(enabled = row != null) { open = true }.padding(horizontal = 14.dp, vertical = 9.dp),
+                    Modifier.clip(CircleShape).clickable(enabled = row != null) { open = true }.padding(horizontal = 14.dp, vertical = 5.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -175,10 +196,12 @@ private fun Top(session: Session, view: View, menu: () -> Unit) {
                     Glyph(Icons.CaretDown, 12.dp, shades.weak)
                 }
             }
+            Readiness(view) { power = true }
         }
         Touch(Icons.NotePencil, "Новый чат", enabled = view.chat.isNotEmpty()) { session.fresh() }
     }
     if (open && row != null) ChatMenu(session, view, row) { open = false }
+    if (power) Sheet({ power = false }) { Powers(session, view) }
 }
 
 /** Полоса сверху: нет связи или вышла новая версия. */
@@ -215,13 +238,6 @@ private fun Strip(session: Session, view: View) {
             Notice("На компьютере старая версия. Обновите её там в настройках", "Понятно") { hidden = true }
         }
     }
-}
-
-/** Последнее число — мелкие правки, телефон и компьютер от них не расходятся. */
-internal fun compareVersions(a: String, b: String): Int {
-    if (a.isEmpty()) return 0
-    val (left, right) = listOf(a, b).map { text -> text.split('.').take(2).map { it.toIntOrNull() ?: 0 } }
-    return left.zip(right).firstOrNull { (x, y) -> x != y }?.let { (x, y) -> x.compareTo(y) } ?: 0
 }
 
 @Composable
@@ -294,7 +310,7 @@ private val ideas = listOf(
 )
 
 @Composable
-private fun Hello(view: View, modifier: Modifier, pick: (String) -> Unit) {
+private fun Hello(view: View, busy: Boolean, modifier: Modifier, pick: (String) -> Unit) {
     val project = view.home?.projects?.find { it.id == view.project }
     Column(
         modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -311,7 +327,7 @@ private fun Hello(view: View, modifier: Modifier, pick: (String) -> Unit) {
         )
         if (project != null) {
             Text("Новый чат проекта", Modifier.padding(top = 6.dp), style = Type.body, color = shades.weak)
-        } else {
+        } else if (!busy) {
             Spacer(Modifier.height(26.dp))
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 18.dp), Arrangement.spacedBy(8.dp)) {
                 for ((name, text) in ideas) {

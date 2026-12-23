@@ -160,11 +160,13 @@ private fun Said(item: User, hands: Hands) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var menu by remember { mutableStateOf(false) }
+    val (words, files) = remember(item.text) { parted(item.text) }
     Column(
         Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        for (file in files) Enclosed(file)
         if (item.images.isNotEmpty()) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
@@ -174,10 +176,10 @@ private fun Said(item: User, hands: Hands) {
                 item.images.forEach { Picture(hands.session, it, side, open = hands.picture) }
             }
         }
-        if (item.text.isNotBlank()) {
+        if (words.isNotBlank()) {
             Box {
                 Text(
-                    item.text,
+                    words,
                     Modifier
                         .widthIn(max = 320.dp)
                         .clip(RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp))

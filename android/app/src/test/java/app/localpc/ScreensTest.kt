@@ -1,5 +1,6 @@
 package app.localpc
 
+import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -8,14 +9,17 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.core.net.toUri
 import androidx.test.core.app.ApplicationProvider
 import app.localpc.data.Ask
 import app.localpc.data.ChatRow
 import app.localpc.data.Computer
 import app.localpc.data.DiffLine
 import app.localpc.data.Doing
+import app.localpc.data.Engine
 import app.localpc.data.Head
 import app.localpc.data.Home
 import app.localpc.data.Item
@@ -28,6 +32,8 @@ import app.localpc.data.Look
 import app.localpc.data.Mark
 import app.localpc.data.Model
 import app.localpc.data.Outcome
+import app.localpc.data.Parcel
+import app.localpc.data.Power
 import app.localpc.data.Project
 import app.localpc.data.Side
 import app.localpc.ui.Dressed
@@ -69,6 +75,7 @@ class ScreensTest {
             Model("a", "Быстрая", "Qwen3.5 4B", chosen = true),
             Model("b", "Умная", "Qwen3.5 35B"),
         ),
+        engine = Engine(Power.Ready),
     )
 
     private fun view(vararg items: List<Item>, doing: Doing = Doing(), look: Look = Look.Light) = View(
@@ -215,8 +222,9 @@ class ScreensTest {
 
     @Test
     fun attach() = shot("11-attach", view(*talk, look = Look.Dark)) {
-        tap("Добавить картинку")
+        tap("Добавить фото или файл")
         seen("Экран ПК")
+        seen("Файл")
     }
 
     @Test
@@ -224,4 +232,123 @@ class ScreensTest {
         "12-lost",
         view(*talk).copy(online = false, trouble = "Не вижу компьютер. Проверьте, что он включён и на нём открыт LocalPC Agent"),
     ) { compose.mainClock.advanceTimeBy(2000) }
+
+    private fun powered(state: Power, text: String = "", busy: Boolean = false) = home.copy(
+        engine = Engine(state, text),
+        chats = home.chats.map { it.copy(busy = busy && it.id == "2") },
+    )
+
+    @Test
+    fun modelOff() = shot("13-model-off", view(*talk).copy(home = powered(Power.Off))) {
+        seen("Модель выключена")
+        tap("Быстрая")
+        seen("Запустить")
+    }
+
+    @Test
+    fun modelFailed() = shot(
+        "14-model-failed",
+        view(*talk, look = Look.Dark).copy(home = powered(Power.Failed, "Не хватило памяти. Закройте лишние программы или выберите модель поменьше")),
+    ) {
+        tap("Модель не запустилась")
+        seen("Ещё раз")
+    }
+
+    @Test
+    fun modelStop() = shot("15-model-stop", view(*talk).copy(home = powered(Power.Loading, "Загружаю модель · 40%", busy = true))) {
+        tap("Быстрая")
+        tap("Остановить")
+        seen("Помощник сейчас работает, и задача прервётся.")
+    }
+
+    /** Старый компьютер не умеет ни останавливать модель, ни принимать файлы. */
+    @Test
+    fun oldComputer() = shot("16-old-computer", view(*talk).copy(home = powered(Power.Ready).copy(version = "0.4.1"))) {
+        tap("Добавить фото или файл")
+        seen("Чтобы отправлять файлы, обновите приложение на компьютере")
+        compose.onNodeWithText("Файл").assertDoesNotExist()
+    }
+
+    private fun cargo(name: String, size: Long, trip: Trip) = Cargo("content://other/$name".toUri(), false).also {
+        it.name = name
+        it.size = size
+        it.trip = trip
+    }
+
+    private fun photo(trip: Trip) = Cargo("content://other/photo".toUri(), true).also {
+        it.preview = Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF7FA58B.toInt()) }
+        it.trip = trip
+    }
+
+    @Test
+    fun luggage() {
+        session.draft.cargo += listOf(
+            photo(Trip.There("1")),
+            cargo("Отчёт за декабрь, исправленный.pdf", 2_411_724, Trip.Going(.4f)),
+            cargo("Видео с дачи.mp4", 1_300_000_000, Trip.Waiting),
+        )
+        shot("17-files", view(*talk))
+    }
+
+    @Test
+    fun luggageFailed() {
+        session.draft.cargo += listOf(
+            cargo("Видео с дачи.mp4", 1_300_000_000, Trip.Failed("На компьютере не хватает места для этого файла")),
+            photo(Trip.Failed("Компьютер не отвечает")),
+        )
+        shot("18-files-failed", view(*talk, look = Look.Dark))
+    }
+
+    @Test
+    fun parcel() = shot(
+        "19-parcel",
+        view(*talk).copy(home = home.copy(parcels = listOf(Parcel("7", "отчёт.pdf", 2_411_724)))),
+    ) {
+        seen("Компьютер предлагает файл")
+        seen("отчёт.pdf")
+    }
+
+    @Test
+    fun parcels() {
+        fun delivery(name: String, trip: Trip) = Delivery(Parcel(name, name, 734_003_200)).also {
+            it.trip = trip
+            it.uri = "content://media/1".toUri()
+        }
+        session.parcels.taken += listOf(delivery("отчёт.pdf", Trip.There()), delivery("Запись экрана.mp4", Trip.Going(.62f)))
+        shot("20-parcels", view(*talk, look = Look.Dark))
+    }
+
+    @Test
+    fun share() {
+        session.draft.welcome(Shared("https://habr.com/ru/articles/123456/", emptyList()))
+        shot("21-share-link", view().copy(chat = "", thread = null)) {
+            seen("Открой на компьютере")
+            compose.onAllNodes(isFocused() and hasSetTextAction()).assertCountEquals(1)
+        }
+    }
+
+    @Test
+    fun shareToChat() {
+        session.draft.shared = true
+        session.draft.cargo += photo(Trip.Waiting)
+        shot("22-share-chat", view(look = Look.Dark).copy(chat = "", thread = null)) {
+            seen("Что тут?")
+            // Второй «Новый чат» лежит в закрытом списке чатов.
+            compose.onAllNodesWithText("Новый чат")[0].performClick()
+            settle()
+            seen("Куда отправить")
+        }
+    }
+
+    @Test
+    fun shareBeforePairing() {
+        session.draft.welcome(Shared("https://habr.com/ru/articles/123456/", emptyList()))
+        shot("23-share-welcome", View(look = Look.Light))
+    }
+
+    @Test
+    fun sentFiles() = shot(
+        "24-sent-files",
+        view(listOf(User(0, "Коротко расскажи, о чём этот файл\n\"C:\\Users\\Дом\\Downloads\\Отчёт за декабрь.pdf\""))),
+    ) { seen("Отчёт за декабрь.pdf") }
 }

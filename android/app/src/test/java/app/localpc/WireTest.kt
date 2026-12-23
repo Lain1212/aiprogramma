@@ -12,8 +12,8 @@ import app.localpc.data.News
 import app.localpc.data.Order
 import app.localpc.data.Verdict
 import app.localpc.data.broadcast
+import app.localpc.data.compareVersions
 import app.localpc.data.wire
-import app.localpc.ui.compareVersions
 import app.localpc.ui.era
 import app.localpc.ui.fit
 import app.localpc.ui.loud

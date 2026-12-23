@@ -17,7 +17,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.IOException
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -26,6 +25,11 @@ import kotlin.math.sqrt
 private const val SIDE = 2048
 
 fun decode(bytes: ByteArray): Bitmap? = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+
+/** Уменьшенная картинка для карточки в поле ввода. */
+suspend fun small(bytes: ByteArray): Bitmap? = withContext(Dispatchers.Default) {
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = 4 })
+}
 
 /** Готовит снимок к отправке: поворачивает как надо и уменьшает. */
 suspend fun Context.shrink(photo: Uri): ByteArray? = withContext(Dispatchers.IO) {
@@ -43,7 +47,8 @@ suspend fun Context.shrink(photo: Uri): ByteArray? = withContext(Dispatchers.IO)
             }
         }
         ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
-    } catch (_: IOException) {
+    } catch (_: Exception) {
+        // Картинку могло прислать чужое приложение, и сломаться она может по-разному.
         null
     }
 }

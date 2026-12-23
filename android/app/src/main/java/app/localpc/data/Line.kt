@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -19,6 +20,7 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
+import java.io.InputStream
 import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
@@ -77,18 +79,24 @@ class Line(val host: String, val port: Int, private val http: OkHttpClient, priv
     // Пока компьютер молчит, он всё равно подаёт голос каждые четыре секунды.
     private val attentive = http.newBuilder().readTimeout(Duration.ofSeconds(13)).build()
 
-    private fun request(path: String, chat: String? = null, body: RequestBody? = null): Request {
+    // Большой файл записывается на диск не сразу. Отдельная очередь не задерживает остальные просьбы.
+    private val patient by lazy {
+        val queue = Dispatcher().apply { maxRequestsPerHost = 2 }
+        http.newBuilder().dispatcher(queue).readTimeout(Duration.ofMinutes(3)).build()
+    }
+
+    private fun request(path: String, vararg query: Pair<String, String>, body: RequestBody? = null): Request {
         val url = HttpUrl.Builder().scheme("https").host(host).port(port).encodedPath(path)
-        chat?.let { url.addQueryParameter("chat", it) }
+        for ((name, value) in query) url.addQueryParameter(name, value)
         val request = Request.Builder().url(url.build())
         if (key.isNotEmpty()) request.header("Authorization", "Bearer $key")
         body?.let(request::post)
         return request.build()
     }
 
-    private suspend fun <T> ask(request: Request, read: (Response) -> T): T =
+    private suspend fun <T> ask(request: Request, by: OkHttpClient = http, read: (Response) -> T): T =
         suspendCancellableCoroutine { waiting ->
-            val call = http.newCall(request)
+            val call = by.newCall(request)
             waiting.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) = waiting.resumeWithException(e)
@@ -129,9 +137,22 @@ class Line(val host: String, val port: Int, private val http: OkHttpClient, priv
 
     suspend fun screen(): ByteArray = ask(request("/screen")) { it.body.bytes() }
 
-    /** Новости компьютера и одного чата, пока их слушают. */
-    fun live(chat: String): Flow<News> = callbackFlow {
-        val call = attentive.newCall(request("/live", chat = chat))
+    /** Отправляет файл и возвращает номер, под которым он ждёт на компьютере. */
+    suspend fun send(name: String, source: Source, moved: (Float) -> Unit): String {
+        val request = request("/file", "name" to name, body = Pour(source, moved)).newBuilder()
+            // Если файл не поместится, компьютер откажет сразу, а не после последнего байта.
+            .header("Expect", "100-continue")
+            .build()
+        return ask(request, patient) { wire.decodeFromString<Kept>(it.body.string()).name }
+    }
+
+    /** Забирает файл, который предложил компьютер. */
+    suspend fun <T> fetch(parcel: String, take: (InputStream, Long) -> T): T =
+        ask(request("/parcel/$parcel"), patient) { take(it.body.byteStream(), it.body.contentLength()) }
+
+    /** Новости компьютера и одного чата, пока их слушают. [open] — приложение на экране, а не в кармане. */
+    fun live(chat: String, open: Boolean): Flow<News> = callbackFlow {
+        val call = attentive.newCall(request("/live", "chat" to chat, "open" to if (open) "1" else "0"))
         launch(Dispatchers.IO) {
             try {
                 call.execute().use { response ->

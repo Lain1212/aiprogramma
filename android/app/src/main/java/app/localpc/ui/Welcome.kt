@@ -98,6 +98,16 @@ fun Welcome(session: Session, view: View) {
             color = shades.weak,
             textAlign = TextAlign.Center,
         )
+        if (session.draft.shared && !session.draft.empty) {
+            Row(
+                Modifier.padding(top = 24.dp).widthIn(max = 420.dp).clip(RoundedCornerShape(16.dp)).background(shades.raised).padding(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Glyph(Icons.ShareNetwork, 21.dp, shades.accent)
+                Text("То, чем вы поделились, подождёт здесь. Привяжите компьютер, и его можно будет отправить", style = Type.small)
+            }
+        }
         Spacer(Modifier.height(34.dp))
         Column(Modifier.widthIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Move(1, "Откройте LocalPC Agent на компьютере: Настройки → Телефон")

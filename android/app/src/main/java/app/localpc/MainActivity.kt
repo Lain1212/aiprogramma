@@ -16,7 +16,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (savedInstanceState == null) take(intent)
+        // Система могла закрыть приложение, пока присланное ждало отправки.
+        val again = savedInstanceState?.getBoolean(GIFT) == true && session.draft.empty
+        if (savedInstanceState == null || again) take(intent)
         setContent {
             val view by session.view.collectAsStateWithLifecycle()
             Dressed(view.look) { Root(session, view) }
@@ -25,13 +27,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         take(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(GIFT, session.draft.shared)
     }
 
     private fun take(intent: Intent) {
         val link = intent.takeIf { it.action == Intent.ACTION_VIEW }?.dataString
         val chat = intent.getStringExtra(CHAT).orEmpty()
+        val gift = intent.shared(this)
         when {
+            gift != null -> session.draft.welcome(gift)
             link != null -> session.offer(link)
             chat.isNotEmpty() -> session.open(chat)
         }
@@ -53,5 +63,6 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val CHAT = "chat"
+        private const val GIFT = "gift"
     }
 }
