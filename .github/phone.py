@@ -1,5 +1,3 @@
-"""Проходит путь пользователя на телефоне: привязал, написал, разрешил из уведомления, переслал файлы,
-продолжил прерванное, вернул файлы, подключился не из дома."""
 import os
 import pathlib
 import re
@@ -57,7 +55,6 @@ def look(pattern, seconds=30):
         for node in seen:
             if re.search(pattern, words(node), re.M):
                 return node, seen
-            # Перегруженный эмулятор подвешивает свой рабочий стол, и окно об этом закрывает приложение.
             if node.get("text") == "Close app" and not any("LocalPC" in words(other) for other in seen):
                 press(node)
         time.sleep(0.5)
@@ -86,7 +83,6 @@ def done(text):
 
 
 def pull(path):
-    """Файл с телефона. Пусто, если его там нет."""
     asked = subprocess.run(["adb", "exec-out", f"cat '{path}' 2>/dev/null"], capture_output=True, timeout=120)
     return asked.stdout
 
@@ -97,7 +93,6 @@ def same(what, one, two):
 
 
 def give(path, name, folder):
-    """Кладёт файл на телефон так, чтобы его увидели остальные приложения."""
     adb("push", str(path), f"/sdcard/{folder}/{name}")
     shell("content call --uri content://media --method scan_volume --arg external_primary")
 
@@ -105,7 +100,6 @@ def give(path, name, folder):
 adb("install", "-r", sys.argv[1])
 shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS", check=False)
 shell("settings put system show_touches 0", check=False)
-# Медленный эмулятор объявляет зависшими чужие приложения и закрывает экран окном о них.
 shell("settings put global hide_error_dialogs 1", check=False)
 
 shell(f"am start -W -n {APP}/.MainActivity")
@@ -247,7 +241,6 @@ same("Фото из «Поделиться»", (downloads / "foto.png").read_byt
 shot("20-photo-answer")
 done("фото из «Поделиться» дошло и картинкой, и файлом")
 
-# Свой же файл по чужой просьбе не отдаём, а чужой адрес не роняет приложение.
 own_file = f"content://{APP}.files/shots/1.jpg"
 shell(f"{send} -t image/jpeg --eu android.intent.extra.STREAM {own_file}")
 find("Этим файлом поделиться не получилось")
@@ -279,13 +272,11 @@ products = gift.with_name("Список.txt")
 
 
 def listed(text):
-    """Что сейчас в списке на компьютере."""
     if (now := products.read_text("utf-8")) != text:
         sys.exit(f"В списке «{now}», а должно быть «{text}»")
 
 
 def returned():
-    """Итог пришёл в конец чата, а отметка осталась выше, под самой задачей."""
     find("^Вернул, как было", 40)
     listed("молоко")
     mark = "^Файлы этой задачи возвращены$"
@@ -312,13 +303,13 @@ tap("^1 из 3")
 done("видно цель и план")
 
 tap("^Стоп$")
-find("^Прервалась · 1 из 3$")
+find("^Не закончена · 1 из 3$")
 shot("26-paused")
 tap("^Продолжить$")
 find("Список готов", 40)
 find("^Вернуть как было$")
 time.sleep(1)
-if shown("Прервалась|^1 из 3"):
+if shown("Не закончена|^1 из 3"):
     sys.exit("Задача закончена, а цель осталась на экране")
 listed("молоко, хлеб")
 done("прерванная задача продолжена с телефона")
@@ -332,8 +323,6 @@ tap("^Вернуть$")
 returned()
 shot("28-undone")
 done("файлы на компьютере вернулись, какими были")
-
-# Дальше телефон уходит из дома.
 
 
 def pin(title):
@@ -356,7 +345,6 @@ find("^Готово. Когда", 40)
 shot("30-allowed")
 done("телефону разрешили подключаться не из дома")
 
-# Закрыт только домашний вход. Сам компьютер работает, до него остаётся дорога через интернет.
 adb("root")
 adb("wait-for-device")
 rule = f"OUTPUT -p tcp -d 10.0.2.2 --dport {re.search(r'[?&]p=([0-9]+)', link)[1]} -j REJECT --reject-with tcp-reset"
@@ -384,7 +372,6 @@ tap("^Разрешить$", 40)
 danger = "Разрешить опасное действие"
 find(danger)
 until = time.time() + 30
-# Первое «Назад» убирает клавиатуру, второе закрывает сам вопрос.
 while time.time() < until and not shown("^Разрешить$"):
     if shown(danger):
         shell("input keyevent KEYCODE_BACK")
