@@ -251,7 +251,7 @@ fn real_server_falls_and_the_task_goes_on() {
     assert!(times <= own && (times > 0 || own > 1), "сделано не один раз: {times} из {own}, {log:?}");
     trouble::freeze();
     lap("подвешен");
-    b.chat.push(ChatMessage::new(Role::User, "Теперь расскажи о лесе."));
+    b.chat.push(ChatMessage::new(Role::User, "Ответь одним словом: какого цвета трава?"));
     b.with(|a, c, e| a.begin(c, e));
     until(&mut b, 60, |b| matches!(b.agent.state, State::Waiting));
     lap("замечен");

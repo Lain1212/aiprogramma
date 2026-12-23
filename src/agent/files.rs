@@ -314,9 +314,15 @@ fn fits(name: &str, find: &str) -> bool {
     })
 }
 
+fn masks(find: &str) -> Vec<&str> {
+    let between: &[char] = if find.contains('*') { &['|', ';', ','] } else { &['|'] };
+    find.split(between).map(str::trim).filter(|mask| !mask.is_empty()).collect()
+}
+
 pub fn list(path: &Path, find: &str, text: &str, cancel: &AtomicBool) -> Result<Output> {
     ensure!(path.is_dir(), absent("Нет папки", path));
     let find = find.trim().to_lowercase();
+    let masks = masks(&find);
     let text = text.trim().to_lowercase();
     let deep = !find.is_empty() || !text.is_empty();
     let (mut rows, mut named) = (Vec::new(), Vec::new());
@@ -345,7 +351,9 @@ pub fn list(path: &Path, find: &str, text: &str, cancel: &AtomicBool) -> Result<
             let shown = shown.strip_prefix(path).unwrap_or(&shown).display().to_string();
             let row = |inside| (!meta.is_dir(), shown, meta.len(), inside);
             match inside {
-                Some(inside) if find.is_empty() || fits(&name.to_lowercase(), &find) => rows.push(row(inside)),
+                Some(inside) if find.is_empty() || masks.iter().any(|mask| fits(&name.to_lowercase(), mask)) => {
+                    rows.push(row(inside))
+                }
                 None if find.is_empty() && name.to_lowercase().contains(&text) => named.push(row(String::new())),
                 _ => (),
             }
@@ -597,6 +605,23 @@ mod tests {
         go("заметка", "запись");
         go("Фото", "Альбом");
         assert!(dir.join("Альбом/сад.jpg").is_file() && dir.join("запись").is_file());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn several_kinds_of_files_are_found_at_once() {
+        let dir = dir();
+        for name in ["дача.JPG", "схема.png", "смета, май.pdf", "рецепт.txt"] {
+            fs::write(dir.join(name), "1").unwrap();
+        }
+        let count = |find: &str| {
+            let found = list(&dir, find, "", &AtomicBool::new(false)).unwrap().text;
+            found.lines().skip(1).filter(|line| line.contains(" · ")).count()
+        };
+        for find in ["*.jpg|*.jpeg|*.png", "*.jpg, *.png", "*.jpg;*.png", "дача|схема"] {
+            assert_eq!(count(find), 2, "{find}");
+        }
+        assert_eq!((count("смета, май"), count("*.gif|*.bmp")), (1, 0));
         fs::remove_dir_all(dir).unwrap();
     }
 
