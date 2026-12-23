@@ -39,11 +39,10 @@ pub struct Desk {
 impl Desk {
     /// Второе число — сколько чатов не удалось прочитать.
     pub fn open(root: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) -> Result<(Self, usize)> {
-        let agent = Agent::new(&root, wake);
+        let mut agent = Agent::new(&root, wake);
         let mut store = AppStore::open(root)?;
         let settings = store.load_settings();
         store.keep_pictures_in(&settings.pictures);
-        let mut agent = Agent::new(wake);
         agent.agenda = Agenda::open(store.schedule_path());
         let (chats, broken) = store.load_chats();
         let projects = store.load_projects();
