@@ -215,7 +215,7 @@ fn real_server_falls_and_the_task_goes_on() {
     let mut b = real(Mode::Auto);
     until(&mut b, 120, |b| b.agent.host.ready().is_some());
     let command = if cfg!(windows) { "Start-Sleep 3; Add-Content журнал.txt раз" } else { "sleep 3; echo раз >> журнал.txt" };
-    b.chat.push(ChatMessage::new(Role::User, "Подробно, в пяти предложениях, расскажи о море."));
+    b.chat.push(ChatMessage::new(Role::User, "Допиши в журнал.txt слово «раз»."));
     let mut asked = ChatMessage::new(Role::Assistant, "");
     asked.calls = vec![ToolCall {
         id: "1".into(),
@@ -231,8 +231,12 @@ fn real_server_falls_and_the_task_goes_on() {
         start = Instant::now();
     };
     trouble::kill();
+    until(&mut b, 200, |b| b.agent.idle());
+    lap("убит во время действия, но задачу закончил");
+    b.chat.push(ChatMessage::new(Role::User, "Подробно, в десяти предложениях, расскажи о море."));
+    b.with(|a, c, e| a.begin(c, e));
     until(&mut b, 200, writes);
-    lap("убит во время действия и снова пишет");
+    lap("снова пишет");
     trouble::kill();
     until(&mut b, 10, |b| matches!(b.agent.state, State::Waiting));
     until(&mut b, 300, |b| b.agent.idle());
@@ -247,7 +251,7 @@ fn real_server_falls_and_the_task_goes_on() {
     let log = std::fs::read_to_string(b.dir.join("work/журнал.txt")).unwrap();
     let own = calls.iter().filter(|c| c.arguments.contains("журнал")).count();
     // Лишним вызовом она может и переписать сам журнал.
-    let times = log.lines().filter(|line| line.trim() == "раз").count();
+    let times = log.trim_start_matches('\u{feff}').lines().filter(|line| line.trim() == "раз").count();
     assert!(times <= own && (times > 0 || own > 1), "сделано не один раз: {times} из {own}, {log:?}");
     trouble::freeze();
     lap("подвешен");

@@ -21,6 +21,8 @@ pub enum Aside {
     Verdict(Box<Verdict>),
     /// С урезанными правами не вышло. Внутри то, что помешало.
     Barred(String),
+    /// Не вышло, а права тому виной или сама команда, не видно.
+    Unclear,
 }
 
 /// Туда модели нельзя никаким способом.
@@ -47,6 +49,8 @@ pub(super) struct Guard {
     trusted: HashSet<String>,
     /// Команды, у которых с урезанными правами не вышло.
     barred: HashSet<String>,
+    /// Последняя команда, которая не вышла непонятно почему. С тех пор ничего не менялось.
+    failed: Option<String>,
     pushes: usize,
 }
 
@@ -68,15 +72,24 @@ impl Guard {
         self.pushes >= PUSHES
     }
 
+    /// Что-то поменялось, и та же команда теперь может выйти: в скрипте исправили ошибку.
+    pub fn moved_on(&mut self) {
+        self.failed = None;
+    }
+
+    fn refused(&self, command: &str) -> bool {
+        self.barred.contains(command) || self.failed.as_deref() == Some(command)
+    }
+
     fn rights(&self, command: &str, free: bool) -> Rights {
         let verdict = &self.verdict;
         let trusted = verdict.clear && verdict.runs && verdict.programs.iter().all(|name| self.trusted.contains(name));
         match verdict.level {
             Level::Free if !verdict.runs || trusted => Rights::Usual,
-            Level::Free if !self.barred.contains(command) => Rights::Tight(Vec::new()),
+            Level::Free if !self.refused(command) => Rights::Tight(Vec::new()),
             Level::Known if free => Rights::Usual,
             Level::Caged | Level::Outside if free && trusted => Rights::Usual,
-            Level::Caged if free && !self.barred.contains(command) => Rights::Tight(verdict.folders.clone()),
+            Level::Caged if free && !self.refused(command) => Rights::Tight(verdict.folders.clone()),
             _ => Rights::Ask,
         }
     }
@@ -103,10 +116,13 @@ impl Agent {
                 self.turn.guard.verdict = *verdict;
                 self.judged(chat, env, tool);
             }
+            // Ошибку увидит модель. Повторит команду слово в слово — тогда и спросим про обычные права.
+            Aside::Unclear => {
+                self.turn.guard.failed = tool.command().map(str::to_owned);
+                self.completed(chat, env, output);
+            }
             Aside::Barred(why) => {
-                if let Tool::Command { command, .. } = &tool {
-                    self.turn.guard.barred.insert(command.clone());
-                }
+                self.turn.guard.barred.extend(tool.command().map(str::to_owned));
                 self.turn.guard.partial = Some(output.text);
                 let note = format!("С урезанными правами не вышло: {why}");
                 self.inquire(tool, None, "Выполнить команду с обычными правами", &note);
@@ -144,7 +160,7 @@ impl Agent {
                 let danger = (level >= Level::Hidden).then_some(why);
                 let note = match level {
                     _ if danger.is_some() => "",
-                    _ if self.turn.guard.barred.contains(command) => AGAIN,
+                    _ if self.turn.guard.refused(command) => AGAIN,
                     _ => why,
                 };
                 self.inquire(tool, danger, &story, note);
@@ -152,7 +168,7 @@ impl Agent {
         }
     }
 
-    fn inquire(&mut self, tool: Tool, danger: Option<&'static str>, story: &str, note: &str) {
+    pub(super) fn inquire(&mut self, tool: Tool, danger: Option<&'static str>, story: &str, note: &str) {
         self.ask(tool, danger, false);
         let State::Asking(question) = &mut self.state else { return };
         if !story.is_empty() {

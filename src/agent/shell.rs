@@ -220,13 +220,13 @@ pub fn run(script: &str, dir: &Path, seconds: u64, cancel: &AtomicBool, how: &Ho
         .map(|name| format!("\n[Новая папка: {}]", dir.join(name).display()))
         .collect();
     let refused = how.cage.as_ref().and_then(|_| cage::refusal(&text));
-    let limits = match &refused {
-        _ if how.cage.is_none() => String::new(),
-        Some(line) if ok => format!("\n[Команда шла с урезанными правами, и часть ей не дали: {line}]"),
-        None if !ok => TIGHT.into(),
-        _ => String::new(),
+    let (limits, aside) = match refused {
+        _ if how.cage.is_none() => (String::new(), None),
+        Some(line) if ok => (format!("\n[Команда шла с урезанными правами, и часть ей не дали: {line}]"), None),
+        Some(line) => (String::new(), Some(Aside::Barred(line))),
+        None if ok => (String::new(), None),
+        None => (TIGHT.into(), Some(Aside::Unclear)),
     };
-    let aside = refused.filter(|_| !ok).map(Aside::Barred);
     Ok(Output { failed: !ok, settled, aside, ..Output::text(format!("{head}\n{body}{made}{note}{limits}")) })
 }
 
@@ -325,6 +325,11 @@ mod tests {
         assert!(!quiet.failed && quiet.text.contains("Windows"), "{}", quiet.text);
         let loud = run("Get-Item C:\\нет", &dir, 60, &go, &How::default()).unwrap();
         assert!(loud.failed && loud.text.starts_with("Ошибка, код 1"), "{}", loud.text);
+        let short = run("'a', 'b' | Measure-Object -Line; [pscustomobject]@{Дерево='ёлка'}", &dir, 60, &go, &How::default());
+        let short = short.unwrap();
+        assert!(!short.failed && short.text.contains("Lines") && short.text.contains("ёлка"), "{}", short.text);
+        let both = run("[pscustomobject]@{Дерево='ёлка'}; cmd /c exit 3", &dir, 60, &go, &How::default()).unwrap();
+        assert!(both.text.contains("код 3") && both.text.contains("ёлка"), "{}", both.text);
         let work = dir.join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir(&work).unwrap();
         std::fs::write(work.join("a.txt"), "СИСЮЛИ").unwrap();

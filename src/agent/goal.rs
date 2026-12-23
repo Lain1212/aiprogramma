@@ -666,7 +666,7 @@ fn anchor(chat: &ChatThread, before: usize) -> usize {
 
 /// Приписка к последнему, что прочитала модель. Отдельное сообщение заставило бы её перечитать всю
 /// задачу: по шаблону Qwen после него иначе выглядит всё, что было раньше.
-fn hint(chat: &mut ChatThread, text: &str) {
+pub(super) fn hint(chat: &mut ChatThread, text: &str) {
     let at = anchor(chat, chat.messages.len());
     if let Some(message) = chat.messages.get_mut(at).filter(|m| !m.hint.contains(text)) {
         message.hint.push_str(text);

@@ -226,8 +226,8 @@ impl Order {
         };
         let kind = words.kind.trim();
         ensure!(
-            ["", "remind", "task", "check", "downloads"].contains(&kind),
-            "Действия {kind} нет. Есть remind, task, check, downloads, list, remove и met"
+            ["", "remind", "remind_user", "task", "assistant_does", "check", "downloads"].contains(&kind),
+            "Действия {kind} нет. Есть remind_user, assistant_does, check, downloads, list, remove и met"
         );
         let mut what = words.what.trim().to_owned();
         if what.is_empty() {
@@ -239,7 +239,7 @@ impl Order {
             "downloads" => When::Loaded,
             _ => Self::time(words, now)?,
         };
-        let remind = !matches!(kind, "task" | "check");
+        let remind = !matches!(kind, "task" | "assistant_does" | "check");
         Ok(Self { what: crate::text::clip(&what, 2000), remind, when, then })
     }
 

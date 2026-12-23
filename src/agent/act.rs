@@ -7,6 +7,7 @@ use super::{
     policy::{self, Places, Risk},
     recall,
     recap::line,
+    strangers,
     taught,
     tools::{self, Tool},
     undo,
@@ -89,16 +90,19 @@ impl Agent {
                 Some(why) if !matches!(risk, Risk::Danger(_)) => Risk::Danger(why),
                 _ => risk,
             };
+            let unasked = strangers::unasked(&tool, &chat.messages);
             let ask = match risk {
                 Risk::Danger(why) => Some(Some(why)),
-                Risk::Ask if mode != Mode::Auto && !self.turn.granted => Some(None),
+                Risk::Ask if (mode != Mode::Auto || unasked) && !self.turn.granted => Some(None),
                 _ => None,
             };
             return match (ask, tool) {
                 (Some(None), Tool::Desktop(action)) => {
                     self.control(chat, env, action, Approval::Check)
                 }
-                (Some(danger), tool) => self.ask(tool, danger, false),
+                (Some(danger), tool) => {
+                    self.inquire(tool, danger, "", if unasked { strangers::UNASKED } else { "" });
+                }
                 (None, Tool::Desktop(action)) if action.restricted() => {
                     self.control(chat, env, action, Approval::Trusted)
                 }
@@ -445,6 +449,9 @@ impl Agent {
             Nature::Inputs => self.turn.smooth,
             Nature::Changes => !foreign::reads(&call, &self.offer, &self.servers),
         };
+        if acted && (changed || call.name == "run_command") {
+            self.turn.guard.moved_on();
+        }
         if acted && stuck.is_none() && self.advise(chat, &call, &said, changed, &mut output) {
             stuck = Some(Stuck::Circle);
         }
@@ -534,8 +541,8 @@ impl Agent {
         chat.push(message);
     }
 
-    /// До каких вызовов ещё не дошло. Стоит после дополнения пользователя: отказы выше по переписке
-    /// маленькая модель принимает за сделанное.
+    /// До каких вызовов ещё не дошло. Одни отказы маленькая модель принимает за сделанное.
+    /// Стоит перед дополнением пользователя: после него этот список перебивал бы его слова.
     pub(super) fn unmade(&self) -> String {
         let calls = self.turn.queue.iter().chain(&self.turn.later).map(aimed);
         let calls: Vec<_> = calls.chain(self.turn.torn.clone()).collect();
@@ -547,7 +554,7 @@ impl Agent {
         if more > 0 {
             list.push_str(&format!("\n- и ещё {more}"));
         }
-        format!("\n\n[Эти вызовы не выполнены, и ничего из них не сделано:{list}\nЧто из этого ещё нужно, сделай.]")
+        format!("\n\n[Эти вызовы не выполнены, и ничего из них не сделано:{list}]")
     }
 
     pub(super) fn skip_rest(&mut self, chat: &mut ChatThread, env: &Env, why: &str) {

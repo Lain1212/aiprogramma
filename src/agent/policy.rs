@@ -309,7 +309,7 @@ const AGREES: [&str; 12] = [
     "continue", "accept",
 ];
 
-fn words(text: &str) -> String {
+pub(super) fn words(text: &str) -> String {
     let mut plain = String::from(" ");
     let mut small = false;
     for c in text.chars() {

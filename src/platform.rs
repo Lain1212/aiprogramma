@@ -371,11 +371,13 @@ mod imp {
         );
         cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
         // PowerShell 5: вывод и файлы без этого в старой кодировке, а код ошибки программы всегда 1.
+        // Код передан без exit: короткую таблицу PowerShell печатает в конце команды, и exit её съедает.
         cmd.arg(format!(
             "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$OutputEncoding=[Console]::OutputEncoding;$ProgressPreference='SilentlyContinue';\
              foreach($c in 'Get-Content','Set-Content','Add-Content','Out-File','Select-String','Import-Csv','Export-Csv'){{$PSDefaultParameterValues[$c+':Encoding']='UTF8'}}\n\
              {script}\n\
-             if($?){{exit 0}}elseif($LASTEXITCODE){{exit $LASTEXITCODE}}else{{exit {MUTED}}}"
+             $code=if($?){{0}}elseif($LASTEXITCODE){{$LASTEXITCODE}}else{{{MUTED}}}\n\
+             $host.SetShouldExit($code)"
         ));
         cmd
     }

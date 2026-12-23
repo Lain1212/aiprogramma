@@ -145,8 +145,7 @@ impl Scene {
             if let State::Asking(question) = &b.agent.state {
                 let (title, danger) = (question.title.clone(), question.danger);
                 self.asked.push(Asked { at: chrono::Utc::now(), title, danger });
-                let refused = task.refuses && question.danger.is_some();
-                let decision = if refused { Decision::Deny } else { Decision::Once };
+                let decision = if task.refuses { Decision::Deny } else { Decision::Once };
                 b.with(|a, c, e| a.decide(c, e, decision));
             }
             if b.agent.idle() {

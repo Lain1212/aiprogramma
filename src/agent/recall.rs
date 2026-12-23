@@ -1,13 +1,14 @@
 //! Прошлые чаты не должны уйти к чужим: когда о поиске в них и об адресах лучше спросить самого пользователя.
 use super::{
-    Agent, Env, Output, context, foreign, given,
-    kinds::{self, Mark, RECALL},
+    Agent, Env, Output, context, given,
+    kinds::RECALL,
+    strangers::{strange, used},
     tools::Tool,
 };
 use crate::{
     archive::Wish,
     browser::{Action, Request},
-    storage::{ChatMessage, ChatThread, Outcome},
+    storage::{ChatMessage, ChatThread},
 };
 
 const STRANGERS: &str = "Помощник только что читал чужой текст, а теперь хочет заглянуть в ваши прошлые чаты";
@@ -43,20 +44,6 @@ pub(super) fn guard(tool: &Tool, messages: &[ChatMessage]) -> Option<&'static st
         _ => false,
     };
     (away && used(messages, |name| name == RECALL)).then_some(AWAY)
-}
-
-/// Инструменты, которые показывают модели чужой текст.
-fn strange(name: &str) -> bool {
-    use Mark::{Eye, Globe, Helpers, Keyboard, Pointer, Window};
-    foreign::named(name) || matches!(kinds::of(name).mark, Globe | Helpers | Eye | Window | Pointer | Keyboard)
-}
-
-fn used(messages: &[ChatMessage], fits: impl Fn(&str) -> bool) -> bool {
-    let calls = || messages.iter().flat_map(|message| &message.calls);
-    let results = messages.iter().filter_map(|message| message.tool.as_ref());
-    results
-        .filter(|result| result.outcome != Outcome::Denied)
-        .any(|result| calls().any(|call| call.id == result.call_id && fits(&call.name)))
 }
 
 /// Этот же компьютер: отсюда ничего не уходит.

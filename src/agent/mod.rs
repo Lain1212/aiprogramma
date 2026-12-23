@@ -18,6 +18,7 @@ mod recall;
 pub mod recap;
 mod rescue;
 mod shell;
+mod strangers;
 mod talk;
 pub mod tools;
 pub mod undo;
@@ -384,8 +385,9 @@ impl Agent {
 
     fn heed(&mut self, chat: &mut ChatThread, env: &Env) -> bool {
         let Some(mut message) = self.addition.take() else { return false };
-        message.hint = self.unmade();
-        self.skip_rest(chat, env, "Не выполнялось: пользователь дополнил задачу. Если это всё ещё нужно, вызови заново.");
+        let unmade = self.unmade();
+        self.skip_rest(chat, env, "Не выполнялось: пользователь дополнил задачу.");
+        goal::hint(chat, &unmade);
         message.added = true;
         chat.push(message);
         let Turn { id, granted, sites, guard, started, snapshot, target, window, trail, way, .. } =

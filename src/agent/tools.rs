@@ -117,9 +117,9 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
         SCHEDULE,
         "Сделать не сейчас: напомнить, повторять по дням, дождаться события, потом выключить \
          компьютер. Приложение начнёт само, поэтому не жди и не засыпай в команде",
-        json!({"do":{"type":"string","enum":["list","remind","task","check","downloads","remove","met"],
-                "description":"remind — только напомнить пользователю словами, \
-                    task — самому узнать или сделать: новости, отчёт, копия папки, \
+        json!({"do":{"type":"string","enum":["list","remind_user","assistant_does","check","downloads","remove","met"],
+                "description":"remind_user — напомнить о том, что пользователь сделает сам, \
+                    assistant_does — ты сам узнаешь или сделаешь и пришлёшь ответ: новости, отчёт, копия папки, \
                     check — проверять, пока событие не случится, \
                     downloads — когда приложение докачает свои модели и плагины, \
                     list и remove — показать дела и убрать одно, \
@@ -129,8 +129,8 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
             "at":s("Время, если его назвали: 18:30, завтра 09:00, 24.12.2026 09:00"),
             "repeat":s("Если нужно повторять: daily, weekdays, weekends или дни: mon, wed"),
             "every_minutes":n("Для check, по умолчанию 5"),
-            "then":{"type":"string","enum":["shutdown","sleep"],
-                "description":"Только если просят потом выключить или усыпить сам компьютер"},
+            "pc_after":{"type":"string","enum":["shutdown","sleep"],
+                "description":"Выключить или усыпить этот компьютер, когда дело закончится. Только если просят об этом компьютере"},
             "id":n("Для remove: номер из list")}),
         &["do"],
     ));
@@ -491,7 +491,9 @@ struct Args {
     at: String,
     repeat: String,
     every_minutes: Num,
-    then: String,
+    /// Раньше поле называлось then.
+    #[serde(alias = "then")]
+    pc_after: String,
     id: Num,
 }
 
@@ -509,7 +511,7 @@ fn schedule(a: &Args) -> Result<Step> {
                 minutes: a.in_minutes.get("in_minutes")?.filter(|n| *n > 0),
                 repeat: &a.repeat,
                 every: a.every_minutes.get("every_minutes")?.filter(|n| *n > 0),
-                then: &a.then,
+                then: &a.pc_after,
             },
             chrono::Local::now(),
         )?),
@@ -720,6 +722,11 @@ fn short(path: &Path) -> String {
 }
 
 impl Tool {
+    pub fn command(&self) -> Option<&str> {
+        let Self::Command { command, .. } = self else { return None };
+        Some(command)
+    }
+
     pub fn pries(&self) -> bool {
         match self {
             Self::Read { path, .. }
@@ -1182,7 +1189,7 @@ mod tests {
             Ok(Tool::Schedule(Step::Add(order))) => order,
             other => panic!("{other:?}"),
         };
-        let tea = add(json!({"do":"remind","what":"чай","in_minutes":5}));
+        let tea = add(json!({"do":"remind_user","what":"чай","in_minutes":5}));
         assert!(tea.remind && tea.then.is_none());
         let news = json!({"what":"новости","at":"09:00","repeat":"daily"});
         let with = |more: Value| {
@@ -1190,16 +1197,17 @@ mod tests {
             args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
             add(args)
         };
-        let task = with(json!({"do":"task"}));
+        let task = with(json!({"do":"assistant_does"}));
+        assert_eq!(with(json!({"do":"task"})), task);
         assert!(!task.remind);
         assert_eq!(with(json!({"do":"add","kind":"task"})), task, "так писали раньше");
         assert_eq!(with(json!({"do":"task","kind":"remind"})), task);
         assert_eq!(get(SCHEDULE, json!({"do":"met"})).unwrap(), Tool::Schedule(Step::Met));
         let wrong = get(SCHEDULE, json!({"do":"buy","what":"чай","in_minutes":5})).unwrap_err();
-        assert!(wrong.to_string().contains("Есть remind, task"), "{wrong}");
+        assert!(wrong.to_string().contains("Есть remind_user, assistant_does"), "{wrong}");
 
         let off = |args: Value| Tool::Schedule(Step::Add(add(args)));
-        let game = off(json!({"do":"check","what":"скачалась ли игра","then":"shutdown"}));
+        let game = off(json!({"do":"check","what":"скачалась ли игра","pc_after":"shutdown"}));
         assert!(game.title().ends_with("скачалась ли игра, потом выключить компьютер"), "{}", game.title());
         assert_eq!(game.risk(&Places::new("", "")), Risk::Ask);
         let bare = off(json!({"do":"remind","in_minutes":60,"then":"shutdown"}));
