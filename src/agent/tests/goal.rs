@@ -127,9 +127,9 @@ fn a_short_task_gets_no_extra_questions() {
 #[test]
 fn a_program_opened_at_the_end_leaves_work_ahead() {
     let mut b = Bench::new(Mode::Auto);
-    let (computer, asked, done) = Computer::fake();
-    b.agent.computer = computer;
     let open = |b: &mut Bench| {
+        let (computer, asked, done) = Computer::fake();
+        b.agent.computer = computer;
         b.call("open_app", json!({"name":"блокнот"}));
         asked.try_recv().unwrap();
         done.send(computer::Event::Done(screen("Блокнот открыт"))).unwrap();
