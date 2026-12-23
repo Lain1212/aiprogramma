@@ -11,6 +11,14 @@ data class Computer(
     val port: Int,
     val print: String,
     val key: String,
+    /** Как найти его через интернет. */
+    val door: Door? = null,
+    /** Секрет для этого, запертый замком телефона. Нет секрета — нет и доступа не из дома. */
+    val road: String? = null,
+    /** Владелец уже решил, нужен ли ему такой доступ. */
+    val asked: Boolean = false,
+    /** Доступ отменён, а компьютер об этом ещё не знает. */
+    val owed: Boolean = false,
 )
 
 /** Что написано в QR-коде. */

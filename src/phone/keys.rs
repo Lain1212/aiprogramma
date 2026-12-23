@@ -122,7 +122,6 @@ impl Keys {
         self.save()
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "Доступ не из дома ещё делается"))]
     pub fn welcome_from_away(&self, id: &str) -> bool {
         self.devices.iter().any(|device| device.away.as_deref() == Some(id))
     }

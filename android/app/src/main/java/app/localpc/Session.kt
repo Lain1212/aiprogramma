@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.util.LruCache
 import app.localpc.data.Ask
+import app.localpc.data.Blocked
 import app.localpc.data.Computer
 import app.localpc.data.Done
 import app.localpc.data.Finder
@@ -68,7 +69,7 @@ data class View(
 data class Task(val chat: String, val title: String, val text: String?, val ask: Ask?)
 
 class Session(context: Context) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val store = Store(context)
     private val finder = Finder(context)
     private val state = MutableStateFlow(View(computer = store.computer, look = store.look))
@@ -94,18 +95,22 @@ class Session(context: Context) {
     val draft = Draft(this, context, shelf, carrier, scope)
     val parcels = Parcels(this, shelf, carrier)
 
+    /** Дорога через интернет, когда компьютера нет рядом. */
+    val outside = Outside(context, this)
+
     val view: StateFlow<View> = state.asStateFlow()
     val task: StateFlow<Task?> = work.asStateFlow()
 
     /** Есть ли за чем следить. Только что отправленное тоже считается, хотя работа ещё не началась. */
     val busy: Boolean
-        get() = work.value != null || state.value.run { sending || thread?.head?.doing?.busy == true }
+        get() = !outside.on && (work.value != null || state.value.run { sending || thread?.head?.doing?.busy == true })
 
     // Связь
 
     /** Приложение на экране. */
     fun wake() {
         rest?.cancel()
+        if (outside.expired) sleep()
         pocketed = false
         listening.value = state.value.chat
         aboard.value = true
@@ -116,6 +121,7 @@ class Session(context: Context) {
     /** Приложение свернули. Пока идёт работа, связь держит [Watcher]. */
     fun doze() {
         rest?.cancel()
+        outside.away()
         pocketed = true
         work.value?.let { listening.value = it.chat }
         rest = scope.launch {
@@ -123,7 +129,7 @@ class Session(context: Context) {
             delay(60_000)
             aboard.value = false
             carrier.pause()
-            if (work.value == null) sleep()
+            if (outside.on || work.value == null) sleep()
         }
     }
 
@@ -131,6 +137,7 @@ class Session(context: Context) {
         loop?.cancel()
         loop = null
         line = null
+        outside.leave()
         work.value = null
         state.update { it.copy(online = false) }
     }
@@ -142,9 +149,9 @@ class Session(context: Context) {
             while (true) {
                 val computer = state.value.computer ?: return@launch
                 try {
-                    val found = line ?: finder.find(computer) ?: throw IOException()
+                    val found = line ?: outside.search(computer, finder) ?: throw IOException()
                     line = found
-                    remember(computer, found)
+                    if (!outside.on) remember(computer, found)
                     listening.combine(aboard, ::Pair).collectLatest { (chat, open) ->
                         found.live(chat, open).collect {
                             pause = 400
@@ -157,9 +164,9 @@ class Session(context: Context) {
                 } catch (_: Stranger) {
                     unpaired("Компьютер отвязал этот телефон")
                     return@launch
-                } catch (_: Exception) {
+                } catch (e: Exception) {
                     line = null
-                    state.update { it.copy(online = false, trouble = why()) }
+                    state.update { it.copy(online = false, trouble = (e as? Blocked)?.message ?: why()) }
                 }
                 delay(pause)
                 pause = (pause * 2).coerceAtMost(5_000)
@@ -187,7 +194,7 @@ class Session(context: Context) {
         settle(computer.copy(hosts = hosts, port = found.port))
     }
 
-    private fun settle(computer: Computer) {
+    internal fun settle(computer: Computer) {
         store.computer = computer
         state.update { it.copy(computer = computer) }
     }
@@ -245,7 +252,10 @@ class Session(context: Context) {
     // Новости
 
     private fun hear(chat: String, news: News) {
-        news.home?.let { home -> state.update { it.copy(home = home) } }
+        news.home?.let { home ->
+            state.update { it.copy(home = home) }
+            outside.learn(home.door)
+        }
         news.chat?.let { head ->
             val known = threads[head.id]?.items.orEmpty()
             val thread = Thread(head, known.take(news.from) + news.items)
@@ -309,7 +319,13 @@ class Session(context: Context) {
     /** Возвращает в поле ввода то, что помощник не успел прочитать. */
     fun stop(back: (String) -> Unit) = order(Order.Stop(state.value.chat)) { back(it.text) }
 
-    fun decide(question: Long, answer: Verdict) = order(Order.Decide(question, answer))
+    /** [back] возвращает кнопки, если владелец передумал подтверждать опасное. */
+    fun decide(question: Long, answer: Verdict, back: () -> Unit = {}) {
+        val danger = threads.values.any { it.head.doing.ask?.run { id == question && danger != null } == true }
+        scope.launch {
+            if (answer == Verdict.Deny || !danger || outside.agrees()) order(Order.Decide(question, answer)) else back()
+        }
+    }
 
     fun rename(chat: String, title: String) = order(Order.Rename(chat, title))
 

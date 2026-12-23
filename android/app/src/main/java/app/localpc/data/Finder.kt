@@ -47,16 +47,17 @@ class Finder(context: Context) {
     val wifi: Boolean
         get() = ways().size > 1
 
-    suspend fun find(computer: Computer): Line? =
-        race(computer.hosts, computer.port, computer.print, computer.key)
+    /** Без Wi-Fi домашней сети нет, долго искать незачем. */
+    suspend fun find(computer: Computer, patience: Long? = null): Line? =
+        race(computer.hosts, computer.port, computer.print, computer.key, patience ?: if (wifi) 6_000 else 2_500)
 
-    suspend fun find(invite: Invite): Line? = race(invite.hosts, invite.port, invite.print, "")
+    suspend fun find(invite: Invite): Line? = race(invite.hosts, invite.port, invite.print, "", 6_000)
 
     /** Пробует всё сразу и берёт первый ответивший адрес. */
-    private suspend fun race(hosts: List<String>, port: Int, print: String, key: String): Line? {
+    private suspend fun race(hosts: List<String>, port: Int, print: String, key: String, patience: Long): Line? {
         val ways = ways()
         val clients = ways.associateWith { client(print, it?.socketFactory) }
-        return withTimeoutOrNull(6_000) {
+        return withTimeoutOrNull(patience) {
             val found = Channel<Line>(Channel.UNLIMITED)
             coroutineScope {
                 val search = launch {

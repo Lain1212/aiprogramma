@@ -1,5 +1,6 @@
 package app.localpc
 
+import android.app.KeyguardManager
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertCountEquals
@@ -19,6 +20,7 @@ import app.localpc.data.ChatRow
 import app.localpc.data.Computer
 import app.localpc.data.DiffLine
 import app.localpc.data.Doing
+import app.localpc.data.Door
 import app.localpc.data.Engine
 import app.localpc.data.Head
 import app.localpc.data.Home
@@ -44,6 +46,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -225,6 +228,43 @@ class ScreensTest {
         tap("Добавить фото или файл")
         seen("Экран ПК")
         seen("Файл")
+    }
+
+    /** Дома компьютера нет, а через интернет до него можно. */
+    @Test
+    fun away() {
+        session.outside.show(Trip(offered = true))
+        shot("13-away", view(*talk).copy(online = false, trouble = "Подключите телефон к домашнему Wi-Fi")) {
+            compose.mainClock.advanceTimeBy(2000)
+            settle()
+            seen("Подключиться")
+            compose.onAllNodesWithText("Подключите телефон к домашнему Wi-Fi").assertCountEquals(0)
+        }
+    }
+
+    @Test
+    fun throughTheInternet() {
+        session.outside.show(Trip(on = true))
+        shot("14-internet", view(*talk, look = Look.Dark)) { seen("Через интернет") }
+    }
+
+    private fun invited() = view(*talk).run { copy(home = home?.copy(door = Door("a", "https://relay.example.com/"))) }
+
+    @Test
+    fun consent() {
+        val lock = ApplicationProvider.getApplicationContext<LocalPc>().getSystemService(KeyguardManager::class.java)
+        shadowOf(lock).setIsDeviceSecure(true)
+        shot("15-consent", invited()) {
+            tap("Подробнее")
+            seen("Разрешить")
+        }
+    }
+
+    @Test
+    fun aPhoneWithoutALockStaysHome() = shot("16-no-lock", invited()) {
+        tap("Подробнее")
+        seen("Открыть настройки")
+        compose.onAllNodesWithText("Разрешить").assertCountEquals(0)
     }
 
     @Test

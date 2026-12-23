@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.localpc.BuildConfig
 import app.localpc.Session
 import app.localpc.View
@@ -70,6 +71,7 @@ internal fun era(at: Long, today: LocalDate, zone: ZoneId): String {
 @Composable
 fun Side(session: Session, view: View, close: () -> Unit) {
     val home = view.home
+    val through = through(session)
     val search = rememberTextFieldState()
     val wanted = search.text.trim()
     var menu by remember { mutableStateOf<ChatRow?>(null) }
@@ -134,7 +136,7 @@ fun Side(session: Session, view: View, close: () -> Unit) {
         Entry(
             view.computer?.name?.ifEmpty { null } ?: "Компьютер",
             Modifier.padding(vertical = 8.dp),
-            about = if (view.online) "На связи" else "Нет связи",
+            about = if (view.online) "На связи$through" else "Нет связи",
             icon = Icons.Desktop,
             onClick = { settings = true },
         ) {
@@ -280,7 +282,14 @@ private fun Rename(title: String, done: (String) -> Unit) {
 }
 
 @Composable
+private fun through(session: Session): String {
+    val trip by session.outside.trip.collectAsStateWithLifecycle()
+    return if (trip.on) " через интернет" else ""
+}
+
+@Composable
 private fun Settings(session: Session, view: View, gone: () -> Unit) {
+    val through = through(session)
     var leaving by rememberSaveable { mutableStateOf(false) }
     if (leaving) {
         return Dialog("Отвязать компьютер?", "Чаты останутся на нём. Чтобы вернуться, нужно будет снова навести камеру на код.", "Отвязать", session::unpair, danger = true, gone)
@@ -294,8 +303,9 @@ private fun Settings(session: Session, view: View, gone: () -> Unit) {
             Entry(
                 view.computer?.name.orEmpty(),
                 icon = Icons.Desktop,
-                about = if (view.online) "На связи, версия ${home?.version}" else view.trouble ?: "Нет связи",
+                about = if (view.online) "На связи$through, версия ${home?.version}" else view.trouble ?: "Нет связи",
             )
+            AwaySetting(session, view)
             Entry("Отвязать", icon = Icons.LinkBreak, tint = shades.bad, onClick = { leaving = true })
             Text(
                 "LocalPC Agent для Android ${BuildConfig.VERSION_NAME}",

@@ -51,11 +51,13 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         Watcher.stop(this)
         Notices.clear(this)
+        session.outside.screen = this
         session.wake()
     }
 
     override fun onStop() {
         super.onStop()
+        session.outside.screen = null
         if (isChangingConfigurations) return
         if (session.busy) Watcher.start(this)
         session.doze()

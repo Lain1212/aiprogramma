@@ -55,6 +55,7 @@ jobs:
           gradle --console=plain assembleRelease
           cp app/build/outputs/apk/release/app-release.apk ../LocalPC-Agent.apk
           ls -l ../LocalPC-Agent.apk
+          unzip -lv ../LocalPC-Agent.apk | sort -k3 -nr | head -n 12
 
       - name: Check the signature
         run: |
@@ -109,7 +110,7 @@ jobs:
     if: github.ref != 'refs/heads/main'
     needs: apk
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -149,7 +150,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Pair, write and allow from a notification
+      - name: Pair, write, allow from a notification and come from outside
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35

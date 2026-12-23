@@ -124,6 +124,11 @@ class Line(val host: String, val port: Int, private val http: OkHttpClient, priv
     internal suspend fun pair(code: String, name: String): Welcome =
         post("/pair", wire.encodeToString(Knock(code, name)).toRequestBody(JSON))
 
+    /** Говорит, под каким именем телефон придёт не из дома. Пустое имя это отменяет. */
+    suspend fun introduce(name: String) {
+        post<Away>("/away", wire.encodeToString(Away(name)).toRequestBody(JSON))
+    }
+
     suspend fun order(order: Order): Done =
         post("/order", wire.encodeToString(Order.serializer(), order).toRequestBody(JSON))
 

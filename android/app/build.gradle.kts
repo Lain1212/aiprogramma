@@ -26,6 +26,8 @@ android {
         targetSdk = 36
         versionCode = major.toInt() * 10_000 + minor.toInt() * 100 + patch.toInt()
         versionName = "$major.$minor.$patch"
+        // Телефоны и эмулятор для проверок.
+        ndk.abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64")
     }
 
     val key = providers.environmentVariable("ANDROID_KEY_FILE").orNull
@@ -66,7 +68,12 @@ android {
         }
     }
 
-    packaging.resources.excludes += "/META-INF/{AL2.0,LGPL2.1,LICENSE*,NOTICE*}"
+    packaging {
+        // Вместе с iroh приезжают его сборки для компьютеров.
+        resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1,LICENSE*,NOTICE*}", "/win32-*/**", "/linux-*/**", "/darwin-*/**")
+        // APK скачивают с сайта, поэтому пусть он будет меньше.
+        jniLibs.useLegacyPackaging = true
+    }
 }
 
 kotlin.compilerOptions {
@@ -85,6 +92,7 @@ dependencies {
     implementation(libs.bundles.camera)
     implementation(libs.zxing)
     implementation(libs.okhttp)
+    implementation(libs.iroh)
     implementation(libs.serialization)
     implementation(libs.coroutines)
     implementation(libs.bundles.commonmark)

@@ -497,7 +497,7 @@ private fun Question(ask: Ask, session: Session) {
     var answered by remember(ask.id) { mutableStateOf(false) }
     fun answer(verdict: Verdict) {
         answered = true
-        session.decide(ask.id, verdict)
+        session.decide(ask.id, verdict) { answered = false }
     }
     Column(
         Modifier

@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.localpc.BuildConfig
 import app.localpc.Notices
 import app.localpc.Session
@@ -126,6 +127,7 @@ private fun Room(session: Session, view: View) {
                 keyboard?.hide()
                 scope.launch { drawer.open() }
             }
+            AwayStrip(session, view)
             Strip(session, view)
             val thread = view.thread
             if (view.chat.isEmpty()) {
@@ -217,7 +219,8 @@ private fun Strip(session: Session, view: View) {
             lost = true
         }
     }
-    AnimatedVisibility(lost) {
+    val trip by session.outside.trip.collectAsStateWithLifecycle()
+    AnimatedVisibility(lost && !trip.offered && !trip.opening) {
         Notice(view.trouble ?: "Ищу компьютер", "Ещё раз".takeIf { view.trouble != null }) { session.hurry() }
     }
     val version = view.home?.version.orEmpty()
@@ -241,7 +244,7 @@ private fun Strip(session: Session, view: View) {
 }
 
 @Composable
-private fun Notice(text: String, action: String?, act: () -> Unit) {
+internal fun Notice(text: String, action: String?, act: () -> Unit) {
     Row(
         Modifier
             .padding(horizontal = 12.dp, vertical = 4.dp)
