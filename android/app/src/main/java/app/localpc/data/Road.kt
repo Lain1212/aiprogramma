@@ -81,7 +81,13 @@ class Road private constructor(context: Context, private val endpoint: Endpoint,
 
     /** Сам iroh не узнает, что телефон перешёл с Wi-Fi на мобильную сеть. */
     private fun changed() {
-        scope.launch { runCatching { endpoint.networkChange() } }
+        scope.launch {
+            try {
+                endpoint.networkChange()
+            } catch (_: IllegalStateException) {
+                // Дорогу уже закрыли.
+            }
+        }
     }
 
     /** Связь с компьютером, которая точно работает. */
