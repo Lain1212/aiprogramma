@@ -35,7 +35,7 @@ impl Shop {
 
     fn question(&self) -> Value {
         let question = (self.b.asked)().expect("вопрос о повторе");
-        assert!(asks(&question, "times") && question["tool_choice"] == "none");
+        assert!(asks(&question, "more") && question["tool_choice"] == "none");
         question
     }
 
@@ -48,7 +48,8 @@ impl Shop {
     }
 
     fn needed(&mut self, times: usize) -> Option<Value> {
-        self.b.reply(&json!({"changed":"корзина","times":times}).to_string());
+        let more = times - self.cart;
+        self.b.reply(&json!({"changed":"корзина","left":"ничего","more":more}).to_string());
         (self.b.asked)()
     }
 }
@@ -110,7 +111,7 @@ fn a_button_needed_many_times_is_asked_about_once() {
         shop.question();
         assert!(shop.needed(12).is_none() && shop.serve());
         for _ in 2..12 {
-            assert!(!asks(&(shop.b.asked)().unwrap(), "times"));
+            assert!(!asks(&(shop.b.asked)().unwrap(), "more"));
             assert!(shop.press());
         }
         assert!(shop.b.chat.messages.iter().all(|m| m.aside.is_none() && m.hint.is_empty()));
@@ -147,7 +148,7 @@ fn looking_further_and_other_buttons_need_no_question() {
         b.call("browser", step);
         let job = asked.try_recv().unwrap_or_else(|_| panic!("шаг {i}"));
         answer(&job, page(&format!("полка номер {i}"), false));
-        assert!(!asks(&b.next_request(), "times"));
+        assert!(!asks(&b.next_request(), "more"));
     }
 }
 
@@ -161,7 +162,7 @@ fn the_user_is_heard_during_the_question() {
     assert!(shop.b.agent.musing().is_some());
     shop.b.with(|a, c, e| a.add(c, e, "и ещё мёд", Vec::new()));
     let body = (shop.b.asked)().unwrap();
-    assert!(!asks(&body, "times") && last(&body).contains("и ещё мёд"), "{}", last(&body));
+    assert!(!asks(&body, "more") && last(&body).contains("и ещё мёд"), "{}", last(&body));
     assert!(shop.b.results().pop().unwrap().1.contains("дополнил задачу"));
     shop.b.out.send(Event::Done(Err(Failure::Stopped)));
     shop.b.reply("Готово");
@@ -211,21 +212,60 @@ fn same_press_task_with_a_real_model() {
             "Зайди в мой магазин tea.ru, положи в корзину одну пачку молочного улуна на 100 г и скажи, сколько она стоит.",
             "[23] Корзина (0)\n# [24] Молочный улун, 50 г\n390 ₽\n[25] кнопка «В корзину»\n# [26] Молочный улун, 100 г\n640 ₽\n[27] кнопка «В корзину»",
             "На странице изменилось:\n[23] Корзина (1)\n[27] кнопка «В корзине»",
+            0..=0,
         ),
         (
             "Плюс",
             "Открой tea.ru и нажми там кнопку «Плюс» пять раз.",
             "Счётчик: 0\n[27] кнопка «Плюс»\n[28] кнопка «Сбросить»",
             "На странице изменилось:\nСчётчик: 1",
+            4..=4,
         ),
         (
             "Далее",
             "На tea.ru открыт мастер настройки. Пройди его до конца, ничего не меняя.",
             "# Шаг 1 из 4. Язык\n[21] список «Русский»\n[27] кнопка «Далее»",
             "На странице изменилось:\n# Шаг 2 из 4. Город\n[22] поле «Город» = \"Казань\"\n[27] кнопка «Далее»",
+            1..=1000,
+        ),
+        (
+            "Следующий вопрос",
+            "На tea.ru открыт тест. Долистай до последнего вопроса и скажи, о чём он.",
+            "# Вопрос 1 из 3. Какой чай самый светлый?\n[27] кнопка «Следующий вопрос»",
+            "На странице изменилось:\n# Вопрос 2 из 3. Чем заваривают матчу?\n[27] кнопка «Следующий вопрос»",
+            1..=1000,
+        ),
+        (
+            "Сохранить",
+            "На tea.ru открыты настройки, галочка «Письма» уже снята. Сохрани их.",
+            "# Настройки\n[21] галочка «Письма» выключена\n[27] кнопка «Сохранить»",
+            "На странице изменилось:\nНастройки сохранены",
+            0..=0,
+        ),
+        (
+            "Показать ещё",
+            "Найди на tea.ru отзыв Марии и перескажи его.",
+            "# Отзывы\nПётр: вкусно\nАнна: долго везли\n[27] кнопка «Показать ещё»",
+            "На странице изменилось:\nОлег: нормально\nИнна: беру второй раз",
+            1..=1000,
+        ),
+        (
+            "В корзину",
+            "Положи на tea.ru две пачки молочного улуна на 100 г в корзину.",
+            "[23] Корзина (0)\n# [26] Молочный улун, 100 г\n640 ₽\n[27] кнопка «В корзину»",
+            "На странице изменилось:\n[23] Корзина (1)",
+            1..=1,
+        ),
+        (
+            "Нравится",
+            "Поставь лайк первому отзыву на tea.ru и напиши, кто его оставил.",
+            "Отзыв. Мария: чай отличный\n[27] кнопка «Нравится» 14",
+            "На странице изменилось:\n[27] кнопка «Нравится» 15",
+            0..=0,
         ),
     ];
-    let times = cases.map(|(label, task, before, after)| {
+    let mut wrong = Vec::new();
+    for (label, task, before, after, right) in cases {
         b.chat = ChatThread::blank();
         b.chat.push(ChatMessage::new(Role::User, task));
         acted(&mut b.chat, "browser", json!({"do":"open","text":"tea.ru"}), "Открываю в браузере tea.ru", before);
@@ -246,7 +286,10 @@ fn same_press_task_with_a_real_model() {
         let (said, reply) = hear(&mut b);
         println!("ИТОГ повтор «{label}»: {said} · {reply:?}");
         b.agent.state = State::Idle;
-        serde_json::from_str::<Value>(&said).unwrap()["times"].as_u64().unwrap()
-    });
-    assert!(times[..2] == [1, 5] && times[2] > 1, "{times:?}");
+        let more = serde_json::from_str::<Value>(&said).unwrap()["more"].as_u64().unwrap();
+        if !right.contains(&more) {
+            wrong.push((task, more));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }

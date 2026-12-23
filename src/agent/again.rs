@@ -30,15 +30,16 @@ impl Press {
     pub fn question(&self, chat: &ChatThread) -> Ask {
         let goal = context::asks(&chat.messages, 1_500);
         let Self { title, said, done, .. } = self;
-        let more = done + 1;
+        let brief = json!({"type":"string","maxLength":120});
         Ask {
             text: format!(
-                "\n\n[Вопрос приложения. Задача пользователя: «{goal}». Последнее, что ты сделал: {title}. Подряд это сделано уже столько раз: {done}. Что вышло: «{said}». Ты хочешь сделать точно то же самое ещё раз. Ответь JSON. changed: что изменилось после последнего раза, коротко. times: сколько всего раз подряд это нужно по задаче, вместе с уже сделанными. Если больше не нужно, напиши {done}. Если открылся следующий шаг и на нём нужна такая же кнопка, напиши {more}.]"
+                "\n\n[Вопрос приложения. Задача пользователя: «{goal}». Последнее, что ты сделал: {title}. Подряд это сделано уже столько раз: {done}. Что вышло: «{said}». Ты хочешь сделать точно то же самое ещё раз. Ответь JSON. changed: что изменилось после последнего раза, коротко. left: что по задаче ещё не сделано, коротко, или слово «ничего». more: сколько ещё раз для этого нужно то же самое действие, 0 — нужно другое или уже ничего.]"
             ),
-            schema: json!({"type":"object","additionalProperties":false,"required":["changed","times"],
-                "properties":{"changed":{"type":"string","maxLength":120},
-                    "times":{"type":"integer","minimum":1,"maximum":1000}}}),
-            longest: 150,
+            schema: json!({"type":"object","additionalProperties":false,
+                "required":["changed","left","more"],
+                "properties":{"changed":brief,"left":brief,
+                    "more":{"type":"integer","minimum":0,"maximum":1000}}}),
+            longest: 250,
         }
     }
 }
@@ -89,15 +90,16 @@ impl Agent {
 
     pub(super) fn count_again(&mut self, chat: &mut ChatThread, env: &Env, said: &Value) {
         let Some(press) = &mut self.turn.way.press else { return self.next(chat, env) };
-        let times = said["times"].as_u64().unwrap_or(press.done + 1);
-        if times > press.done {
-            press.needed = times;
+        let more = said["more"].as_u64().unwrap_or(1);
+        if more > 0 {
+            press.needed = press.done + more;
             return self.next(chat, env);
         }
         press.refused += 1;
-        let (deaf, title, call) = (press.refused >= DEAF, press.title.clone(), press.call.clone());
+        let (deaf, done) = (press.refused >= DEAF, press.done);
+        let (title, call) = (press.title.clone(), press.call.clone());
         let text = format!(
-            "Не выполнялось: по задаче это нужно столько раз: {times}, и это уже сделано. Если сделано всё, о чём просил пользователь, ответь ему. Если нет, делай следующий шаг."
+            "Не выполнялось: по задаче это нужно столько раз: {done}, и это уже сделано. Если сделано всё, о чём просил пользователь, ответь ему. Если нет, делай следующий шаг."
         );
         let same = |next: &ToolCall| (&next.name, &next.arguments) == (&call.name, &call.arguments);
         while self.turn.queue.front().is_some_and(same) {
