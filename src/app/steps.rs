@@ -6,6 +6,7 @@ use crate::{
     },
     desk::story::{call_of, change_of, pretty, works},
     diff::Diff,
+    hub::Hub,
     storage::{Outcome, Role},
 };
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui, vec2};
@@ -13,13 +14,13 @@ use egui_phosphor::regular as icon;
 use std::rc::Rc;
 
 impl App {
-    pub(super) fn conversation(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
-        let count = self.desk.current.messages.len();
-        let mut works = works(&self.desk.current.messages, self.desk.working_here()).into_iter().peekable();
+    pub(super) fn conversation(&mut self, hub: &Hub, ui: &mut Ui, act: &mut Option<Act>) {
+        let count = hub.desk.current.messages.len();
+        let mut works = works(&hub.desk.current.messages, hub.desk.working_here()).into_iter().peekable();
         let mut index = 0;
         while index < count {
             let Some(work) = works.next_if(|work| work.steps.start == index) else {
-                self.sized(ui, index, count, act);
+                self.sized(hub, ui, index, count, act);
                 index += 1;
                 continue;
             };
@@ -29,7 +30,7 @@ impl App {
                 let header = |ui: &mut Ui| theme::caption(ui, theme::weak(work.title).size(14.));
                 theme::unfold(ui, "work", false, header, |ui| {
                     for index in work.steps {
-                        self.sized(ui, index, count, act);
+                        self.sized(hub, ui, index, count, act);
                     }
                 });
                 ui.add_space(2.);
@@ -39,12 +40,12 @@ impl App {
         }
     }
 
-    pub(super) fn worked(&self, answer: usize) -> bool {
-        answer > 0 && self.desk.current.messages[answer - 1].role == Role::Tool
+    pub(super) fn worked(&self, hub: &Hub, answer: usize) -> bool {
+        answer > 0 && hub.desk.current.messages[answer - 1].role == Role::Tool
     }
 
-    fn change_of(&mut self, index: usize) -> Option<Rc<Diff>> {
-        let call = call_of(&self.desk.current.messages, index)?;
+    fn change_of(&mut self, hub: &Hub, index: usize) -> Option<Rc<Diff>> {
+        let call = call_of(&hub.desk.current.messages, index)?;
         let id = call.id.clone();
         if let Some(diff) = self.cache.diffs.get(&id) {
             return Some(diff.clone());
@@ -54,11 +55,11 @@ impl App {
         Some(diff)
     }
 
-    pub(super) fn tool(&mut self, ui: &mut Ui, index: usize) {
-        let diff = self.change_of(index);
-        let message = &self.desk.current.messages[index];
+    pub(super) fn tool(&mut self, hub: &Hub, ui: &mut Ui, index: usize) {
+        let diff = self.change_of(hub, index);
+        let message = &hub.desk.current.messages[index];
         let Some(result) = &message.tool else { return };
-        let call = call_of(&self.desk.current.messages, index);
+        let call = call_of(&hub.desk.current.messages, index);
         let kind = kinds::of(call.map_or("", |c| &c.name));
         let fine = result.outcome == Outcome::Ok;
         let (mark, color) = match result.outcome {
@@ -93,7 +94,7 @@ impl App {
                     None => code(ui, "Запрос", &arguments),
                 }
                 for name in &images {
-                    self.picture(ui, name, vec2(560., 360.));
+                    self.picture(hub, ui, name, vec2(560., 360.));
                 }
                 if diff.is_none() || !fine {
                     code(ui, "Результат", content.trim());

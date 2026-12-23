@@ -363,6 +363,13 @@ mod imp {
         Ok(())
     }
 
+    /// Чёткие буквы на экранах с увеличением. Windows запоминает ответ с первым же окном программы.
+    pub fn sharpen() {
+        use windows_sys::Win32::UI::HiDpi::*;
+        // SAFETY: функция только меняет свойство своего процесса.
+        unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    }
+
     /// Не даёт компьютеру уснуть. Действует, пока жив поток, который это попросил.
     pub fn stay_awake(on: bool) {
         use windows_sys::Win32::System::Power::*;
@@ -488,6 +495,7 @@ mod imp {
         Command::new("open").arg(path).spawn().context("open")?;
         Ok(())
     }
+    pub fn sharpen() {}
     pub fn stay_awake(_: bool) {}
     pub fn open_door() -> Result<()> {
         anyhow::bail!("Это нужно только в Windows")

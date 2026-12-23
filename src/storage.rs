@@ -78,6 +78,10 @@ pub struct AppSettings {
     pub stats: bool,
     pub flash: bool,
     pub summon: bool,
+    /// Работать и тогда, когда окно закрыто.
+    pub stay: bool,
+    /// Уже рассказали, где искать программу без окна.
+    pub stay_told: bool,
     pub phone: bool,
     /// Пускать привязанный телефон и через интернет.
     pub away: bool,
@@ -115,6 +119,8 @@ impl Default for AppSettings {
             stats: true,
             flash: true,
             summon: false,
+            stay: true,
+            stay_told: false,
             phone: false,
             away: false,
             voice: VoiceSettings::default(),

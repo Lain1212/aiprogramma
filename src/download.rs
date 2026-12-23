@@ -5,7 +5,10 @@ use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Condvar, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -56,6 +59,33 @@ impl Partial {
     }
 }
 
+static TAKEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static FREE: Condvar = Condvar::new();
+
+/// Право писать файл. Один и тот же файл бывает нужен двум загрузкам сразу: у обычной модели и
+/// модели без цензуры общее зрение. Вторая подождёт первую и возьмёт готовое.
+struct Turn(PathBuf);
+
+impl Turn {
+    fn wait(path: &Path, stop: &AtomicBool) -> Result<Self> {
+        let mut taken = TAKEN.lock().unwrap_or_else(PoisonError::into_inner);
+        while taken.iter().any(|known| known == path) {
+            check(stop)?;
+            let waited = FREE.wait_timeout(taken, Duration::from_millis(200));
+            (taken, _) = waited.unwrap_or_else(PoisonError::into_inner);
+        }
+        taken.push(path.to_owned());
+        Ok(Self(path.to_owned()))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        TAKEN.lock().unwrap_or_else(PoisonError::into_inner).retain(|known| *known != self.0);
+        FREE.notify_all();
+    }
+}
+
 fn check(stop: &AtomicBool) -> Result<()> {
     ensure!(!stop.load(Ordering::Acquire), "Загрузка остановлена");
     Ok(())
@@ -79,6 +109,7 @@ pub fn fetch(
 ) -> Result<PathBuf> {
     fs::create_dir_all(dir).with_context(|| format!("Нет доступа к {}", dir.display()))?;
     let target = dir.join(asset.name);
+    let _turn = Turn::wait(&target, stop)?;
     if let Ok(meta) = fs::metadata(&target) {
         ensure!(
             meta.len() == asset.bytes,
@@ -254,6 +285,22 @@ mod tests {
         assert_eq!(worker.join().unwrap(), ["", "bytes=20000-"]);
         assert!(!dir.join("model.bin.part").exists());
         assert_eq!(fetch(&file, &dir, &AtomicBool::new(false), |_| ()).unwrap(), path);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn two_downloads_of_one_file_share_it() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let body = b"0123456789abcdef".repeat(4000).leak();
+        let (url, worker) = server(body, 20000);
+        let file = asset(url, body);
+        let get = || fetch(&file, &dir, &AtomicBool::new(false), |_| ()).unwrap();
+        let (one, two) = thread::scope(|scope| {
+            let (one, two) = (scope.spawn(get), scope.spawn(get));
+            (one.join().unwrap(), two.join().unwrap())
+        });
+        assert!(one == two && fs::read(&one).unwrap() == body);
+        assert_eq!(worker.join().unwrap().len(), 2, "скачано один раз");
         fs::remove_dir_all(dir).unwrap();
     }
 

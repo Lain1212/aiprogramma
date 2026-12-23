@@ -1,0 +1,178 @@
+//! Что сейчас перед пользователем: окно или только значок у часов.
+//! Помощник работает и без окна, поэтому окно можно закрыть и открыть снова.
+use crate::presence::{self, Choice, Tray, Waiter};
+use std::{
+    collections::VecDeque,
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wish {
+    Window,
+    Exit,
+}
+
+/// То, что открыто на экране.
+pub trait Screen: Send + Sync {
+    fn repaint(&self);
+    fn close(&self);
+    /// Привлекает внимание, если смотрят в другую программу.
+    fn flash(&self);
+}
+
+#[derive(Clone, Default)]
+pub struct Front(Arc<Inner>);
+
+#[derive(Default)]
+struct Inner {
+    wishes: Mutex<VecDeque<Wish>>,
+    screen: Mutex<Option<Box<dyn Screen>>>,
+    tray: Mutex<Option<Tray>>,
+    waiter: Waiter,
+}
+
+/// Пока жив, окно считается открытым.
+pub struct Opened(Front);
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        *lock(&self.0.0.screen) = None;
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Front {
+    /// Просит с любого потока. Окно, которое уже открыто, просто выйдет вперёд.
+    pub fn ask(&self, wish: Wish) {
+        if let Some(screen) = &*lock(&self.0.screen) {
+            match wish {
+                Wish::Window => return presence::raise(),
+                Wish::Exit => screen.close(),
+            }
+        }
+        lock(&self.0.wishes).push_back(wish);
+        self.0.waiter.wake();
+    }
+
+    /// Главный поток ждёт здесь, пока окна нет.
+    pub fn next(&self) -> Wish {
+        self.0.waiter.here();
+        loop {
+            if let Some(wish) = lock(&self.0.wishes).pop_front() {
+                return wish;
+            }
+            self.0.waiter.wait();
+        }
+    }
+
+    pub fn open(&self, screen: impl Screen + 'static) -> Opened {
+        *lock(&self.0.screen) = Some(Box::new(screen));
+        lock(&self.0.wishes).retain(|wish| *wish != Wish::Window);
+        Opened(self.clone())
+    }
+
+    pub fn opened(&self) -> bool {
+        lock(&self.0.screen).is_some()
+    }
+
+    /// Вызывает окно или убирает его, если оно уже впереди.
+    pub fn toggle(&self) {
+        if self.opened() { presence::toggle() } else { self.ask(Wish::Window) }
+    }
+
+    pub fn repaint(&self) {
+        if let Some(screen) = &*lock(&self.0.screen) {
+            screen.repaint();
+        }
+    }
+
+    /// Сообщает, что помощник закончил или спрашивает.
+    pub fn tell(&self, title: &str, text: &str) {
+        match (&*lock(&self.0.screen), &*lock(&self.0.tray)) {
+            (Some(screen), _) => screen.flash(),
+            (None, Some(tray)) => tray.tell(title, text),
+            (None, None) => (),
+        }
+    }
+
+    /// Поселяет программу у часов. `menu` спрашивают каждый раз, когда открывают меню.
+    pub fn settle(
+        &self,
+        home: &Path,
+        menu: impl Fn() -> Vec<(Choice, &'static str)> + Send + 'static,
+        act: impl Fn(Choice) + Send + 'static,
+    ) {
+        *lock(&self.0.tray) = Tray::new(home, menu, act);
+    }
+
+    /// Показывает или прячет значок у часов.
+    pub fn stay(&self, on: bool) {
+        if let Some(tray) = &*lock(&self.0.tray) {
+            tray.show(on);
+        }
+    }
+
+    /// Программа останется у часов, если закрыть окно.
+    pub fn stays(&self) -> bool {
+        lock(&self.0.tray).as_ref().is_some_and(Tray::shown)
+    }
+
+    pub fn leave(&self) {
+        *lock(&self.0.tray) = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        thread,
+        time::Duration,
+    };
+
+    #[derive(Clone, Default)]
+    struct Fake(Arc<[AtomicUsize; 3]>);
+
+    impl Screen for Fake {
+        fn repaint(&self) {
+            self.0[0].fetch_add(1, Ordering::Relaxed);
+        }
+        fn close(&self) {
+            self.0[1].fetch_add(1, Ordering::Relaxed);
+        }
+        fn flash(&self) {
+            self.0[2].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn the_window_comes_and_goes_while_the_program_lives() {
+        let front = Front::default();
+        front.ask(Wish::Window);
+        front.ask(Wish::Window);
+        assert_eq!(front.next(), Wish::Window);
+        let fake = Fake::default();
+        let opened = front.open(fake.clone());
+        front.repaint();
+        front.tell("Готово", "");
+        front.ask(Wish::Exit);
+        let count = |i: usize| fake.0[i].load(Ordering::Relaxed);
+        assert_eq!((count(0), count(1), count(2)), (1, 1, 1));
+        drop(opened);
+        assert!(!front.opened() && !front.stays());
+        assert_eq!(front.next(), Wish::Exit, "вторая просьба открыть окно уже исполнена");
+
+        let later = front.clone();
+        let asker = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            later.ask(Wish::Window);
+        });
+        assert_eq!(front.next(), Wish::Window);
+        asker.join().unwrap();
+    }
+}

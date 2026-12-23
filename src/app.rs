@@ -1,10 +1,10 @@
 mod composer;
 mod diff;
 mod header;
-mod jobs;
 mod markdown;
 mod models;
 mod phone;
+mod picks;
 mod places;
 mod plugins;
 #[cfg(all(test, feature = "preview"))]
@@ -20,32 +20,29 @@ mod voice;
 mod welcome;
 
 use crate::{
-    desk::Desk,
-    computer, images,
+    front::{Front, Opened, Screen},
+    hub::{self, Bell, Hub, Place, Sent, Shared},
+    images,
+    jobs::Jobs,
     monitor::{ResourceMonitor, ResourceSnapshot},
-    paths,
-    phone::Phone,
-    platform,
-    plugins::Plugin,
-    presence,
-    storage::{AppSettings, ChatMessage, ChatThread, Project, Role},
-    update,
+    platform, presence,
+    storage::{ChatThread, Look, Project},
 };
-use anyhow::Result;
 use std::{
-    collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
+    collections::{HashMap, HashSet, VecDeque},
+    path::Path,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use jobs::{Job, Kind};
+use picks::Pick;
 
 const ICON: &[u8] = include_bytes!("../assets/icon.png");
 const BRAND: u32 = 48;
 
-pub fn run() -> eframe::Result<()> {
+/// Показывает окно и возвращается, когда его закрыли.
+pub fn open(hub: &Shared, bell: &Bell, front: &Front, small: bool) -> eframe::Result<()> {
     let icon = eframe::icon_data::from_png_bytes(ICON).expect("значок проверяет тест");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -53,28 +50,59 @@ pub fn run() -> eframe::Result<()> {
             .with_icon(icon)
             .with_inner_size([1120., 780.])
             .with_min_inner_size([640., 480.]),
+        #[cfg(all(test, windows))]
+        event_loop_builder: Some(Box::new(|builder| {
+            // Проверки идут не на главном потоке.
+            winit::platform::windows::EventLoopBuilderExtWindows::with_any_thread(builder, true);
+        })),
         ..Default::default()
     };
     eframe::run_native(
         presence::TITLE,
         options,
         Box::new(|cc| {
-            let data = paths::data();
-            let moved = paths::migrate(&data);
-            let mut app = App::new(&cc.egui_ctx, data)?;
-            if presence::quiet() {
-                cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            let ctx = &cc.egui_ctx;
+            let app = App::new(ctx, &hub::lock(hub));
+            if small {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }
-            match moved {
-                Ok(Some(from)) => {
-                    app.notice = Some(format!("Чаты и память перенесены из {}", from.display()))
-                }
-                Err(e) => app.notice = Some(format!("Старые чаты не перенеслись: {e:#}")),
-                Ok(None) => (),
-            }
-            Ok(Box::new(app))
+            let opened = front.open(Shown(ctx.clone()));
+            Ok(Box::new(Window { app, hub: hub.clone(), bell: bell.clone(), _opened: opened }))
         }),
     )
+}
+
+struct Shown(egui::Context);
+
+impl Screen for Shown {
+    fn repaint(&self) {
+        self.0.request_repaint();
+    }
+
+    fn close(&self) {
+        self.0.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    fn flash(&self) {
+        if !self.0.input(|i| i.focused) {
+            let kind = egui::UserAttentionType::Informational;
+            self.0.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(kind));
+        }
+    }
+}
+
+struct Window {
+    app: App,
+    hub: Shared,
+    bell: Bell,
+    _opened: Opened,
+}
+
+impl eframe::App for Window {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.app.frame(&mut hub::lock(&self.hub), ctx);
+        self.bell.nudge();
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,13 +126,8 @@ enum Tab {
     Program,
 }
 
-struct Editing {
-    index: usize,
-    draft: String,
-}
-
 #[derive(Default)]
-struct Shown {
+struct Seen {
     place: (Page, Tab, String),
     since: f64,
 }
@@ -112,6 +135,7 @@ struct Shown {
 /// То, что долго готовить заново на каждый кадр.
 #[derive(Default)]
 struct Cache {
+    chat: String,
     pictures: HashMap<String, egui::TextureHandle>,
     diffs: HashMap<String, Rc<crate::diff::Diff>>,
     heights: HashMap<usize, (f32, f32)>,
@@ -142,41 +166,31 @@ impl Dialogs {
 }
 
 pub struct App {
-    desk: Desk,
-    saved: AppSettings,
     page: Page,
     tab: Tab,
-    input: String,
-    attached: Vec<String>,
+    /// Цвета, которые уже применены.
+    look: Look,
     drives: Vec<platform::Drive>,
-    notice: Option<String>,
-    job: Option<Job>,
+    picks: Jobs<Pick>,
     monitor: ResourceMonitor,
     usage: ResourceSnapshot,
     sampled: Option<Instant>,
     memory: String,
     wishes: String,
-    plugins: Vec<Plugin>,
     link: String,
     brand: Option<egui::TextureHandle>,
     cache: Cache,
     v_down: bool,
     focus: bool,
-    editing: Option<Editing>,
     to_bottom: bool,
-    update: update::Check,
-    fresh: Option<PathBuf>,
     dialogs: Dialogs,
     viewer: Option<viewer::Viewer>,
-    shown: Shown,
-    fresh_from: thread::Arrival,
+    seen: Seen,
+    arrival: thread::Arrival,
     search: Search,
-    hotkey: Option<presence::Hotkey>,
     autostart: bool,
-    told: bool,
-    talk: voice::Talk,
-    /// Пусто, только если не удалось создать ключ этого компьютера.
-    phone: Option<Phone>,
+    /// Громкость голоса за последние мгновения.
+    levels: VecDeque<f32>,
 }
 
 fn brand(ctx: &egui::Context) -> Option<egui::TextureHandle> {
@@ -187,227 +201,72 @@ fn brand(ctx: &egui::Context) -> Option<egui::TextureHandle> {
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context, data: PathBuf) -> Result<Self> {
+    pub fn new(ctx: &egui::Context, hub: &Hub) -> Self {
         theme::install(ctx);
-        let wake = {
-            let ctx = ctx.clone();
-            Arc::new(move || ctx.request_repaint())
-        };
-        let (desk, broken) = Desk::open(data.clone(), wake.clone())?;
-        let settings = &desk.settings;
+        let settings = &hub.desk.settings;
         theme::apply(ctx, settings.look);
         ctx.set_zoom_factor(settings.zoom as f32 / 100.);
-        let gentle = settings.gentle;
-        let talk = voice::Talk::new(ctx, gentle);
-        let name = sysinfo::System::host_name().unwrap_or_else(|| "Компьютер".into());
-        let phone = Phone::new(&data, paths::downloads(), name, talk.ears(), computer::screen, wake).ok();
         let mut monitor = ResourceMonitor::new();
         let usage = monitor.sample();
-        let mut app = Self {
+        let wake = ctx.clone();
+        Self {
             page: Page::Chat,
             tab: Tab::default(),
-            saved: settings.clone(),
-            memory: desk.store.read_memory(),
-            wishes: settings.wishes.clone(),
-            desk,
-            input: String::new(),
-            attached: Vec::new(),
+            look: settings.look,
             drives: Vec::new(),
-            notice: (broken > 0).then(|| {
-                format!("Не прочитано чатов: {broken}. Файлы сохранены рядом с пометкой .broken")
-            }),
-            job: None,
+            picks: Jobs::new(Arc::new(move || wake.request_repaint())),
             monitor,
             usage,
             sampled: None,
-            plugins: Vec::new(),
+            memory: hub.desk.store.read_memory(),
+            wishes: settings.wishes.clone(),
             link: String::new(),
             brand: brand(ctx),
             cache: Cache::default(),
             v_down: false,
             focus: true,
-            editing: None,
             to_bottom: false,
-            update: update::Check::at_start(ctx),
-            fresh: None,
             dialogs: Dialogs::default(),
             viewer: None,
-            shown: Shown::default(),
-            fresh_from: Default::default(),
+            seen: Seen::default(),
+            arrival: Default::default(),
             search: Search::default(),
-            hotkey: None,
             autostart: presence::autostart(),
-            told: true,
-            talk,
-            phone,
-        };
-        app.refresh_plugins();
-        app.desk.recall_model();
-        app.desk.look_for_vision();
-        if !cfg!(test) {
-            app.listen();
-            app.tune_voice(ctx);
-            if app.desk.settings.phone {
-                app.tune_phone();
-            }
-            if app.desk.settings.preload && !presence::quiet() {
-                app.desk.start_model();
-            }
-        }
-        Ok(app)
-    }
-
-    fn listen(&mut self) {
-        self.hotkey = None;
-        if self.desk.settings.summon {
-            self.hotkey = presence::Hotkey::register(presence::Keys::SUMMON, presence::toggle);
-            if self.hotkey.is_none() {
-                self.desk.settings.summon = false;
-                self.notice = Some("Ctrl+Alt+Пробел уже занято другой программой".into());
-            }
+            levels: VecDeque::new(),
         }
     }
 
-    fn choose_model(&mut self, path: &Path) {
-        if self.desk.settings.model_path != path.to_string_lossy() {
-            self.settle();
-        }
-        self.desk.choose_model(path);
+    fn choose_model(&mut self, hub: &mut Hub, path: &Path) {
+        hub.choose_model(path);
+        self.to_chat();
+    }
+
+    fn to_chat(&mut self) {
         self.page = Page::Chat;
         self.focus = true;
     }
 
-    /// Замолчать и вернуть в поле ввода то, что ещё не отправлено помощнику.
-    fn settle(&mut self) {
-        self.talk.quiet();
-        self.unqueue();
-    }
-
-    fn halt(&mut self, why: &str) {
-        self.settle();
-        self.desk.stop(why);
-    }
-
-    fn send(&mut self) {
-        let text = self.input.trim().to_owned();
-        let draft = self.editing.as_ref().map(|e| e.draft.clone()).unwrap_or_default();
-        if self.submit(text, false) {
-            self.input = draft;
-            self.talk.quiet();
+    fn send(&mut self, hub: &mut Hub) {
+        match hub.send() {
+            Sent::Added => self.to_bottom = true,
+            Sent::NoModel => self.page = Page::Models,
+            Sent::Begun | Sent::No => (),
         }
     }
 
-    fn submit(&mut self, text: String, spoken: bool) -> bool {
-        if text.is_empty() && self.attached.is_empty() {
-            return false;
-        }
-        let busy = !self.desk.agent.idle();
-        if busy && (!self.desk.working_here() || self.editing.is_some()) {
-            return false;
-        }
-        if self.desk.settings.model_path.is_empty() {
-            self.page = Page::Models;
-            return false;
-        }
-        let mut message = ChatMessage::new(Role::User, text);
-        message.spoken = spoken;
-        message.images = std::mem::take(&mut self.attached);
-        let id = self.desk.current.id.clone();
-        let result = match self.editing.take() {
-            Some(editing) => self.desk.rewrite(&id, editing.index, message),
-            None => self.desk.send(&id, message),
-        };
-        self.to_bottom |= busy;
-        self.report(|_| result);
-        true
+    fn open_chat(&mut self, hub: &mut Hub, chat: ChatThread) {
+        hub.open_chat(chat);
+        self.to_chat();
     }
 
-    fn unqueue(&mut self) {
-        let Some(mut waiting) = self.desk.agent.addition.take() else { return };
-        if !self.input.is_empty() && !waiting.content.is_empty() {
-            waiting.content.push('\n');
-        }
-        self.input.insert_str(0, &waiting.content);
-        waiting.images.append(&mut self.attached);
-        self.attached = waiting.images;
-    }
-
-    fn edit(&mut self, index: usize) {
-        self.cancel_edit();
-        let Some(message) = self.desk.current.messages.get(index) else { return };
-        let draft = std::mem::replace(&mut self.input, message.content.clone());
-        self.editing = Some(Editing { index, draft });
-        self.focus = true;
-    }
-
-    fn cancel_edit(&mut self) {
-        if let Some(editing) = self.editing.take() {
-            self.input = editing.draft;
-        }
-    }
-
-    fn open_chat(&mut self, chat: ChatThread) {
-        self.cancel_edit();
-        self.park();
-        self.desk.current = chat;
-        self.page = Page::Chat;
-        self.focus = true;
-        self.cache.heights.clear();
-        self.cache.pictures.clear();
-        self.cache.diffs.clear();
-    }
-
-    fn park(&mut self) {
-        let chat = std::mem::replace(&mut self.desk.current, ChatThread::blank());
-        if !chat.messages.is_empty() {
-            self.report(|app| app.desk.store.save_chat(&chat));
-            self.desk.chats.push(chat);
-            self.desk.chats.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
-        }
-    }
-
-    fn report(&mut self, f: impl FnOnce(&mut Self) -> Result<()>) {
-        if let Err(e) = f(self) {
-            self.notice = Some(format!("{e:#}"));
-        }
-    }
-
-    fn attach(&mut self, bytes: Result<Vec<u8>>) {
-        self.report(|app| {
-            anyhow::ensure!(app.attached.len() < 6, "Не больше шести картинок в сообщении");
-            let name = app.desk.store.save_image(&images::shrink(&bytes?)?)?;
-            app.attached.push(name);
-            Ok(())
-        });
-        self.focus = true;
-    }
-
-    fn attach_path(&mut self, path: &Path) {
-        let picture = path.extension().is_some_and(|x| {
-            ["png", "jpg", "jpeg"].iter().any(|e| x.eq_ignore_ascii_case(e))
-        });
-        if picture {
-            self.attach(std::fs::read(path).map_err(Into::into));
-        } else {
-            if !self.input.is_empty() && !self.input.ends_with(char::is_whitespace) {
-                self.input.push(' ');
-            }
-            self.input.push_str(&format!("\"{}\" ", path.display()));
-        }
-    }
-
-    fn tell(&mut self, ctx: &egui::Context) {
-        let waits = self.desk.agent.idle() || matches!(self.desk.agent.state, crate::agent::State::Asking(_));
-        if waits && !self.told && self.desk.settings.flash && !ctx.input(|i| i.focused) {
-            let kind = egui::UserAttentionType::Informational;
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(kind));
-        }
-        self.told = waits;
+    fn new_chat(&mut self, hub: &mut Hub, project: &str) {
+        hub.new_chat(project);
+        self.to_chat();
     }
 
     /// Windows не сообщает о вставке, если в буфере только картинка: приходит
     /// отпускание V без нажатия.
-    fn paste_picture(&mut self, ctx: &egui::Context) {
+    fn paste_picture(&mut self, hub: &mut Hub, ctx: &egui::Context) {
         let mut paste = false;
         ctx.input(|i| {
             for event in &i.events {
@@ -427,13 +286,14 @@ impl App {
         {
             let bytes =
                 images::from_rgba(picture.width, picture.height, picture.bytes.into_owned());
-            self.attach(bytes);
+            hub.attach(bytes);
+            self.focus = true;
         }
     }
 
-    fn sample(&mut self, ctx: &egui::Context) {
+    fn sample(&mut self, hub: &Hub, ctx: &egui::Context) {
         let every = Duration::from_secs(2);
-        if self.desk.agent.host.running() || self.page != Page::Chat {
+        if hub.desk.agent.host.running() || self.page != Page::Chat {
             if self.sampled.is_none_or(|t| t.elapsed() >= every) {
                 self.usage = self.monitor.sample();
                 self.sampled = Some(Instant::now());
@@ -442,127 +302,110 @@ impl App {
         }
     }
 
-    pub fn frame(&mut self, ctx: &egui::Context) {
-        self.poll_job(ctx);
-        self.serve_phone(ctx);
-        let result = self.desk.tick();
-        self.report(|_| result);
-        if self.desk.agent.idle() && self.desk.agent.addition.is_some() {
-            self.unqueue();
+    /// Чат могли сменить и без окна: голосом или из меню у часов.
+    fn refresh(&mut self, hub: &mut Hub) {
+        if self.cache.chat != hub.desk.current.id {
+            self.cache = Cache { chat: hub.desk.current.id.clone(), ..Cache::default() };
         }
-        if std::mem::take(&mut self.desk.reshaped) {
+        if std::mem::take(&mut hub.desk.reshaped) {
             self.cache.heights.clear();
         }
-        self.converse();
-        self.tell(ctx);
+    }
+
+    pub fn frame(&mut self, hub: &mut Hub, ctx: &egui::Context) {
+        self.picked(hub);
+        match hub.place.take() {
+            Some(Place::Chat) => self.to_chat(),
+            Some(Place::Voice) => {
+                self.open_settings(hub);
+                self.tab = Tab::Voice;
+            }
+            None => (),
+        }
         let zoom = (ctx.zoom_factor() * 100.).round() as u32;
-        if zoom != self.desk.settings.zoom {
-            self.desk.settings.zoom = zoom;
+        if zoom != hub.desk.settings.zoom {
+            hub.desk.settings.zoom = zoom;
         }
-        if self.desk.settings != self.saved && !ctx.input(|i| i.pointer.any_down()) {
-            if self.desk.settings.look != self.saved.look {
-                theme::apply(ctx, self.desk.settings.look);
-            }
-            if self.desk.settings.summon != self.saved.summon {
-                self.listen();
-            }
-            if self.desk.settings.phone != self.saved.phone {
-                self.tune_phone();
-            }
-            if self.desk.settings.voice != self.saved.voice {
-                self.tune_voice(ctx);
-            }
-            self.desk.store.keep_pictures_in(&self.desk.settings.pictures);
-            self.saved = self.desk.settings.clone();
-            self.report(|app| app.desk.store.save_settings(&app.desk.settings));
+        hub.dragging = ctx.input(|i| i.pointer.any_down());
+        if self.look != hub.desk.settings.look && !hub.dragging {
+            self.look = hub.desk.settings.look;
+            theme::apply(ctx, self.look);
         }
-        self.paste_picture(ctx);
+        self.paste_picture(hub, ctx);
         for file in ctx.input(|i| i.raw.dropped_files.clone()) {
             if let Some(path) = file.path {
-                self.attach_path(&path);
+                hub.attach_path(&path);
+                self.focus = true;
             }
         }
-        self.sample(ctx);
-        self.shortcuts(ctx);
-        self.sidebar(ctx);
-        self.confirm(ctx);
-        self.rename(ctx);
-        self.disband(ctx);
-        self.project_window(ctx);
-        self.viewer(ctx);
-        self.header(ctx);
+        self.sample(hub, ctx);
+        self.shortcuts(hub, ctx);
+        self.sidebar(hub, ctx);
+        self.confirm(hub, ctx);
+        self.rename(hub, ctx);
+        self.disband(hub, ctx);
+        self.project_window(hub, ctx);
+        self.viewer(hub, ctx);
+        self.header(hub, ctx);
         match self.page {
-            Page::Chat => self.chat_page(ctx),
-            Page::Models => self.models_page(ctx),
-            Page::Plugins => self.plugins_page(ctx),
-            Page::Settings => self.settings_page(ctx),
+            Page::Chat => self.chat_page(hub, ctx),
+            Page::Models => self.models_page(hub, ctx),
+            Page::Plugins => self.plugins_page(hub, ctx),
+            Page::Settings => self.settings_page(hub, ctx),
         }
-        self.show_phone(ctx);
     }
 
     /// Новая страница проявляется, а не выскакивает.
-    fn appear(&mut self, ui: &mut egui::Ui) {
+    fn appear(&mut self, hub: &Hub, ui: &mut egui::Ui) {
         const TIME: f32 = 0.16;
         let now = ui.input(|i| i.time);
-        let place = (self.page, self.tab, self.desk.current.id.clone());
-        if self.shown.place != place {
-            self.shown = Shown { place, since: now };
+        let place = (self.page, self.tab, hub.desk.current.id.clone());
+        if self.seen.place != place {
+            self.seen = Seen { place, since: now };
         }
-        let part = (now - self.shown.since) as f32 / TIME;
+        let part = (now - self.seen.since) as f32 / TIME;
         if part < 1. {
             ui.multiply_opacity(0.2 + 0.8 * part);
             ui.ctx().request_repaint();
         }
     }
 
-    fn open_settings(&mut self) {
-        self.memory = self.desk.store.read_memory();
-        self.wishes = self.desk.settings.wishes.clone();
+    fn open_settings(&mut self, hub: &Hub) {
+        self.memory = hub.desk.store.read_memory();
+        self.wishes = hub.desk.settings.wishes.clone();
         self.page = Page::Settings;
     }
 
-    fn shortcuts(&mut self, ctx: &egui::Context) {
+    fn shortcuts(&mut self, hub: &mut Hub, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
-            self.new_chat("");
+            self.new_chat(hub, "");
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
-            self.desk.settings.sidebar = true;
+            hub.desk.settings.sidebar = true;
             self.search.active = true;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {
-            self.desk.settings.sidebar = !self.desk.settings.sidebar;
+            hub.desk.settings.sidebar = !hub.desk.settings.sidebar;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
-            self.open_settings();
+            self.open_settings(hub);
         }
         let modal = self.dialogs.open() || self.viewer.is_some();
         let popup = modal || egui::Popup::is_any_open(ctx);
         if !popup && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            if self.talk.busy() {
-                self.talk.quiet();
+            if hub.talk.busy() {
+                hub.talk.quiet();
             } else if self.page != Page::Chat {
                 self.page = Page::Chat;
-            } else if self.desk.working_here() {
-                self.halt("Остановлено");
+            } else if hub.desk.working_here() {
+                hub.halt("Остановлено");
             } else if !self.search.text.is_empty() {
                 self.search.text.clear();
             } else {
-                self.cancel_edit();
+                hub.cancel_edit();
             }
         }
-    }
-}
-
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        self.frame(ctx);
-    }
-
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        self.halt("Приложение закрыли");
-        let _ = self.desk.save();
-        self.desk.agent.host.stop();
     }
 }
 

@@ -6,6 +6,7 @@ use super::{
 use crate::{
     agent::Decision,
     desk::story::{self, pace},
+    hub::Hub,
     storage::{ChatMessage, Role},
 };
 use egui::{
@@ -47,25 +48,26 @@ pub(super) enum Act {
 }
 
 impl App {
-    pub(super) fn chat_page(&mut self, ctx: &egui::Context) {
-        if !self.desk.current.messages.is_empty() {
-            self.composer(ctx);
+    pub(super) fn chat_page(&mut self, hub: &mut Hub, ctx: &egui::Context) {
+        self.refresh(hub);
+        if !hub.desk.current.messages.is_empty() {
+            self.composer(hub, ctx);
         }
         egui::CentralPanel::default().frame(Frame::new().fill(theme::c().back)).show(ctx, |ui| {
-            self.appear(ui);
-            if self.desk.current.messages.is_empty() {
-                self.welcome(ui);
+            self.appear(hub, ui);
+            if hub.desk.current.messages.is_empty() {
+                self.welcome(hub, ui);
             } else {
-                self.messages(ui);
+                self.messages(hub, ui);
             }
         });
     }
 
-    fn messages(&mut self, ui: &mut Ui) {
+    fn messages(&mut self, hub: &mut Hub, ui: &mut Ui) {
         let mut act = None;
-        let id = self.desk.current.id.clone();
+        let id = hub.desk.current.id.clone();
         let down = std::mem::take(&mut self.to_bottom);
-        self.fresh_from.note(&id, self.desk.current.messages.len(), ui.input(|i| i.time));
+        self.arrival.note(&id, hub.desk.current.messages.len(), ui.input(|i| i.time));
         let area = ScrollArea::vertical()
             .id_salt(&id)
             .auto_shrink(false)
@@ -74,9 +76,9 @@ impl App {
                 ui.add_space(18.);
                 theme::column(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.;
-                    self.conversation(ui, &mut act);
-                    if self.desk.working_here() {
-                        self.activity(ui, &mut act);
+                    self.conversation(hub, ui, &mut act);
+                    if hub.desk.working_here() {
+                        self.activity(hub, ui, &mut act);
                     }
                 });
                 ui.add_space(24.);
@@ -103,19 +105,19 @@ impl App {
             }
         }
         match act {
-            Some(Act::Retry) => self.report(|app| {
-                let id = app.desk.current.id.clone();
-                app.desk.retry(&id)
+            Some(Act::Retry) => hub.report(|hub| {
+                let id = hub.desk.current.id.clone();
+                hub.desk.retry(&id)
             }),
-            Some(Act::Edit(index)) => self.edit(index),
-            Some(Act::Read(index)) => self.read_message(index),
-            Some(Act::Thinking(open)) => self.desk.settings.show_thinking = open,
-            Some(Act::Decide(decision)) => self.desk.decide(decision),
+            Some(Act::Edit(index)) => hub.edit(index),
+            Some(Act::Read(index)) => hub.read_message(index),
+            Some(Act::Thinking(open)) => hub.desk.settings.show_thinking = open,
+            Some(Act::Decide(decision)) => hub.desk.decide(decision),
             None => (),
         }
     }
 
-    pub(super) fn sized(&mut self, ui: &mut Ui, index: usize, count: usize, act: &mut Option<Act>) {
+    pub(super) fn sized(&mut self, hub: &Hub, ui: &mut Ui, index: usize, count: usize, act: &mut Option<Act>) {
         let width = ui.available_width();
         let top = ui.cursor().top();
         if index + 2 < count
@@ -128,39 +130,39 @@ impl App {
                 return;
             }
         }
-        let opacity = self.fresh_from.opacity(index, ui.input(|i| i.time));
+        let opacity = self.arrival.opacity(index, ui.input(|i| i.time));
         let response = ui.scope(|ui| {
             if opacity < 1. {
                 ui.multiply_opacity(opacity);
                 ui.ctx().request_repaint();
             }
-            ui.push_id(index, |ui| self.message(ui, index, count, act));
+            ui.push_id(index, |ui| self.message(hub, ui, index, count, act));
         });
         self.cache.heights.insert(index, (width, response.response.rect.height()));
     }
 
-    fn message(&mut self, ui: &mut Ui, index: usize, count: usize, act: &mut Option<Act>) {
-        let message = &self.desk.current.messages[index];
+    fn message(&mut self, hub: &Hub, ui: &mut Ui, index: usize, count: usize, act: &mut Option<Act>) {
+        let message = &hub.desk.current.messages[index];
         match message.role {
-            Role::User => self.user(ui, index, act),
+            Role::User => self.user(hub, ui, index, act),
             Role::Assistant => {
-                let live = index + 1 == count && self.desk.working_here();
-                self.assistant(ui, index, index + 1 == count, live, act)
+                let live = index + 1 == count && hub.desk.working_here();
+                self.assistant(hub, ui, index, index + 1 == count, live, act)
             }
-            Role::Tool => self.tool(ui, index),
+            Role::Tool => self.tool(hub, ui, index),
             Role::System => (),
         }
     }
 
-    fn user(&mut self, ui: &mut Ui, index: usize, act: &mut Option<Act>) {
-        let images = self.desk.current.messages[index].images.clone();
+    fn user(&mut self, hub: &Hub, ui: &mut Ui, index: usize, act: &mut Option<Act>) {
+        let images = hub.desk.current.messages[index].images.clone();
         ui.add_space(14.);
         let top = ui.cursor().top();
         ui.with_layout(Layout::top_down(Align::Max), |ui| {
             for name in &images {
-                self.picture(ui, name, vec2(320., 220.));
+                self.picture(hub, ui, name, vec2(320., 220.));
             }
-            let text = &self.desk.current.messages[index].content;
+            let text = &hub.desk.current.messages[index].content;
             if !text.is_empty() {
                 let galley = egui::WidgetText::from(text.as_str()).into_galley(
                     ui,
@@ -186,10 +188,10 @@ impl App {
                 }
                 ui.multiply_opacity(shown);
                 ui.spacing_mut().item_spacing.x = 0.;
-                if self.desk.agent.idle() && theme::quiet(ui, icon::PENCIL_SIMPLE, "Изменить").clicked() {
+                if hub.desk.agent.idle() && theme::quiet(ui, icon::PENCIL_SIMPLE, "Изменить").clicked() {
                     *act = Some(Act::Edit(index));
                 }
-                let text = &self.desk.current.messages[index].content;
+                let text = &hub.desk.current.messages[index].content;
                 if !text.is_empty() && theme::copy(ui, "Скопировать") {
                     ui.ctx().copy_text(text.clone());
                 }
@@ -198,20 +200,20 @@ impl App {
     }
 
     fn assistant(
-        &mut self,
+        &mut self, hub: &Hub,
         ui: &mut Ui,
         index: usize,
         last: bool,
         live: bool,
         act: &mut Option<Act>,
     ) {
-        let message = &self.desk.current.messages[index];
-        let acting = story::acting(message, live, &self.desk.agent.state);
+        let message = &hub.desk.current.messages[index];
+        let acting = story::acting(message, live, &hub.desk.agent.state);
         let aside = acting && message.content.chars().count() < story::ASIDE;
         let plan = if aside { message.content.trim() } else { "" };
         if !message.thinking.is_empty() || !plan.is_empty() {
             let busy = live && message.content.is_empty() && !acting;
-            let open = last && self.desk.settings.show_thinking;
+            let open = last && hub.desk.settings.show_thinking;
             if let Some(open) = thoughts(ui, message, plan, busy, open) {
                 *act = Some(Act::Thinking(open));
             }
@@ -233,20 +235,20 @@ impl App {
                     ui.ctx().copy_text(message.content.clone());
                 }
                 if !message.content.is_empty()
-                    && self.talk.installed
+                    && hub.talk.installed
                     && theme::quiet(ui, icon::SPEAKER_HIGH, "Прочитать вслух").clicked()
                 {
                     *act = Some(Act::Read(index));
                 }
                 if last
-                    && self.desk.agent.idle()
+                    && hub.desk.agent.idle()
                     && theme::quiet(ui, icon::ARROW_CLOCKWISE, "Ответить заново").clicked()
                 {
                     *act = Some(Act::Retry);
                 }
-                if self.desk.settings.stats && message.took > 0. {
+                if hub.desk.settings.stats && message.took > 0. {
                     ui.add_space(6.);
-                    let took = if self.worked(index) { 0. } else { message.took };
+                    let took = if self.worked(hub, index) { 0. } else { message.took };
                     ui.label(theme::weak(pace(took, message.speed)).size(12.5))
                         .on_hover_text("Сколько заняла вся задача и как быстро писался ответ");
                 }
@@ -254,9 +256,9 @@ impl App {
         }
     }
 
-    pub(super) fn picture(&mut self, ui: &mut Ui, name: &str, max: egui::Vec2) {
+    pub(super) fn picture(&mut self, hub: &Hub, ui: &mut Ui, name: &str, max: egui::Vec2) {
         if !self.cache.pictures.contains_key(name) {
-            let decoded = self.desk
+            let decoded = hub.desk
                 .store
                 .image_path(name)
                 .and_then(|p| std::fs::read(p).ok())
@@ -280,24 +282,24 @@ impl App {
             opened = shown.on_hover_cursor(egui::CursorIcon::ZoomIn).clicked();
         }
         if opened {
-            self.view_picture(ui.ctx(), name);
+            self.view_picture(hub, ui.ctx(), name);
         }
     }
 
-    fn activity(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
-        if let Some(question) = self.desk.asking() {
+    fn activity(&mut self, hub: &Hub, ui: &mut Ui, act: &mut Option<Act>) {
+        if let Some(question) = hub.desk.asking() {
             return ask(ui, question, act);
         }
-        let Some(text) = story::activity(&self.desk) else { return };
+        let Some(text) = story::activity(&hub.desk) else { return };
         ui.add_space(4.);
-        if !self.desk.agent.helpers().is_empty() {
-            return helpers(ui, self.desk.agent.helpers());
+        if !hub.desk.agent.helpers().is_empty() {
+            return helpers(ui, hub.desk.agent.helpers());
         }
         ui.horizontal(|ui| {
             theme::busy(ui);
             ui.label(theme::weak(text));
         });
-        if self.desk.agent.shortcut() {
+        if hub.desk.agent.shortcut() {
             ui.label(theme::weak("Ctrl+Alt+F8 остановит управление из любой программы").size(12.));
         }
     }

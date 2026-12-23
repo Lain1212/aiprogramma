@@ -1,11 +1,12 @@
 use super::{App, Page, sidebar, theme};
+use crate::hub::Hub;
 use egui::{Frame, Margin, Popup, RichText};
 use egui_phosphor::regular as icon;
 
 impl App {
-    pub(super) fn header(&mut self, ctx: &egui::Context) {
-        let hidden = !self.desk.settings.sidebar;
-        let titled = self.page == Page::Chat && !self.desk.current.messages.is_empty();
+    pub(super) fn header(&mut self, hub: &mut Hub, ctx: &egui::Context) {
+        let hidden = !hub.desk.settings.sidebar;
+        let titled = self.page == Page::Chat && !hub.desk.current.messages.is_empty();
         if !hidden && !titled {
             return;
         }
@@ -19,13 +20,13 @@ impl App {
                     if hidden {
                         let hint = "Показать список чатов (Ctrl+B)";
                         if theme::quiet(ui, icon::SIDEBAR_SIMPLE, hint).clicked() {
-                            self.desk.settings.sidebar = true;
+                            hub.desk.settings.sidebar = true;
                         }
                         if theme::quiet(ui, icon::NOTE_PENCIL, "Новый чат (Ctrl+N)").clicked() {
-                            self.new_chat("");
+                            self.new_chat(hub, "");
                         }
                     }
-                    let project = self.desk.project_of(&self.desk.current);
+                    let project = hub.desk.project_of(&hub.desk.current);
                     if let Some(project) = project.filter(|_| titled) {
                         let name = crate::text::clip(&project.name, 30);
                         let name = format!("{}  {name}", icon::FOLDER_SIMPLE);
@@ -35,14 +36,14 @@ impl App {
                         ui.label(theme::weak("/"));
                     }
                     if titled {
-                        let label = format!("{}  {}", self.desk.current.title, icon::CARET_DOWN);
+                        let label = format!("{}  {}", hub.desk.current.title, icon::CARET_DOWN);
                         let button = theme::ghost(ui, RichText::new(label), "");
-                        Popup::menu(&button).show(|ui| sidebar::menu(ui, &self.desk.current, &self.desk.projects, &mut act));
+                        Popup::menu(&button).show(|ui| sidebar::menu(ui, &hub.desk.current, &hub.desk.projects, &mut act));
                     }
                 });
             });
         if let Some(act) = act {
-            self.act(ctx, act);
+            self.act(hub, ctx, act);
         }
     }
 }

@@ -1,20 +1,20 @@
-use super::{App, Kind, theme};
-use crate::{paths, platform};
+use super::{App, Pick, theme};
+use crate::{hub::Hub, paths, platform};
 use egui_phosphor::regular as icon;
 use std::path::{Path, PathBuf};
 
 const FOLDER: &str = "LocalPC Files";
 
 impl App {
-    pub(super) fn place(&mut self, ui: &mut egui::Ui, kind: Kind, short: bool) {
-        let files = kind != Kind::PickPictures;
-        let shared = self.desk.settings.workspace.clone();
-        let (chosen, usual, name) = match (kind, self.desk.project_of(&self.desk.current)) {
-            (Kind::PickPictures, _) => {
+    pub(super) fn place(&mut self, hub: &mut Hub, ui: &mut egui::Ui, pick: Pick, short: bool) {
+        let files = pick != Pick::Pictures;
+        let shared = hub.desk.settings.workspace.clone();
+        let (chosen, usual, name) = match (pick, hub.desk.project_of(&hub.desk.current)) {
+            (Pick::Pictures, _) => {
                 let own = paths::data().join("images");
-                (self.desk.settings.picture_folder().to_owned(), own, "Папка приложения")
+                (hub.desk.settings.picture_folder().to_owned(), own, "Папка приложения")
             }
-            (Kind::PickProject, Some(project)) => {
+            (Pick::Project, Some(project)) => {
                 let usual = if shared.is_empty() { paths::desktop() } else { shared.into() };
                 (project.workspace.clone(), usual, "Общая папка")
             }
@@ -56,11 +56,11 @@ impl App {
                 theme::item(ui, icon::FOLDER_SIMPLE, &brief(&now, true), &path(&now), true);
             }
             if theme::item(ui, icon::FOLDER_PLUS, "Другая папка", "Выбрать или создать самому", false) {
-                self.pick(ui.ctx(), kind);
+                self.pick(pick);
                 ui.close();
             }
             if theme::item(ui, icon::FOLDER_OPEN, "Открыть", "Посмотреть, что уже сохранено", false) {
-                self.report(|_| {
+                hub.report(|_| {
                     std::fs::create_dir_all(&now)?;
                     platform::open_path(&now)
                 });
@@ -71,16 +71,16 @@ impl App {
             }
         });
         let Some(folder) = new else { return };
-        self.report(|app| {
+        hub.report(|hub| {
             if !folder.as_os_str().is_empty() {
                 std::fs::create_dir_all(&folder)
                     .map_err(|e| anyhow::anyhow!("Не удалось создать {}: {e}", folder.display()))?;
             }
             let path = folder.to_string_lossy().into_owned();
-            match kind {
-                Kind::PickPictures => app.desk.settings.keep_pictures_in(path),
-                Kind::PickProject => app.place_project(&folder),
-                _ => app.desk.settings.workspace = path,
+            match pick {
+                Pick::Pictures => hub.desk.settings.keep_pictures_in(path),
+                Pick::Project => hub.place_project(&folder),
+                _ => hub.desk.settings.workspace = path,
             }
             Ok(())
         });

@@ -1,4 +1,4 @@
-//! Стол: чаты, настройки, модель и помощник. Окно и телефон работают с ними только отсюда.
+//! Стол: чаты, настройки, модель и помощник. Окно, голос и телефон работают с ними только отсюда.
 pub mod models;
 pub mod story;
 
@@ -108,8 +108,10 @@ impl Desk {
         self.dirty.get_or_insert_with(Instant::now);
     }
 
-    pub fn tick(&mut self) -> Result<()> {
-        if self.with_agent(|a, chat, env| a.tick(chat, env)) == Some(true) {
+    /// `true` — в чатах появилось новое.
+    pub fn tick(&mut self) -> Result<bool> {
+        let mut changed = self.with_agent(|a, chat, env| a.tick(chat, env)) == Some(true);
+        if changed {
             self.touch();
         }
         if self.agent.idle()
@@ -121,10 +123,14 @@ impl Desk {
                 a.begin(chat, env);
             });
             self.reshaped = true;
+            changed = true;
             self.touch();
         }
         let late = self.dirty.is_some_and(|since| since.elapsed() > SAVE_EVERY);
-        if late || self.dirty.is_some() && self.agent.idle() { self.save() } else { Ok(()) }
+        if late || self.dirty.is_some() && self.agent.idle() {
+            self.save()?;
+        }
+        Ok(changed)
     }
 
     pub fn save(&mut self) -> Result<()> {

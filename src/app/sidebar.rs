@@ -1,5 +1,8 @@
-use super::{App, Kind, Page, theme};
-use crate::storage::{ChatThread, Project};
+use super::{App, Page, theme};
+use crate::{
+    hub::{Hub, Kind},
+    storage::{ChatThread, Project},
+};
 use egui::{
     Align, CornerRadius, DragAndDrop, Frame, Id, Layout, Margin, Popup, Rect, RichText, ScrollArea,
     Sense, Stroke, Ui, emath::easing, pos2, vec2,
@@ -89,9 +92,9 @@ fn caption(ui: &mut Ui, text: &str) -> Rect {
 }
 
 impl App {
-    pub(super) fn sidebar(&mut self, ctx: &egui::Context) {
+    pub(super) fn sidebar(&mut self, hub: &mut Hub, ctx: &egui::Context) {
         let id = Id::new("sidebar");
-        let shown = ctx.animate_bool_with_time_and_easing(id, self.desk.settings.sidebar, 0.2, easing::cubic_out);
+        let shown = ctx.animate_bool_with_time_and_easing(id, hub.desk.settings.sidebar, 0.2, easing::cubic_out);
         if shown == 0. {
             return;
         }
@@ -107,11 +110,11 @@ impl App {
                 let left = pos2(room.right() - full, room.top());
                 let place = Rect::from_min_size(left, vec2(full, room.height())).shrink(8.);
                 let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(place));
-                self.side(&mut inside);
+                self.side(hub, &mut inside);
             });
     }
 
-    fn side(&mut self, ui: &mut Ui) {
+    fn side(&mut self, hub: &mut Hub, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 1.;
         ui.horizontal(|ui| {
             ui.add_space(4.);
@@ -122,51 +125,51 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let hint = "Скрыть список чатов (Ctrl+B)";
                 if theme::quiet(ui, icon::SIDEBAR_SIMPLE, hint).clicked() {
-                    self.desk.settings.sidebar = false;
+                    hub.desk.settings.sidebar = false;
                 }
             });
         });
         ui.add_space(8.);
         let new = row(ui, Line::new(icon::NOTE_PENCIL, "Новый чат"));
         if new.on_hover_text("Ctrl+N").clicked() {
-            self.new_chat("");
+            self.new_chat(hub, "");
         }
-        self.finder(ui);
-        self.link_to(ui, icon::PUZZLE_PIECE, "Плагины", Page::Plugins);
+        self.finder(hub, ui);
+        self.link_to(hub, ui, icon::PUZZLE_PIECE, "Плагины", Page::Plugins);
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            self.link_to(ui, icon::GEAR, "Настройки", Page::Settings);
-            self.offer_update(ui);
+            self.link_to(hub, ui, icon::GEAR, "Настройки", Page::Settings);
+            self.offer_update(hub, ui);
             ui.add_space(6.);
-            ui.with_layout(Layout::top_down(Align::Min), |ui| self.list(ui));
+            ui.with_layout(Layout::top_down(Align::Min), |ui| self.list(hub, ui));
         });
     }
 
-    fn link_to(&mut self, ui: &mut Ui, mark: &str, name: &str, page: Page) {
+    fn link_to(&mut self, hub: &mut Hub, ui: &mut Ui, mark: &str, name: &str, page: Page) {
         let open = self.page == page;
         if row(ui, Line { selected: open, ..Line::new(mark, name) }).clicked() {
             match page {
                 _ if open => self.page = Page::Chat,
-                Page::Settings => self.open_settings(),
+                Page::Settings => self.open_settings(hub),
                 page => self.page = page,
             }
         }
     }
 
-    fn offer_update(&mut self, ui: &mut Ui) {
+    fn offer_update(&mut self, hub: &mut Hub, ui: &mut Ui) {
         let hint = "Скачается с GitHub, приложение перезапустится само. Чаты и модели останутся";
-        let found = matches!(self.update.state(), crate::update::State::Found(_));
-        let text = match self.job.as_ref().filter(|j| j.kind == Kind::Update) {
-            Some(job) => format!("Обновляю · {:.0}%", job.part.unwrap_or(0.) * 100.),
-            None if self.fresh.is_some() => "Перезапустить и обновить".into(),
+        let found = matches!(hub.update.state(), crate::update::State::Found(_));
+        let text = match hub.jobs.get(Kind::Update) {
+            Some(job) => format!("Обновляю · {:.0}%", job.part() * 100.),
+            None if hub.fresh.is_some() => "Перезапустить и обновить".into(),
             None if found => "Обновить приложение".into(),
             None => return,
         };
         if row(ui, Line::new(icon::DOWNLOAD_SIMPLE, &text)).on_hover_text(hint).clicked() {
-            self.renew(ui.ctx());
+            hub.renew();
         }
     }
 
-    fn finder(&mut self, ui: &mut Ui) {
+    fn finder(&mut self, hub: &mut Hub, ui: &mut Ui) {
         if !self.search.active && self.search.text.is_empty() {
             self.search.found.0.clear();
             let button = row(ui, Line::new(icon::MAGNIFYING_GLASS, "Поиск"));
@@ -188,37 +191,37 @@ impl App {
         }
         let query = self.search.text.trim().to_lowercase();
         if query != self.search.found.0 {
-            let found = self.desk.all().filter(|c| c.contains(&query));
+            let found = hub.desk.all().filter(|c| c.contains(&query));
             self.search.found = (query.clone(), found.map(|c| c.id.clone()).collect());
         }
     }
 
-    fn list(&mut self, ui: &mut Ui) {
+    fn list(&mut self, hub: &mut Hub, ui: &mut Ui) {
         let mut act = None;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let mut rows: Vec<&ChatThread> = self.desk.chats.iter().collect();
-            if !self.desk.current.messages.is_empty() {
-                rows.push(&self.desk.current);
+            let mut rows: Vec<&ChatThread> = hub.desk.chats.iter().collect();
+            if !hub.desk.current.messages.is_empty() {
+                rows.push(&hub.desk.current);
             }
             rows.sort_by_key(|c| std::cmp::Reverse((c.pinned, c.updated_at)));
             if !self.search.found.0.is_empty() {
                 rows.retain(|c| self.search.found.1.contains(&c.id));
                 caption(ui, if rows.is_empty() { "Ничего не нашлось" } else { "Найдено" });
                 for chat in rows {
-                    self.chat_row(ui, chat, 0., &mut act);
+                    self.chat_row(hub, ui, chat, 0., &mut act);
                 }
                 return;
             }
-            self.projects(ui, &rows, &mut act);
+            self.projects(hub, ui, &rows, &mut act);
             let top = ui.cursor().top();
             let mut group = "";
-            for chat in rows.into_iter().filter(|chat| self.desk.project_of(chat).is_none()) {
+            for chat in rows.into_iter().filter(|chat| hub.desk.project_of(chat).is_none()) {
                 let this = if chat.pinned { "Закреплённые" } else { "Чаты" };
                 if this != group {
                     group = this;
                     caption(ui, this);
                 }
-                self.chat_row(ui, chat, 0., &mut act);
+                self.chat_row(hub, ui, chat, 0., &mut act);
             }
             let rest = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.clip_rect().bottom());
             if let Some(chat) = dropped(ui, rest, "") {
@@ -227,13 +230,13 @@ impl App {
         });
         follow(ui);
         if let Some(act) = act {
-            self.act(ui.ctx(), act);
+            self.act(hub, ui.ctx(), act);
         }
     }
 
-    fn projects(&self, ui: &mut Ui, rows: &[&ChatThread], act: &mut Option<Act>) {
+    fn projects(&self, hub: &Hub, ui: &mut Ui, rows: &[&ChatThread], act: &mut Option<Act>) {
         let area = caption(ui, "Проекты");
-        if self.desk.projects.is_empty() {
+        if hub.desk.projects.is_empty() {
             let hint = "Чаты одного дела вместе: со своими указаниями и папкой";
             if row(ui, Line::new(icon::FOLDER_PLUS, "Новый проект")).on_hover_text(hint).clicked() {
                 *act = Some(Act::Project(None));
@@ -243,12 +246,12 @@ impl App {
         if corner(ui, Id::new("new project"), area, 0, icon::PLUS, true).on_hover_text("Новый проект").clicked() {
             *act = Some(Act::Project(None));
         }
-        for project in &self.desk.projects {
+        for project in &hub.desk.projects {
             let mine: Vec<_> = rows.iter().filter(|chat| chat.project == project.id).collect();
             let whole = ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.;
-                let empty = self.page == Page::Chat && self.desk.current.messages.is_empty();
-                folder(ui, project, empty && self.desk.current.project == project.id, act);
+                let empty = self.page == Page::Chat && hub.desk.current.messages.is_empty();
+                folder(ui, project, empty && hub.desk.current.project == project.id, act);
                 let id = Id::new(("project", &project.id));
                 let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, project.open);
                 state.set_open(project.open);
@@ -256,7 +259,7 @@ impl App {
                 state.show_body_unindented(ui, |ui| {
                     ui.multiply_opacity(openness);
                     for chat in &mine {
-                        self.chat_row(ui, chat, INDENT, act);
+                        self.chat_row(hub, ui, chat, INDENT, act);
                     }
                     if mine.is_empty() {
                         let line = Line { indent: INDENT, faint: true, ..Line::new("", "Начать чат") };
@@ -272,14 +275,14 @@ impl App {
         }
     }
 
-    fn chat_row(&self, ui: &mut Ui, chat: &ChatThread, indent: f32, act: &mut Option<Act>) {
+    fn chat_row(&self, hub: &Hub, ui: &mut Ui, chat: &ChatThread, indent: f32, act: &mut Option<Act>) {
         let area = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), ROW));
         let id = ui.id().with(&chat.id);
         let open = Popup::is_id_open(ui.ctx(), id);
         let show = ui.rect_contains_pointer(area) || open;
-        let busy = !self.desk.agent.idle() && self.desk.agent.chat_id == chat.id;
+        let busy = !hub.desk.agent.idle() && hub.desk.agent.chat_id == chat.id;
         let note = if show { String::new() } else { ago(chat) };
-        let selected = chat.id == self.desk.current.id && self.page == Page::Chat;
+        let selected = chat.id == hub.desk.current.id && self.page == Page::Chat;
         let response = row(ui, Line {
             note: &note,
             selected: selected || open,
@@ -298,36 +301,36 @@ impl App {
                 title: chat.title.clone(),
             });
         }
-        response.context_menu(|ui| menu(ui, chat, &self.desk.projects, act));
+        response.context_menu(|ui| menu(ui, chat, &hub.desk.projects, act));
         let more = corner(ui, id.with("more"), area, 0, icon::DOTS_THREE, show);
-        Popup::menu(&more).id(id).show(|ui| menu(ui, chat, &self.desk.projects, act));
+        Popup::menu(&more).id(id).show(|ui| menu(ui, chat, &hub.desk.projects, act));
     }
 
-    pub(super) fn act(&mut self, ctx: &egui::Context, act: Act) {
+    pub(super) fn act(&mut self, hub: &mut Hub, ctx: &egui::Context, act: Act) {
         match act {
-            Act::Open(id) if id == self.desk.current.id => self.page = Page::Chat,
+            Act::Open(id) if id == hub.desk.current.id => self.page = Page::Chat,
             Act::Open(id) => {
-                if let Some(i) = self.desk.chats.iter().position(|c| c.id == id) {
-                    let chat = self.desk.chats.remove(i);
-                    self.open_chat(chat);
+                if let Some(i) = hub.desk.chats.iter().position(|c| c.id == id) {
+                    let chat = hub.desk.chats.remove(i);
+                    self.open_chat(hub, chat);
                 }
             }
             Act::Delete(id) => self.dialogs.delete = Some(id),
             Act::Rename(id, title) => self.dialogs.rename = Some((id, title)),
-            Act::Export(id) => self.export(ctx, &id),
+            Act::Export(id) => self.export(hub, &id),
             Act::Pin(id) => {
-                self.report(|app| app.desk.change(&id, |chat| chat.pinned = !chat.pinned))
+                hub.report(|hub| hub.desk.change(&id, |chat| chat.pinned = !chat.pinned))
             }
-            Act::Move(id, project) => self.report(|app| app.desk.file(&id, &project)),
-            Act::Start(project) => self.new_chat(&project),
-            Act::Fold(id) => self.fold(&id),
-            Act::Project(id) => self.draft_project(id.as_deref()),
-            Act::Folder(id) => self.open_project_folder(&id),
+            Act::Move(id, project) => hub.report(|hub| hub.desk.file(&id, &project)),
+            Act::Start(project) => self.new_chat(hub, &project),
+            Act::Fold(id) => self.fold(hub, &id),
+            Act::Project(id) => self.draft_project(hub, id.as_deref()),
+            Act::Folder(id) => self.open_project_folder(hub, &id),
             Act::Disband(id) => self.dialogs.disband = Some(id),
         }
     }
 
-    pub(super) fn rename(&mut self, ctx: &egui::Context) {
+    pub(super) fn rename(&mut self, hub: &mut Hub, ctx: &egui::Context) {
         let Some((id, mut title)) = self.dialogs.rename.take() else { return };
         let mut done = None;
         let modal = theme::window(ctx, "rename", 340., |ui| {
@@ -354,27 +357,27 @@ impl App {
             });
         });
         match done.or(modal.should_close().then_some(false)) {
-            Some(true) if !title.trim().is_empty() => self.report(|app| {
-                app.desk.change(&id, |chat| chat.title = title.trim().to_owned())
+            Some(true) if !title.trim().is_empty() => hub.report(|hub| {
+                hub.desk.change(&id, |chat| chat.title = title.trim().to_owned())
             }),
             Some(_) => (),
             None => self.dialogs.rename = Some((id, title)),
         }
     }
 
-    pub(super) fn confirm(&mut self, ctx: &egui::Context) {
+    pub(super) fn confirm(&mut self, hub: &mut Hub, ctx: &egui::Context) {
         let Some(id) = self.dialogs.delete.clone() else { return };
-        let title = self.desk.chat(&id).map_or("", |c| &c.title);
+        let title = hub.desk.chat(&id).map_or("", |c| &c.title);
         let about = format!("«{title}» удалится вместе с картинками. Вернуть его нельзя.");
         let Some(yes) = theme::sure(ctx, "Удалить чат?", &about, "Удалить") else { return };
         self.dialogs.delete = None;
         if !yes {
             return;
         }
-        if self.desk.working_on(&id) {
-            self.settle();
+        if hub.desk.working_on(&id) {
+            hub.settle();
         }
-        self.report(|app| app.desk.delete(&id));
+        hub.report(|hub| hub.desk.delete(&id));
     }
 }
 

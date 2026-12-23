@@ -1,5 +1,6 @@
-use super::{App, jobs::Kind, theme};
+use super::{App, theme};
 use crate::{
+    hub::{Hub, Kind},
     paths, platform,
     plugins::{self, CATALOG, Order, Plugin},
 };
@@ -7,7 +8,6 @@ use egui::{
     Align, CornerRadius, Frame, Layout, Margin, Popup, RichText, ScrollArea, Sense, Ui, vec2,
 };
 use egui_phosphor::regular as icon;
-use std::sync::atomic::Ordering;
 
 const MORE: &str = "https://github.com/topics/agent-skills";
 
@@ -66,36 +66,36 @@ fn entry(ui: &mut Ui, id: &str, about: impl FnOnce(&mut Ui), side: impl FnOnce(&
 }
 
 impl App {
-    pub(super) fn plugins_page(&mut self, ctx: &egui::Context) {
+    pub(super) fn plugins_page(&mut self, hub: &mut Hub, ctx: &egui::Context) {
         egui::CentralPanel::default().frame(Frame::new().fill(theme::c().back)).show(ctx, |ui| {
-            self.appear(ui);
+            self.appear(hub, ui);
             ScrollArea::vertical().id_salt("plugins").auto_shrink(false).show(ui, |ui| {
                 ui.add_space(34.);
-                theme::column(ui, |ui| self.plugins_body(ui));
+                theme::column(ui, |ui| self.plugins_body(hub, ui));
                 ui.add_space(40.);
             });
         });
     }
 
-    fn plugins_body(&mut self, ui: &mut Ui) {
+    fn plugins_body(&mut self, hub: &mut Hub, ui: &mut Ui) {
         ui.label(theme::headline("Плагины", 28.));
         ui.label(theme::weak(
             "Плагин учит модель новому делу. Она берёт нужный навык сама, а вы можете вызвать его через / в поле ввода.",
         ));
-        if let Some(text) = &self.notice {
+        if let Some(text) = &hub.notice {
             ui.add_space(8.);
             ui.label(RichText::new(text).color(theme::c().bad));
         }
         let mut act = None;
-        if !self.plugins.is_empty() {
+        if !hub.plugins.is_empty() {
             heading(ui, "Установлены");
-            for index in 0..self.plugins.len() {
-                self.mine(ui, index, &mut act);
+            for index in 0..hub.plugins.len() {
+                self.mine(hub, ui, index, &mut act);
                 ui.add_space(4.);
             }
         }
         let offers: Vec<_> = (0..CATALOG.len())
-            .filter(|i| self.plugins.iter().all(|plugin| plugin.id != CATALOG[*i].id))
+            .filter(|i| hub.plugins.iter().all(|plugin| plugin.id != CATALOG[*i].id))
             .collect();
         if !offers.is_empty() {
             heading(ui, "Можно добавить");
@@ -109,15 +109,15 @@ impl App {
                 }
             });
         }
-        self.link_field(ui);
+        self.link_field(hub, ui);
         if let Some(act) = act {
-            self.manage(ui.ctx(), act);
+            self.manage(hub, ui.ctx(), act);
         }
     }
 
-    fn mine(&mut self, ui: &mut Ui, index: usize, act: &mut Option<Act>) {
-        let busy = self.job.as_ref().is_some_and(|job| job.kind == Kind::Plugin(None));
-        let plugin = &mut self.plugins[index];
+    fn mine(&mut self, hub: &mut Hub, ui: &mut Ui, index: usize, act: &mut Option<Act>) {
+        let busy = hub.jobs.get(Kind::Plugin(None)).is_some();
+        let plugin = &mut hub.plugins[index];
         theme::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             let (name, about) = (plugin.name.clone(), plugin.about.clone());
@@ -164,34 +164,25 @@ impl App {
                 ui.add(egui::Label::new(theme::weak(offer.about)).wrap());
             },
             |ui| {
-                let mine = self.job.as_ref().filter(|job| job.kind == Kind::Plugin(Some(index)));
-                if let Some(job) = mine {
+                if let Some(job) = hub.jobs.get(Kind::Plugin(Some(index))) {
                     if theme::second(ui, "Остановить").clicked() {
-                        job.stop.store(true, Ordering::Release);
+                        job.stop();
                     }
-                    ui.label(theme::weak(&job.label));
-                } else {
-                    let free = self.job.is_none();
-                    let add = ui.add_enabled_ui(free, |ui| theme::second(ui, "Добавить"));
-                    if add.inner.clicked() {
-                        *act = Some(Act::Install(index));
-                    }
+                    ui.label(theme::weak(job.label()));
+                } else if theme::second(ui, "Добавить").clicked() {
+                    *act = Some(Act::Install(index));
                 }
             },
         );
     }
 
-    fn link_field(&mut self, ui: &mut Ui) {
+    fn link_field(&mut self, hub: &mut Hub, ui: &mut Ui) {
         heading(ui, "Свой плагин");
         ui.label(theme::weak(
             "Подходят плагины для Claude и Codex с навыками SKILL.md. Вставьте ссылку на GitHub.",
         ));
         ui.add_space(4.);
-        let loading = self
-            .job
-            .as_ref()
-            .filter(|job| job.kind == Kind::Plugin(None))
-            .map(|job| (job.label.clone(), job.stop.clone()));
+        let loading = hub.jobs.get(Kind::Plugin(None)).map(|job| job.label().to_owned());
         ui.horizontal(|ui| {
             let field = ui.add(
                 egui::TextEdit::singleline(&mut self.link)
@@ -200,26 +191,27 @@ impl App {
                     .margin(Margin::symmetric(10, 8)),
             );
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            match &loading {
-                Some((_, stop)) => {
+            match hub.jobs.get(Kind::Plugin(None)) {
+                Some(job) => {
                     if theme::second(ui, "Остановить").clicked() {
-                        stop.store(true, Ordering::Release);
+                        job.stop();
                     }
                 }
                 None => {
                     let add = theme::second(ui, "Добавить").clicked() || enter;
                     if add && !self.link.trim().is_empty() {
-                        self.notice = None;
                         match Order::link(&self.link) {
-                            Ok(order) => self.install_plugin(ui.ctx(), order, None),
-                            Err(e) => self.notice = Some(format!("{e:#}")),
+                            Ok(order) => {
+                                hub.install_plugin(order, None);
+                                self.link.clear();
+                            }
+                            Err(e) => hub.notice = Some(format!("{e:#}")),
                         }
                     }
                 }
             }
         });
-        if let Some((label, _)) = loading {
-            let label = if label.is_empty() { "Подключаюсь".to_owned() } else { label };
+        if let Some(label) = loading {
             ui.label(theme::weak(format!("Скачиваю · {label}")));
         }
         ui.add_space(6.);
@@ -231,91 +223,34 @@ impl App {
         }
     }
 
-    fn manage(&mut self, ctx: &egui::Context, act: Act) {
-        self.notice = None;
+    fn manage(&mut self, hub: &mut Hub, ctx: &egui::Context, act: Act) {
+        hub.notice = None;
         let root = paths::plugins();
         match act {
-            Act::Install(index) => self.install_plugin(ctx, Order::offer(index), Some(index)),
-            Act::Update(index) => match Order::again(&self.plugins[index]) {
-                Ok(order) => self.install_plugin(ctx, order, None),
-                Err(e) => self.notice = Some(format!("{e:#}")),
+            Act::Install(index) => hub.install_plugin(Order::offer(index), Some(index)),
+            Act::Update(index) => match Order::again(&hub.plugins[index]) {
+                Ok(order) => hub.install_plugin(order, None),
+                Err(e) => hub.notice = Some(format!("{e:#}")),
             },
             Act::Remove(index) => {
-                let result = self.plugins[index].remove(&root);
-                self.report(|_| result);
-                self.refresh_plugins();
+                let result = hub.plugins[index].remove(&root);
+                hub.report(|_| result);
+                hub.refresh_plugins();
             }
             Act::Folder(index) => {
-                let folder = root.join(&self.plugins[index].id);
-                self.report(|_| platform::open_path(&folder));
+                let folder = root.join(&hub.plugins[index].id);
+                hub.report(|_| platform::open_path(&folder));
             }
             Act::Page(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
             Act::Save(index) => {
-                let result = self.plugins[index].save(&root);
-                self.report(|_| result);
-                self.desk.skills = plugins::enabled(&self.plugins);
+                let result = hub.plugins[index].save(&root);
+                hub.report(|_| result);
+                hub.desk.skills = plugins::enabled(&hub.plugins);
             }
             Act::Try(name) => {
                 self.page = super::Page::Chat;
-                self.write(ctx, format!("/{name} "));
+                self.write(hub, ctx, format!("/{name} "));
             }
         }
     }
-
-    pub(super) fn refresh_plugins(&mut self) {
-        self.plugins = plugins::installed(&paths::plugins());
-        self.desk.skills = plugins::enabled(&self.plugins);
-    }
-}
-
-fn options(ui: &mut Ui, index: usize, plugin: &Plugin, act: &mut Option<Act>) {
-    ui.spacing_mut().item_spacing.y = 1.;
-    for (mark, name, choice) in [
-        (icon::ARROW_CLOCKWISE, "Скачать заново", Act::Update(index)),
-        (icon::FOLDER_OPEN, "Открыть папку", Act::Folder(index)),
-        (icon::GITHUB_LOGO, "Страница на GitHub", Act::Page(plugin.source.clone())),
-    ] {
-        if theme::item(ui, mark, name, "", false) {
-            *act = Some(choice);
-            ui.close();
-        }
-    }
-    if theme::danger(ui, icon::TRASH, "Удалить") {
-        *act = Some(Act::Remove(index));
-        ui.close();
-    }
-}
-
-fn skills(ui: &mut Ui, index: usize, plugin: &mut Plugin, act: &mut Option<Act>) {
-    let on = plugin.skills.iter().filter(|skill| skill.on).count();
-    let title = match plugin.skills.len() {
-        1 => "Навык".to_owned(),
-        all => format!("Навыки: включено {on} из {all}"),
-    };
-    let several = plugin.skills.len() > 1;
-    let header = |ui: &mut Ui| theme::caption(ui, theme::weak(title));
-    let name = format!("skills {}", plugin.id);
-    ui.add_space(2.);
-    theme::unfold(ui, &name, false, header, |ui| {
-        ui.spacing_mut().item_spacing.y = 10.;
-        ui.add_space(4.);
-        for skill in &mut plugin.skills {
-            let about = crate::text::clip(&skill.about, 160);
-            if several {
-                if theme::switch(ui, &mut skill.on, &skill.name, &about) {
-                    *act = Some(Act::Save(index));
-                }
-            } else {
-                ui.horizontal(|ui| {
-                    if ui.link(format!("/{}", skill.name)).clicked() {
-                        *act = Some(Act::Try(skill.name.clone()));
-                    }
-                    ui.add(egui::Label::new(theme::weak(&about)).truncate());
-                });
-            }
-        }
-        if several && on > 12 {
-            ui.label(theme::weak("Чем больше навыков включено, тем дольше модель читает их перед работой."));
-        }
-    });
 }

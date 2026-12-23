@@ -1,3 +1,7 @@
+//! Место программы в системе: одна копия, клавиши из любой программы, автозапуск и значок у часов.
+#[cfg(windows)]
+mod tray;
+
 use anyhow::Result;
 use std::{
     fs::{self, File, TryLockError},
@@ -7,6 +11,16 @@ use std::{
 
 pub const TITLE: &str = "LocalPC Agent";
 pub const QUIET: &str = "--quiet";
+
+/// Что выбрали в меню значка у часов.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Open,
+    New,
+    Stop,
+    Power,
+    Exit,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Keys {
@@ -44,16 +58,25 @@ pub fn quiet() -> bool {
 mod imp {
     use super::*;
     use anyhow::Context;
-    use std::{ptr::null_mut, sync::mpsc, thread};
+    use std::{
+        ptr::null_mut,
+        sync::{
+            atomic::{AtomicU32, Ordering},
+            mpsc,
+        },
+        thread,
+    };
     use windows_sys::Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, HWND},
         System::{Registry::*, Threading::GetCurrentThreadId},
         UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     };
 
+    pub use super::tray::{Tray, call};
+
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
-    fn wide(text: &str) -> Vec<u16> {
+    pub(super) fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain([0]).collect()
     }
 
@@ -63,7 +86,9 @@ mod imp {
         unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) }
     }
 
-    fn raise(window: HWND) {
+    /// Выводит окно программы вперёд.
+    pub fn raise() {
+        let window = window();
         // SAFETY: несуществующее окно эти функции просто не находят.
         unsafe {
             if IsIconic(window) != 0 {
@@ -73,25 +98,47 @@ mod imp {
         }
     }
 
-    pub fn show() {
-        let window = window();
-        if !window.is_null() {
-            raise(window);
-        }
-    }
-
     pub fn toggle() {
         let window = window();
-        if window.is_null() {
-            return;
-        }
         // SAFETY: см. raise.
         unsafe {
-            if GetForegroundWindow() == window {
+            if !window.is_null() && GetForegroundWindow() == window {
                 ShowWindow(window, SW_MINIMIZE);
-            } else {
-                raise(window);
+                return;
             }
+        }
+        raise();
+    }
+
+    /// Главный поток ждёт, не переставая отвечать системе. После первого окна на нём остаётся
+    /// скрытое окно winit: если оно замолчит, начнут подвисать чужие программы.
+    #[derive(Default)]
+    pub struct Waiter(AtomicU32);
+
+    impl Waiter {
+        pub fn here(&self) {
+            let mut message = MSG::default();
+            // SAFETY: первый же вопрос об очереди создаёт её у этого потока.
+            unsafe {
+                PeekMessageW(&mut message, null_mut(), 0, 0, PM_NOREMOVE);
+                self.0.store(GetCurrentThreadId(), Ordering::Release);
+            }
+        }
+
+        pub fn wait(&self) {
+            let mut message = MSG::default();
+            // SAFETY: сообщение принадлежит этому потоку.
+            unsafe {
+                if GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+        }
+
+        pub fn wake(&self) {
+            // SAFETY: поток, который ещё не ждёт, функция просто не находит.
+            unsafe { PostThreadMessageW(self.0.load(Ordering::Acquire), WM_NULL, 0, 0) };
         }
     }
 
@@ -186,6 +233,42 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     use super::*;
+    use std::sync::{Condvar, Mutex, PoisonError};
+
+    #[derive(Default)]
+    pub struct Waiter(Mutex<bool>, Condvar);
+
+    impl Waiter {
+        pub fn here(&self) {}
+
+        pub fn wait(&self) {
+            let rung = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let wait = self.1.wait_while(rung, |rung| !*rung);
+            *wait.unwrap_or_else(PoisonError::into_inner) = false;
+        }
+
+        pub fn wake(&self) {
+            *self.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+            self.1.notify_all();
+        }
+    }
+
+    pub struct Tray;
+
+    impl Tray {
+        pub fn new(
+            _: &Path,
+            _: impl Fn() -> Vec<(Choice, &'static str)> + Send + 'static,
+            _: impl Fn(Choice) + Send + 'static,
+        ) -> Option<Self> {
+            None
+        }
+        pub fn show(&self, _: bool) {}
+        pub fn shown(&self) -> bool {
+            false
+        }
+        pub fn tell(&self, _: &str, _: &str) {}
+    }
 
     pub struct Hotkey;
 
@@ -194,7 +277,8 @@ mod imp {
             None
         }
     }
-    pub fn show() {}
+    pub fn call(_: &Path) {}
+    pub fn raise() {}
     pub fn toggle() {}
     pub fn autostart() -> bool {
         false

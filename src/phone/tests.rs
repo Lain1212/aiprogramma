@@ -145,11 +145,13 @@ impl Room {
 fn thread_scope<T: Send>(mut turn: impl FnMut(), work: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|scope| {
         let work = scope.spawn(work);
-        while !work.is_finished() {
+        loop {
             turn();
+            if work.is_finished() {
+                return work.join().unwrap();
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
-        work.join().unwrap()
     })
 }
 
@@ -312,6 +314,7 @@ fn files_travel_only_while_the_phone_is_open() {
         live.until(|line| line.get("home").is_some());
         live
     });
+    room.during(|| ());
     room.bench.desk.agent.parcels.offer(&file).unwrap();
     room.during(|| {
         let line = live.until(|line| line["home"]["parcels"][0]["name"] == "a_б.bin");

@@ -1,6 +1,6 @@
 use crate::{
     download::{self, Asset},
-    paths,
+    paths, presence,
     progress::Progress,
 };
 use anyhow::{Context, Result, ensure};
@@ -40,28 +40,25 @@ pub enum State {
     Failed(String),
 }
 
+/// Сборки из других веток на GitHub не публикуются, обновлять их нечем.
+pub fn expected() -> bool {
+    option_env!("GITHUB_REF_NAME") == Some("main")
+}
+
 #[derive(Clone, Default)]
 pub struct Check(Arc<Mutex<State>>);
 
 impl Check {
-    pub fn at_start(ctx: &egui::Context) -> Self {
-        let check = Self::default();
-        if !cfg!(test) && option_env!("GITHUB_REF_NAME") == Some("main") {
-            check.run(ctx);
-        }
-        check
-    }
-
-    pub fn run(&self, ctx: &egui::Context) {
+    pub fn run(&self, wake: impl FnOnce() + Send + 'static) {
         self.set(State::Checking);
-        let (check, ctx) = (self.clone(), ctx.clone());
+        let check = self.clone();
         thread::spawn(move || {
             check.set(match newer() {
                 Ok(Some(release)) => State::Found(release),
                 Ok(None) => State::Latest,
                 Err(e) => State::Failed(format!("Не получилось проверить: {e:#}")),
             });
-            ctx.request_repaint();
+            wake();
         });
     }
 
@@ -147,11 +144,12 @@ pub fn download(release: &Release, out: &Progress, stop: &AtomicBool) -> Result<
     })
 }
 
-pub fn apply(new: &Path) -> Result<()> {
+/// `quiet` — новая версия тоже начнёт без окна.
+pub fn apply(new: &Path, quiet: bool) -> Result<()> {
     let exe = std::env::current_exe()?;
     let old = previous();
     replace(&exe, new, &old)?;
-    if let Err(e) = Command::new(&exe).arg(UPDATED).spawn() {
+    if let Err(e) = Command::new(&exe).arg(UPDATED).args(quiet.then_some(presence::QUIET)).spawn() {
         fs::rename(&exe, new).and_then(|()| fs::rename(&old, &exe))?;
         return Err(e).context("Новая версия не запустилась, осталась прежняя");
     }

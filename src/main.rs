@@ -9,8 +9,12 @@ mod desk;
 mod diff;
 mod download;
 mod engine;
+mod front;
 mod host;
+mod hub;
 mod images;
+mod jobs;
+mod life;
 mod model;
 mod monitor;
 mod paths;
@@ -28,11 +32,18 @@ mod update;
 mod voice;
 mod web;
 
-fn main() -> eframe::Result<()> {
+fn main() {
+    platform::sharpen();
     update::finish();
-    if !presence::alone(&paths::data()) {
-        presence::show();
-        return Ok(());
+    let data = paths::data();
+    if !presence::alone(&data) {
+        return presence::call(&data);
     }
-    app::run()
+    if let Err(e) = life::run() {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title(presence::TITLE)
+            .set_description(format!("{e:#}"))
+            .show();
+    }
 }

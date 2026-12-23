@@ -1,5 +1,5 @@
-use super::{App, Kind, theme};
-use crate::platform;
+use super::{App, Pick, theme};
+use crate::{hub::Hub, platform};
 use anyhow::{Context, Result};
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Key, Layout, Modifiers,
@@ -26,21 +26,21 @@ enum Act {
 }
 
 impl App {
-    pub(super) fn view_picture(&mut self, ctx: &egui::Context, name: &str) {
-        let sent = self.desk.current.messages.iter().flat_map(|message| &message.images);
-        let names: Vec<&String> = sent.chain(&self.attached).collect();
+    pub(super) fn view_picture(&mut self, hub: &Hub, ctx: &egui::Context, name: &str) {
+        let sent = hub.desk.current.messages.iter().flat_map(|message| &message.images);
+        let names: Vec<&String> = sent.chain(&hub.draft.images).collect();
         let Some(at) = names.iter().position(|known| *known == name) else { return };
-        let path = |name: &&String| self.desk.store.image_path(name).unwrap_or_default();
+        let path = |name: &&String| hub.desk.store.image_path(name).unwrap_or_default();
         let pictures = names.iter().map(path).collect();
         let since = ctx.input(|i| i.time);
         ctx.memory_mut(|memory| memory.stop_text_input());
         self.viewer = Some(Viewer { pictures, at, shown: None, zoom: 1., shift: Vec2::ZERO, since });
     }
 
-    pub(super) fn viewer(&mut self, ctx: &egui::Context) {
+    pub(super) fn viewer(&mut self, hub: &mut Hub, ctx: &egui::Context) {
         let Some(mut view) = self.viewer.take() else { return };
         if let Err(e) = view.load(ctx) {
-            self.notice = Some(format!("{e:#}"));
+            hub.notice = Some(format!("{e:#}"));
             return;
         }
         let since = ctx.input(|i| i.time) - view.since;
@@ -65,17 +65,17 @@ impl App {
             self.viewer = Some(view);
         }
         match act {
-            Some(Act::Copy) => self.report(|_| copy(&path)),
+            Some(Act::Copy) => hub.report(|_| copy(&path)),
             Some(Act::Folder) => {
-                self.report(|_| platform::open_path(path.parent().context("Нет папки")?))
+                hub.report(|_| platform::open_path(path.parent().context("Нет папки")?))
             }
-            Some(Act::Save) => self.save_picture(ctx, path),
+            Some(Act::Save) => self.save_picture(path),
             None => (),
         }
     }
 
-    fn save_picture(&mut self, ctx: &egui::Context, from: PathBuf) {
-        self.spawn(ctx, Kind::SavePicture, move |_, _| {
+    fn save_picture(&mut self, from: PathBuf) {
+        self.dialog(Pick::Picture, move || {
             let name = from.file_name().unwrap_or_default().to_string_lossy();
             let to = rfd::FileDialog::new()
                 .set_title("Сохранить картинку")
@@ -120,7 +120,7 @@ impl Viewer {
     }
 
     /// Возвращает true, если нажали мимо картинки.
-    fn picture(&mut self, ui: &Ui, room: Rect, response: &Response, scale: f32) -> bool {
+    fn picture(&mut self, hub: &Hub, ui: &Ui, room: Rect, response: &Response, scale: f32) -> bool {
         let Some((_, texture)) = &self.shown else { return true };
         let size = texture.size_vec2();
         let free = (room.size() - vec2(130., 120.)).max(vec2(80., 80.));
