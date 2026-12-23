@@ -44,9 +44,10 @@ impl Web {
         let url = Url::parse(url).context("Адрес сервера записан с ошибкой")?;
         let mut headers = HeaderMap::new();
         for (name, value) in own {
-            let bad = || anyhow!("Заголовок {name} записан с ошибкой");
-            let name = HeaderName::from_bytes(name.trim().as_bytes()).map_err(|_| bad())?;
-            let mut value = HeaderValue::from_str(value.trim()).map_err(|_| bad())?;
+            let mut value = HeaderValue::from_str(value.trim())
+                .map_err(|_| anyhow!("В заголовке {name} не ключ: в нём бывают только латинские буквы, цифры и знаки"))?;
+            let name = HeaderName::from_bytes(name.trim().as_bytes())
+                .map_err(|_| anyhow!("Название заголовка {name} записано с ошибкой"))?;
             value.set_sensitive(true);
             headers.insert(name, value);
         }
@@ -338,8 +339,10 @@ mod tests {
 
     #[test]
     fn a_wrong_header_is_named() {
-        let own = BTreeMap::from([("X Key".to_owned(), "a".to_owned())]);
-        let error = Web::open("http://localhost:1/mcp", &own, Arc::default()).err().unwrap();
-        assert!(error.to_string().contains("X Key"));
+        for (name, value) in [("X Key", "a"), ("Authorization", "Bearer ваш_ключ")] {
+            let own = BTreeMap::from([(name.to_owned(), value.to_owned())]);
+            let error = Web::open("http://localhost:1/mcp", &own, Arc::default()).err().unwrap().to_string();
+            assert!(error.contains(name) && !error.contains(value), "{error}");
+        }
     }
 }

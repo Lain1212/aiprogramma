@@ -196,6 +196,7 @@ pub struct Agent {
 impl Agent {
     pub fn new(data: &Path, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (tx, rx) = mpsc::channel();
+        let servers = Servers::open(data, wake.clone());
         Self {
             host: Host::new(wake.clone()),
             state: State::Idle,
@@ -218,8 +219,8 @@ impl Agent {
             addition: None,
             parcels: Parcels::default(),
             agenda: Agenda::default(),
-            servers: Servers::open(data, wake.clone()),
-            offer: Arc::default(),
+            offer: servers.offer(),
+            servers,
             stopped: false,
             questions: 0,
             wake,

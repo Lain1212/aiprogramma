@@ -163,7 +163,7 @@ fn failures_are_told_in_plain_words() {
         Stage::Failed(why) => why,
         other => panic!("{name}: {other:?}"),
     };
-    assert!(failed("key", Site::open(false).settings("чужой")).contains("Нужен ключ"));
+    assert!(failed("key", Site::open(false).settings("sk-wrong")).contains("Нужен ключ"));
     assert!(failed("none", json!({"command":"npx-которого-нет"})).contains("Не нашлась программа"));
     assert!(failed("closed", json!({"url":"http://127.0.0.1:9/mcp"})).contains("никто не отвечает"));
     let blank = json!({"command":"npx","args":["${input:нет-такого-ключа}"]});

@@ -379,6 +379,7 @@ impl App {
         self.shortcuts(hub, ctx);
         self.sidebar(hub, ctx);
         self.confirm(hub, ctx);
+        self.agree(hub, ctx);
         self.rename(hub, ctx);
         self.disband(hub, ctx);
         self.project_window(hub, ctx);

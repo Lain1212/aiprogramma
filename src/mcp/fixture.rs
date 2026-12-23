@@ -26,7 +26,7 @@ pub struct Fake {
 
 fn tool(name: &str, hints: Value) -> Value {
     json!({"name":name,"description":format!("Does {name}"),"annotations":hints,
-        "inputSchema":{"type":"object","properties":{"text":{"type":["string","null"],"minLength":0,"x-mcp-header":"Text"}}}})
+        "inputSchema":{"type":"object","properties":{"text":{"type":"string","minLength":0,"x-mcp-header":"Text"},"note":{"type":["string","null"]}}}})
 }
 
 /// То, что запомнили бы о сервере с такими инструментами.

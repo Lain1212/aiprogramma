@@ -72,7 +72,6 @@ impl App {
             hub.notice = None;
             self.carry_out(hub, act);
         }
-        self.agree(hub, ui.ctx());
     }
 
     fn carry_out(&mut self, hub: &mut Hub, act: Act) {
@@ -86,7 +85,7 @@ impl App {
         }
     }
 
-    fn agree(&mut self, hub: &mut Hub, ctx: &egui::Context) {
+    pub(super) fn agree(&mut self, hub: &mut Hub, ctx: &egui::Context) {
         let answer = match &self.dialogs.server {
             None => return,
             Some(Ask::Remove(name)) => {
