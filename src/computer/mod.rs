@@ -348,17 +348,17 @@ mod tests {
         std::fs::create_dir(&dir)?;
         let file = dir.join("СИСЮЛИ.txt");
         let exe = std::path::PathBuf::from(std::env::var("TEST_CUA_DRIVER")?);
-        let mut worker = Worker {
+        let worker = std::cell::RefCell::new(Worker {
             driver: Some(Driver::connect(&exe, Arc::default())?),
             task: "t".into(),
             ..Default::default()
-        };
+        });
         let mut total = 0.;
         let mut step = |action: serde_json::Value| -> Result<Observation> {
             let action: DesktopAction = serde_json::from_value(action)?;
             let request = Request { action, approval: Approval::Once, task: "t".into() };
             let start = std::time::Instant::now();
-            let result = worker.run(&request, &Arc::default());
+            let result = worker.borrow_mut().run(&request, &Arc::default());
             let time = start.elapsed().as_secs_f32();
             total += time;
             println!("{time:.1} с · {}", request.action.summary());
@@ -385,6 +385,20 @@ mod tests {
             step(json!({"op":"click","window_id":seen.window,"snapshot_id":seen.snapshot_id,
                 "element_index":index}))
         };
+        // Вперёд выходит другое окно, и помощник об этом не знает. Меню всё равно должно открыться.
+        {
+            let mut worker = worker.borrow_mut();
+            let driver = worker.driver.as_mut().context("нет драйвера")?;
+            let list = driver.call("list_windows", json!({"on_screen_only":true}))?;
+            let list = list["structuredContent"]["windows"].as_array().cloned().unwrap_or_default();
+            let others = list.iter().filter(|w| {
+                w["window_id"] != id && w["pid"] != std::process::id() && w["title"] != "" && w["minimized"] == false
+            });
+            let other = others.max_by_key(|w| w["z_index"].as_i64()).context("другого окна нет")?;
+            println!("Вперёд выходит {}", other["title"]);
+            driver.call("bring_to_front", json!({"pid":other["pid"],"window_id":other["window_id"]}))?;
+            ensure!(!Driver::front(id), "Блокнот остался впереди");
+        }
         let menu = choose(&saved, "menuitem \"file")?;
         crate::pointer::screen("notepad");
         let again = choose(&menu, "menuitem \"save as")?;

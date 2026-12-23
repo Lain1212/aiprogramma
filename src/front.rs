@@ -56,7 +56,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Front {
     /// Просит с любого потока. Окно, которое уже открыто, просто выйдет вперёд.
     pub fn ask(&self, wish: Wish) {
-        if let Some((shape, screen)) = &*lock(&self.0.screen) {
+        // Замок держится до конца: иначе окно успело бы открыться и не узнать о просьбе.
+        let screen = lock(&self.0.screen);
+        if let Some((shape, screen)) = &*screen {
             match (wish, shape) {
                 (Wish::Window, Shape::Window) => return presence::raise(),
                 // Строка сама появится рядом с окном или уже на экране.
@@ -80,9 +82,15 @@ impl Front {
     }
 
     pub fn open(&self, shape: Shape, screen: impl Screen + 'static) -> Opened {
-        *lock(&self.0.screen) = Some((shape, Box::new(screen)));
+        let mut place = lock(&self.0.screen);
         let done = |wish: &Wish| *wish == Wish::Line || (*wish == Wish::Window && shape == Shape::Window);
-        lock(&self.0.wishes).retain(|wish| !done(wish));
+        let mut wishes = lock(&self.0.wishes);
+        wishes.retain(|wish| !done(wish));
+        // Пока оно открывалось, попросили другое: выйти или большое окно вместо строки.
+        if !wishes.is_empty() {
+            screen.close();
+        }
+        *place = Some((shape, Box::new(screen)));
         Opened(self.clone())
     }
 
@@ -190,6 +198,24 @@ mod tests {
         });
         assert_eq!(front.next(), Wish::Window);
         asker.join().unwrap();
+    }
+
+    #[test]
+    fn a_wish_made_while_the_window_opens_is_not_lost() {
+        for (first, shape, then, closes) in [
+            (Wish::Window, Shape::Window, Wish::Exit, 1),
+            (Wish::Window, Shape::Window, Wish::Window, 0),
+            (Wish::Line, Shape::Line, Wish::Window, 1),
+            (Wish::Line, Shape::Line, Wish::Exit, 1),
+        ] {
+            let front = Front::default();
+            front.ask(first);
+            assert_eq!(front.next(), first);
+            front.ask(then);
+            let fake = Fake::default();
+            let _opened = front.open(shape, fake.clone());
+            assert_eq!(fake.0[1].load(Ordering::Relaxed), closes, "{shape:?}, потом {then:?}");
+        }
     }
 
     #[test]

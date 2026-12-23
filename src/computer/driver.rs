@@ -18,7 +18,10 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use windows_sys::Win32::System::{JobObjects::*, Threading::CREATE_NO_WINDOW};
+use windows_sys::Win32::{
+    System::{JobObjects::*, Threading::CREATE_NO_WINDOW},
+    UI::WindowsAndMessaging::GetForegroundWindow,
+};
 
 const PROTOCOL: &str = "2025-06-18";
 const MAX_REPLY: usize = 32 * 1024 * 1024;
@@ -160,6 +163,12 @@ impl Driver {
         }
         self.stop();
         false
+    }
+
+    pub fn front(window: u64) -> bool {
+        // SAFETY: функция только спрашивает систему.
+        let front = unsafe { GetForegroundWindow() };
+        front as u64 == window
     }
 
     pub fn call(&mut self, name: &str, args: Value) -> Result<Value> {

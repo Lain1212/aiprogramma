@@ -449,11 +449,16 @@ trait Rpc {
     fn wait(&mut self, ms: u64) {
         thread::sleep(Duration::from_millis(ms));
     }
+    /// Впереди ли окно прямо сейчас. Помнить это нельзя: его закрывают собой и человек, и другие программы.
+    fn front(&self, window: u64) -> bool;
 }
 
 impl Rpc for Driver {
     fn call(&mut self, name: &str, args: Value) -> Result<Value> {
         Driver::call(self, name, args)
+    }
+    fn front(&self, window: u64) -> bool {
+        Driver::front(window)
     }
 }
 
@@ -463,7 +468,6 @@ pub struct Desktop {
     grant: Option<Window>,
     uncertain_input: Option<String>,
     known: Option<(u64, BTreeMap<u64, String>)>,
-    front: Option<u64>,
 }
 
 impl Desktop {
@@ -664,7 +668,6 @@ impl Desktop {
                     Some(json!({"x":x,"y":y,"width":width,"height":height}))
                 } else {
                     window.focus(driver)?;
-                    self.front = Some(window.id);
                     None
                 };
                 let now = state::resolve(driver, Some(*window_id))?;
@@ -759,9 +762,7 @@ impl Desktop {
                 .max_by_key(|w| (!before.iter().any(|old| old.id == w.id), w.z))
             {
                 // После запуска драйвер возвращает вперёд прежнее окно.
-                if window.focus(driver).is_ok() {
-                    self.front = Some(window.id);
-                }
+                let _ = window.focus(driver);
                 return self.window_observation(driver, window.clone());
             }
         }

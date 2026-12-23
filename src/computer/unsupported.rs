@@ -21,6 +21,9 @@ pub mod driver {
         pub fn alive(&mut self) -> bool {
             false
         }
+        pub fn front(_: u64) -> bool {
+            false
+        }
         pub fn call(&mut self, _: &str, _: Value) -> Result<Value> {
             bail!("Управление окнами работает только в Windows")
         }

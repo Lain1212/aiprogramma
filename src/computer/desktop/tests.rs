@@ -26,6 +26,7 @@ struct TestDriver {
     states: VecDeque<Value>,
     refuses: &'static str,
     lasts: Option<usize>,
+    front: u64,
 }
 
 impl TestDriver {
@@ -37,6 +38,7 @@ impl TestDriver {
             later: None,
             refuses: "",
             lasts: None,
+            front: 0,
             states: VecDeque::from([
                 state("s00000001", ""),
                 state("s00000002", ""),
@@ -102,7 +104,10 @@ impl Rpc for TestDriver {
                 }
                 json!({})
             }
-            "bring_to_front" => json!({"landed_on_target":true}),
+            "bring_to_front" => {
+                self.front = args["window_id"].as_u64().unwrap();
+                json!({"landed_on_target":true})
+            }
             "key_down" => bail!("user_input_detected"),
             "key_up" => json!({}),
             _ => bail!("Unexpected action {name}"),
@@ -114,6 +119,9 @@ impl Rpc for TestDriver {
         if self.lasts == Some(0) {
             self.window = Value::Null;
         }
+    }
+    fn front(&self, window: u64) -> bool {
+        self.front == window
     }
 }
 
@@ -265,7 +273,19 @@ fn a_menu_opens_with_a_real_click() {
     desktop.run(&mut driver, &click).unwrap();
     let sent = driver.calls.iter().find(|(name, _)| name == "click").unwrap();
     assert_eq!(sent.1["delivery_mode"], "foreground");
-    assert!(driver.calls.iter().any(|(name, _)| name == "bring_to_front"));
+    let raised = |driver: &TestDriver| driver.calls.iter().filter(|(name, _)| name == "bring_to_front").count();
+    assert_eq!(raised(&driver), 1);
+
+    let mut again = |driver: &mut TestDriver| {
+        let click = action(json!({"op":"click","element_index":15,"window_id":87,
+            "snapshot_id":desktop.last.as_ref().unwrap().id}));
+        desktop.run(driver, &click).unwrap();
+    };
+    again(&mut driver);
+    assert_eq!(raised(&driver), 1, "окно и так впереди");
+    driver.front = 5;
+    again(&mut driver);
+    assert_eq!(raised(&driver), 2, "вперёд вышло другое окно, и меню закрылось бы");
 }
 
 #[test]
@@ -621,6 +641,9 @@ fn native_png_shape_and_malformed_screenshot() {
             "structuredContent":{"screenshot_width":32,"screenshot_height":32,"scale_factor":1.5}}),
             )
         }
+        fn front(&self, _: u64) -> bool {
+            true
+        }
     }
     let mut screen = Screen(picture(7));
     let cmd = DesktopAction::Screenshot { window_id: None };
@@ -648,6 +671,9 @@ fn drag_rechecks_both_pixel_targets_and_window_extent() {
                 result["structuredContent"]["screenshot_height"] = json!(32);
             }
             Ok(result)
+        }
+        fn front(&self, window: u64) -> bool {
+            self.driver.front(window)
         }
     }
     for (second_frame, to_x, allowed) in [(7, 30, true), (8, 30, false), (7, 32, false)] {

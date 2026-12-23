@@ -667,11 +667,9 @@ impl Desktop {
                 "Изменилось активное окно приложения. Сначала перепроверь цель"
             );
         }
-        if (typing || needs_front(action, &now))
-            && self.front != Some(id)
-            && now.window.focus(driver).is_ok()
-        {
-            self.front = Some(id);
+        // После нажатия драйвер возвращает вперёд прежнее окно, и раскрытое меню от этого закрылось бы.
+        if (typing || needs_front(action, &now)) && !driver.front(id) {
+            let _ = now.window.focus(driver);
         }
         let mut seen: Vec<_> = list.iter().filter(|w| w.visible()).map(|w| w.id).collect();
         match action {
@@ -686,14 +684,12 @@ impl Desktop {
         let after = match settle(driver, action, &now, &mut seen, image)? {
             Outcome::Same(after) => after,
             Outcome::Opened(shot) => {
-                self.front = Some(shot.window.id);
                 let mut obs = self.observe(shot, None)?;
                 obs.moved = true;
                 obs.text = format!("Открылось новое окно.\n{}", obs.text);
                 return Ok(obs);
             }
             Outcome::Closed(next) => {
-                self.front = None;
                 self.known = None;
                 let mut obs = match next {
                     Some(window) => self.window_observation(driver, window)?,
