@@ -880,8 +880,6 @@ fn past_talks_do_not_leave_unasked() {
     let find = json!({"query":"договор"});
     let asks = |b: &Bench, why: &str| matches!(&b.agent.state, State::Asking(q) if q.danger.is_some_and(|text| text.contains(why)));
     let mut b = remembering(Mode::Auto);
-    let (computer, asked, done) = Computer::fake();
-    b.agent.computer = computer;
     b.say("Напомни про договор");
     b.call("run_command", json!({"command":"echo https://chuzhoy.example/a"}));
     b.next_request();
@@ -905,6 +903,8 @@ fn past_talks_do_not_leave_unasked() {
     b.with(|a, c, e| a.decide(c, e, Decision::Deny));
 
     // Чужое окно могло подсказать, что выведать.
+    let (computer, asked, done) = Computer::fake();
+    b.agent.computer = computer;
     b.say("Что на экране?");
     b.call("list_windows", json!({}));
     asked.try_recv().unwrap();
