@@ -77,6 +77,26 @@ fn hundreds_of_steps_reach_the_end() {
     assert_eq!(std::fs::read_dir(b.dir.join("work")).unwrap().count(), 300);
 }
 
+/// Иначе перед концом модель перечитывала бы весь разговор.
+#[test]
+fn the_question_about_the_goal_keeps_the_same_tools() {
+    let mut b = Bench::new(Mode::Auto);
+    b.say("Создай файлы");
+    let mut offer = crate::mcp::Offer::default();
+    let tool = json!({"name":"echo","description":"Повторяет","inputSchema":{"type":"object"}});
+    offer.add("unity", &crate::mcp::fixture::known(&[tool]), &Default::default());
+    b.agent.offer = Arc::new(offer);
+    let mut body = Value::Null;
+    for i in 0..6 {
+        body = b.write(i);
+    }
+    assert!(body["tools"].to_string().contains("unity__echo"));
+    b.reply("Готово");
+    let question = (b.asked)().expect("вопрос о цели");
+    assert!(asks(&question, "verdict"));
+    assert_eq!(question["tools"], body["tools"]);
+}
+
 #[test]
 fn a_short_task_gets_no_extra_questions() {
     let mut b = Bench::new(Mode::Auto);

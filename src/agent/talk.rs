@@ -97,13 +97,19 @@ impl Agent {
         }
     }
 
+    /// Все инструменты разговора. Список один на все вопросы модели: от другого она перечитывала бы разговор заново.
+    pub(super) fn kit(&self, env: &Env) -> Vec<Value> {
+        let mut tools = tools::schemas(&Access::of(env.settings), env.listed);
+        if env.settings.mode != Mode::Chat {
+            tools.extend(self.offer.schemas());
+        }
+        tools
+    }
+
     fn request(&mut self, chat: &mut ChatThread, env: &Env, ready: &Ready) -> Value {
         let settings = env.settings;
         let system = self.system(chat, env, ready.vision);
-        let mut tools = tools::schemas(&Access::of(settings), env.listed);
-        if settings.mode != Mode::Chat {
-            tools.extend(self.offer.schemas());
-        }
+        let tools = self.kit(env);
         let mut body = self.body(chat, env, ready, system, tools);
         let (temperature, top_p) = match settings.fantasy {
             Level::Low => (0.3, 0.9),

@@ -3,7 +3,6 @@
 use super::{
     Agent, Env, State, Turn, context,
     recap::{acts, failures, line, plan},
-    tools::{self, Access},
 };
 use crate::{
     chat::{Delta, Failure, Reply},
@@ -299,7 +298,7 @@ impl Agent {
             return false;
         }
         let system = self.system(chat, env, ready.vision);
-        let tools = tools::schemas(&Access::of(env.settings), env.skills);
+        let tools = self.kit(env);
         let limit = self.room(ready, &system, &tools);
         let about = match about {
             Some(about) => about,
