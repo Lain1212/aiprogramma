@@ -1,16 +1,19 @@
 use super::*;
 use crate::{
+    agenda::{Order, Power, When},
     chat::{Delta, Reply},
     desk::bench::Bench,
     runtime::{Event, Outbox},
-    storage::AppStore,
+    storage::{AppStore, ToolCall},
 };
+use serde_json::Value;
 use std::time::Instant;
 
 struct Room {
     hub: Hub,
     out: Outbox,
     data: PathBuf,
+    asked: Box<dyn Fn() -> Option<Value>>,
 }
 
 impl Room {
@@ -21,14 +24,13 @@ impl Room {
         let store = std::mem::replace(&mut hub.desk, bench.desk);
         hub.desk.store = store.store;
         hub.saved = hub.desk.settings.clone();
-        Self { hub, out: bench.out, data }
+        Self { hub, out: bench.out, data, asked: bench.asked }
     }
 
     fn write(&mut self, text: &str) -> Sent {
         self.hub.draft.text = text.into();
         self.hub.send()
     }
-
 }
 
 fn reply(out: &Outbox, text: &str) {
@@ -48,7 +50,7 @@ fn a_task_is_finished_and_saved_without_a_window() {
     let id = room.hub.desk.current.id.clone();
     let bell = room.hub.bell.clone();
     room.hub.desk.settings.stay_told = true;
-    let Room { hub, out, data } = room;
+    let Room { hub, out, data, asked } = room;
     let hub = Arc::new(Mutex::new(hub));
     let worker = work(hub.clone(), true).unwrap();
     reply(&out, "Здравствуйте");
@@ -60,6 +62,7 @@ fn a_task_is_finished_and_saved_without_a_window() {
     }
     bell.finish();
     worker.join().unwrap();
+    assert!(asked().is_some(), "модель спросили");
     let chats = saved(&data).load_chats().0;
     let chat = chats.iter().find(|chat| chat.id == id).unwrap();
     assert_eq!(chat.messages.last().unwrap().content, "Здравствуйте");
@@ -114,6 +117,67 @@ fn a_model_that_arrives_during_a_task_does_not_break_it() {
     }
     assert_eq!(room.hub.desk.settings.model_path, "m.gguf");
     assert!(!room.hub.desk.agent.idle() && room.hub.notice.is_some());
+}
+
+#[test]
+fn the_schedule_starts_a_task_and_a_reminder_does_not_wait_for_it() {
+    let mut room = Room::new();
+    room.write("привет");
+    reply(&room.out, "Здравствуйте");
+    room.hub.turn();
+    let from = room.hub.desk.current.id.clone();
+    let now = chrono::Local::now();
+    let order = |what: &str, remind, when| Order { what: what.into(), remind, when, then: None };
+    let soon = |seconds| When::Once((now - chrono::Duration::seconds(seconds)).into());
+    let agenda = &mut room.hub.desk.agent.agenda;
+    agenda.add(order("собрать новости", false, soon(1)), &from, true, now).unwrap();
+    agenda.add(order("чайник", true, soon(1)), &from, true, now).unwrap();
+    room.hub.turn();
+    assert_eq!(room.hub.plans.cards.len(), 1);
+    assert!(room.hub.desk.current.messages.last().unwrap().content.contains("чайник"));
+    let chat = room.hub.desk.agent.chat_id.clone();
+    assert!(chat != from && !room.hub.desk.agent.idle());
+    assert!(room.hub.desk.agent.agenda.plans().is_empty());
+    reply(&room.out, "Новостей нет");
+    assert_eq!(room.hub.turn().told.unwrap().text, "Новостей нет");
+    assert!(room.hub.desk.agent.agenda.running().is_none());
+    room.hub.snooze(0);
+    assert!(room.hub.plans.cards.is_empty() && room.hub.desk.agent.agenda.plans().len() == 1);
+}
+
+#[test]
+fn a_check_is_quiet_until_it_is_met_and_then_the_computer_may_leave() {
+    let mut room = Room::new();
+    let now = chrono::Local::now();
+    let when = When::Check(5);
+    let order = Order { what: "докачалась ли игра".into(), remind: false, when, then: Some(Power::Off) };
+    room.hub.desk.agent.agenda.add(order, "", true, now).unwrap();
+    room.hub.turn();
+    let chat = room.hub.desk.agent.chat_id.clone();
+    reply(&room.out, "Ещё нет");
+    assert_eq!(room.hub.turn().told, None);
+    assert!(room.hub.plans.leaving.is_none() && room.hub.desk.chat(&chat).is_some());
+    let plan = room.hub.desk.agent.agenda.plans()[0].clone();
+    assert_eq!((plan.chat.as_str(), plan.runs, plan.on), (chat.as_str(), 1, true));
+
+}
+
+#[test]
+fn a_met_check_ends_and_leaves_a_minute_to_change_your_mind() {
+    let mut room = Room::new();
+    let when = When::Check(5);
+    let order = Order { what: "докачалась ли игра".into(), remind: false, when, then: Some(Power::Off) };
+    room.hub.desk.agent.agenda.add(order, "", true, chrono::Local::now()).unwrap();
+    room.hub.turn();
+    let call = ToolCall { id: "1".into(), name: "schedule".into(), arguments: r#"{"do":"met"}"#.into() };
+    room.out.send(Event::Done(Ok(Reply { calls: vec![call], ..Reply::default() })));
+    room.hub.turn();
+    assert!(room.hub.plans.leaving.is_none(), "помощник ещё не договорил");
+    reply(&room.out, "Докачалась");
+    room.hub.turn();
+    assert!(room.hub.desk.agent.agenda.plans().is_empty());
+    let left = room.hub.plans.leaving.unwrap().at - Instant::now();
+    assert!(left > Duration::from_secs(50), "{left:?}");
 }
 
 #[test]

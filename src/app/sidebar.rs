@@ -308,13 +308,7 @@ impl App {
 
     pub(super) fn act(&mut self, hub: &mut Hub, act: Act) {
         match act {
-            Act::Open(id) if id == hub.desk.current.id => self.page = Page::Chat,
-            Act::Open(id) => {
-                if let Some(i) = hub.desk.chats.iter().position(|c| c.id == id) {
-                    let chat = hub.desk.chats.remove(i);
-                    self.open_chat(hub, chat);
-                }
-            }
+            Act::Open(id) => self.visit(hub, &id),
             Act::Delete(id) => self.dialogs.delete = Some(id),
             Act::Rename(id, title) => self.dialogs.rename = Some((id, title)),
             Act::Export(id) => self.export(hub, &id),

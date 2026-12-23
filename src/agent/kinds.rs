@@ -21,6 +21,7 @@ pub enum Mark {
     Helpers,
     Skill,
     Phone,
+    Clock,
     #[default]
     Other,
 }
@@ -61,6 +62,7 @@ pub const HELPERS: &str = "ask_helpers";
 pub const SKILL: &str = "use_skill";
 pub const BROWSER: &str = "browser";
 pub const PHONE: &str = "send_to_phone";
+pub const SCHEDULE: &str = "schedule";
 
 const fn kind(
     name: &'static str,
@@ -72,7 +74,7 @@ const fn kind(
     Kind { name, label, mark, nature, shape }
 }
 
-const ALL: [Kind; 26] = [
+const ALL: [Kind; 27] = [
     kind("run_command", "Команда", Terminal, Looks, Plain),
     kind("read_file", "Чтение файла", File, Looks, Plain),
     kind("write_file", "Запись файла", Create, Changes, Change),
@@ -82,6 +84,7 @@ const ALL: [Kind; 26] = [
     kind("delete_path", "Удаление в корзину", Trash, Changes, Plain),
     kind(PHONE, "Отправка на телефон", Phone, Changes, Plain),
     kind("remember", "Запись в память", Memory, Changes, Plain),
+    kind(SCHEDULE, "Расписание", Clock, Changes, Plain),
     kind("web_search", "Поиск в интернете", Globe, Looks, Text),
     kind("open_page", "Чтение сайта", Globe, Looks, Text),
     kind("open_site", "Открытие сайта", Globe, Changes, Plain),

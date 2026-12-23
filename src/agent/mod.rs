@@ -13,6 +13,7 @@ pub mod tools;
 mod watch;
 
 use crate::{
+    agenda::Agenda,
     browser::{self, Browser},
     computer::{Computer, DesktopAction},
     host::{Host, Signal},
@@ -181,6 +182,7 @@ pub struct Agent {
     visit: Option<browser::Request>,
     pub addition: Option<ChatMessage>,
     pub parcels: Parcels,
+    pub agenda: Agenda,
     pub stopped: bool,
     questions: u64,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -210,6 +212,7 @@ impl Agent {
             visit: None,
             addition: None,
             parcels: Parcels::default(),
+            agenda: Agenda::default(),
             stopped: false,
             questions: 0,
             wake,
@@ -218,6 +221,11 @@ impl Agent {
 
     pub fn idle(&self) -> bool {
         matches!(self.state, State::Idle)
+    }
+
+    /// До конца этой задачи обычные действия не требуют вопросов.
+    pub fn trust(&mut self) {
+        self.turn.granted = true;
     }
 
     pub fn shortcut(&self) -> bool {

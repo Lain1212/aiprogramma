@@ -378,6 +378,21 @@ mod imp {
         unsafe { SetThreadExecutionState(state) };
     }
 
+    /// Выключает компьютер или усыпляет его. Программы с несохранённым Windows не закроет, а спросит.
+    pub fn power(off: bool) -> Result<()> {
+        if off {
+            let root = std::env::var_os("SystemRoot").context("Нет SystemRoot")?;
+            let mut ask = Command::new(Path::new(&root).join(r"System32\shutdown.exe"));
+            let status = ask.args(["/s", "/t", "0"]).creation_flags(CREATE_NO_WINDOW).status()?;
+            anyhow::ensure!(status.success(), "Windows не дала выключить компьютер");
+            return Ok(());
+        }
+        // SAFETY: функция без указателей. Возвращается, когда компьютер проснётся.
+        let slept = unsafe { windows_sys::Win32::System::Power::SetSuspendState(false, false, false) };
+        anyhow::ensure!(slept, "Windows не дала усыпить компьютер");
+        Ok(())
+    }
+
     /// Пускает к приложению соседние устройства, если брандмауэр их не пускал.
     /// Windows спросит разрешение администратора.
     pub fn open_door() -> Result<()> {
@@ -497,6 +512,9 @@ mod imp {
     }
     pub fn sharpen() {}
     pub fn stay_awake(_: bool) {}
+    pub fn power(_: bool) -> Result<()> {
+        anyhow::bail!("Выключать компьютер можно только в Windows")
+    }
     pub fn open_door() -> Result<()> {
         anyhow::bail!("Это нужно только в Windows")
     }

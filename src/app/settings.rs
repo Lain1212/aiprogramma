@@ -93,6 +93,7 @@ impl App {
             (Tab::Skills, icon::ROBOT, "Возможности"),
             (Tab::Voice, icon::MICROPHONE, "Голос"),
             (Tab::Phone, icon::DEVICE_MOBILE, "Телефон"),
+            (Tab::Plans, icon::CLOCK, "Расписание"),
             (Tab::Program, icon::GEAR, "Приложение"),
         ]
         .map(|(tab, mark, name)| (tab, format!("{mark}  {name}")));
@@ -112,6 +113,7 @@ impl App {
             Tab::Skills => self.skills_tab(hub, ui),
             Tab::Voice => self.voice_tab(hub, ui),
             Tab::Phone => self.phone_tab(hub, ui),
+            Tab::Plans => self.plans_tab(hub, ui),
             Tab::Program => self.program_tab(hub, ui),
         }
     }
@@ -272,11 +274,7 @@ impl App {
             theme::switch(ui, &mut hub.desk.settings.stay, "Работать, когда окно закрыто", "Помощник доделает задачу и ответит телефону, а программа останется значком у часов. Выйти совсем можно через этот значок");
             theme::switch(ui, &mut hub.desk.settings.summon, "Вызывать по Ctrl+Alt+Пробел", "Окно появится поверх любой программы, второе нажатие уберёт его");
             theme::switch(ui, &mut hub.desk.settings.flash, "Сообщать, что ответ готов", "Если вы ушли в другую программу, мигнёт значок на панели задач, а без окна появится подсказка у часов");
-            let mut on = self.autostart;
-            if theme::switch(ui, &mut on, "Запускать вместе с Windows", "Появится только значок у часов, модель включится, когда понадобится") {
-                hub.report(|_| presence::set_autostart(on));
-                self.autostart = presence::autostart();
-            }
+            self.autostart_switch(hub, ui);
         });
         section(ui, "Файлы", "Чаты, модели и движок лежат в одной папке. Чтобы удалить приложение, удалите её.", |ui| {
             ui.label(theme::weak(paths::root().display().to_string()));
@@ -304,6 +302,14 @@ impl App {
                 });
             }
         });
+    }
+
+    pub(super) fn autostart_switch(&mut self, hub: &mut Hub, ui: &mut Ui) {
+        let mut on = self.autostart;
+        if theme::switch(ui, &mut on, "Запускать вместе с Windows", "Появится только значок у часов, модель включится, когда понадобится") {
+            hub.report(|_| presence::set_autostart(on));
+            self.autostart = presence::autostart();
+        }
     }
 
     fn update_card(&mut self, hub: &mut Hub, ui: &mut Ui) {

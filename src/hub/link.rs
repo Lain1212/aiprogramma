@@ -1,15 +1,11 @@
 //! Телефон слушают и показывают ему новое на каждом шаге помощника.
 use super::{Hub, Kind};
-use crate::{
-    phone::{Ears, Hearing},
-    platform,
-};
+use crate::phone::{Ears, Hearing};
 use std::time::Duration;
 
 impl Hub {
     pub(super) fn tune_phone(&mut self) {
         let on = self.desk.settings.phone;
-        platform::stay_awake(on);
         let result = self.phone.as_mut().map_or(Ok(()), |phone| phone.turn(on));
         if result.is_err() {
             self.desk.settings.phone = false;

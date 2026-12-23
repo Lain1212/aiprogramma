@@ -1,4 +1,5 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod agenda;
 mod agent;
 mod app;
 mod browser;

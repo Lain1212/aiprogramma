@@ -1,4 +1,4 @@
-use crate::storage::{ChatMessage, ChatThread, Outcome, Role, Window};
+use crate::storage::{ChatMessage, ChatThread, Outcome, Planned, Role, Window};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -19,6 +19,17 @@ fn today(message: &ChatMessage) -> String {
 const ADDED: &str = "[Пользователь дописал это, пока ты работал. Учти и продолжай с того места, где остановился. Сделанное не повторяй.]";
 
 const SPOKEN: &str = "[Сказано голосом, ответ прозвучит вслух. Ответь одной-тремя короткими фразами, без списков, таблиц и ссылок, если о них не просили. Слова могли распознаться неточно.]";
+
+fn planned(planned: Planned) -> &'static str {
+    match planned {
+        Planned::Task => {
+            "[Пришло время по расписанию. Пользователь попросил об этом раньше и сейчас может не смотреть на экран. Сделай сразу, заново в расписание не записывай.]"
+        }
+        Planned::Check => {
+            "[Проверка по расписанию. Узнай, случилось ли это. Если да, вызови schedule с do=met и коротко скажи об этом. Если ещё нет, ответь одной короткой фразой: проверка повторится сама, ждать не нужно.]"
+        }
+    }
+}
 
 fn task(messages: &[ChatMessage]) -> usize {
     messages.iter().rposition(|m| m.role == Role::User && !m.added).unwrap_or(0)
@@ -121,6 +132,9 @@ impl Window {
                     let mut text = crate::text::clip_middle(&m.content, longest);
                     if m.spoken {
                         text = format!("{SPOKEN}\n\n{text}");
+                    }
+                    if let Some(kind) = m.planned {
+                        text = format!("{}\n\n{text}", planned(kind));
                     }
                     if m.added {
                         text = format!("{ADDED}\n\n{text}");

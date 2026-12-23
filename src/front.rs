@@ -99,6 +99,16 @@ impl Front {
         }
     }
 
+    /// То, что нельзя пропустить: подсказка у часов появится, даже если окно открыто.
+    pub fn announce(&self, title: &str, text: &str) {
+        if let Some(screen) = &*lock(&self.0.screen) {
+            screen.flash();
+        }
+        if let Some(tray) = &*lock(&self.0.tray) {
+            tray.tell(title, text);
+        }
+    }
+
     /// Поселяет программу у часов. `menu` спрашивают каждый раз, когда открывают меню.
     pub fn settle(
         &self,

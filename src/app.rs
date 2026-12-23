@@ -6,6 +6,7 @@ mod models;
 mod phone;
 mod picks;
 mod places;
+mod plans;
 mod plugins;
 #[cfg(all(test, feature = "preview"))]
 mod preview;
@@ -123,6 +124,7 @@ enum Tab {
     Skills,
     Voice,
     Phone,
+    Plans,
     Program,
 }
 
@@ -259,6 +261,17 @@ impl App {
         self.show_chat();
     }
 
+    /// Открывает чат по номеру, если он ещё есть.
+    fn visit(&mut self, hub: &mut Hub, id: &str) {
+        if let Some(at) = hub.desk.chats.iter().position(|chat| chat.id == id) {
+            let chat = hub.desk.chats.remove(at);
+            return self.open_chat(hub, chat);
+        }
+        if hub.desk.current.id == id {
+            self.show_chat();
+        }
+    }
+
     fn new_chat(&mut self, hub: &mut Hub, project: &str) {
         hub.new_chat(project);
         self.show_chat();
@@ -353,6 +366,7 @@ impl App {
             Page::Plugins => self.plugins_page(hub, ctx),
             Page::Settings => self.settings_page(hub, ctx),
         }
+        self.cards(hub, ctx);
     }
 
     /// Новая страница проявляется, а не выскакивает.

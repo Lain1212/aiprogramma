@@ -1,10 +1,11 @@
 use super::{
     Output, files,
-    kinds::{HELPERS, PHONE, SKILL},
+    kinds::{HELPERS, PHONE, SCHEDULE, SKILL},
     policy::{self, Places, Risk},
     shell,
 };
 use crate::{
+    agenda::{self, Step},
     browser::{self, Action, Kind, Press},
     computer::{self, Arrange, Button, DesktopAction, Direction},
     plugins::Skill,
@@ -54,6 +55,7 @@ pub enum Tool {
     /// Предложить файл телефону.
     Hand { path: PathBuf },
     Remember { note: String },
+    Schedule(Step),
     Open { name: String },
     Site { url: String },
     Search { query: String },
@@ -83,6 +85,25 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
         json!({"note":s("Один короткий факт")}),
         &["note"],
     )];
+    all.push(function(
+        SCHEDULE,
+        "Сделать не сейчас: напомнить, повторять по дням, дождаться события, потом выключить \
+         компьютер. Приложение начнёт само, поэтому не жди и не засыпай в команде",
+        json!({"do":{"type":"string","enum":["list","add","remove","met"],
+                "description":"met — проверка дождалась своего события"},
+            "kind":{"type":"string","enum":["remind","task","check","downloads"],
+                "description":"remind — напомнить пользователю, task — выполнить самому, \
+                    check — проверять, пока событие не случится, \
+                    downloads — когда приложение докачает свои модели и плагины"},
+            "what":s("О чём напомнить или полное задание для тебя: эту переписку ты уже не увидишь"),
+            "in_minutes":n("Через сколько минут"),
+            "at":s("Или время: 18:30, завтра 09:00, 24.12.2026 09:00"),
+            "repeat":s("Если нужно повторять: daily, weekdays, weekends или дни: mon, wed"),
+            "every_minutes":n("Для check, по умолчанию 5"),
+            "then":{"type":"string","enum":["shutdown","sleep"],"description":"Что потом сделать с компьютером"},
+            "id":n("Для remove: номер из list")}),
+        &["do"],
+    ));
     if !skills.is_empty() {
         let names: Vec<_> = skills.iter().map(|skill| &skill.name).collect();
         all.push(function(
@@ -381,6 +402,35 @@ struct Args {
     #[serde(rename = "do")]
     act: String,
     n: Num,
+    kind: String,
+    what: String,
+    in_minutes: Num,
+    at: String,
+    repeat: String,
+    every_minutes: Num,
+    then: String,
+    id: Num,
+}
+
+fn schedule(a: &Args) -> Result<Step> {
+    Ok(match a.act.trim() {
+        "add" | "" => Step::Add(agenda::Order::parse(
+            &agenda::Words {
+                what: &a.what,
+                kind: &a.kind,
+                at: &a.at,
+                minutes: a.in_minutes.get("in_minutes")?.filter(|n| *n > 0),
+                repeat: &a.repeat,
+                every: a.every_minutes.get("every_minutes")?.filter(|n| *n > 0),
+                then: &a.then,
+            },
+            chrono::Local::now(),
+        )?),
+        "list" => Step::List,
+        "remove" => Step::Remove(a.id.need("id")?),
+        "met" => Step::Met,
+        other => anyhow::bail!("Действия {other} нет. Есть add, list, remove и met"),
+    })
 }
 
 fn browse(a: Args) -> Result<Action> {
@@ -444,6 +494,7 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
         "delete_path" => Tool::Delete { path: path(&a.path)? },
         PHONE => Tool::Hand { path: path(&a.path)? },
         "remember" => Tool::Remember { note: a.note },
+        SCHEDULE => Tool::Schedule(schedule(&a)?),
         "web_search" => {
             anyhow::ensure!(!a.query.trim().is_empty(), "Не хватает поля query");
             Tool::Search { query: a.query }
@@ -602,6 +653,8 @@ impl Tool {
             | Self::Play { .. }
             | Self::Helpers { .. }
             | Self::Skill { .. } => Risk::Free,
+            Self::Schedule(Step::Add(order)) if !order.remind || order.then.is_some() => Risk::Ask,
+            Self::Schedule(_) => Risk::Free,
             Self::Window { order: Arrange::Close, .. } => Risk::Ask,
             Self::Window { .. } => Risk::Free,
             Self::Open { .. } | Self::Page { .. } => Risk::Ask,
@@ -638,6 +691,15 @@ impl Tool {
             Self::Delete { path } => format!("Удаляю в корзину {}", short(path)),
             Self::Hand { path } => format!("Отправляю на телефон {}", short(path)),
             Self::Remember { note } => format!("Запоминаю: {}", crate::text::clip(note, 80)),
+            Self::Schedule(step) => match step {
+                Step::Add(order) => {
+                    let when = order.when(chrono::Local::now());
+                    format!("Записываю в расписание: {when}, {}", crate::text::clip(&order.what, 80))
+                }
+                Step::Remove(id) => format!("Убираю из расписания дело {id}"),
+                Step::List => "Смотрю расписание".into(),
+                Step::Met => "Заканчиваю проверку".into(),
+            },
             Self::Open { name } => format!("Открываю {name}"),
             Self::Site { url } => format!("Открываю сайт {}", web::site(url)),
             Self::Window { name, order } => {
@@ -683,6 +745,11 @@ impl Tool {
             | Self::Delete { path } => path.display().to_string(),
             Self::Move { from, to } => format!("{}\n→ {}", from.display(), to.display()),
             Self::Remember { note } => note.clone(),
+            Self::Schedule(Step::Add(order)) => {
+                let then = order.then.map(|then| format!("\nПотом {}", then.text())).unwrap_or_default();
+                format!("{}\n\nКогда: {}{then}", order.what, order.when(chrono::Local::now()))
+            }
+            Self::Schedule(_) => String::new(),
             Self::Open { name } | Self::Skill { name } | Self::Window { name, .. } => name.clone(),
             Self::Search { query } | Self::Play { query, .. } => query.clone(),
             Self::Page { url, .. } | Self::Site { url } => url.clone(),
@@ -737,6 +804,7 @@ impl Tool {
             Self::Desktop(_)
             | Self::Browse(_)
             | Self::Hand { .. }
+            | Self::Schedule(_)
             | Self::Helpers { .. }
             | Self::Skill { .. } => {
                 anyhow::bail!("Это действие выполняет другой модуль")
@@ -881,8 +949,8 @@ mod tests {
             get(name, args).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
         let count = |access: Access| schemas(&access, &[]).len();
-        assert_eq!(schemas(&access(Mode::Chat, false), &skills).len(), 2);
-        assert_eq!((count(access(Mode::Chat, false)), count(access(Mode::Chat, true))), (1, 4));
+        assert_eq!(schemas(&access(Mode::Chat, false), &skills).len(), 3);
+        assert_eq!((count(access(Mode::Chat, false)), count(access(Mode::Chat, true))), (2, 5));
         let whole = access(Mode::Ask, true);
         assert_eq!(count(Access { helpers: 0, ..whole }) + 1, count(whole));
         assert!(count(Access { windows: false, ..whole }) < count(whole) - 5);

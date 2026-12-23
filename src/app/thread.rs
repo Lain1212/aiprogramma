@@ -162,7 +162,11 @@ impl App {
             for name in &images {
                 self.picture(hub, ui, name, vec2(320., 220.));
             }
-            let text = &hub.desk.current.messages[index].content;
+            let message = &hub.desk.current.messages[index];
+            if message.planned.is_some() {
+                ui.label(theme::weak(format!("{}  По расписанию", icon::CLOCK)).size(12.5));
+            }
+            let text = &message.content;
             if !text.is_empty() {
                 let galley = egui::WidgetText::from(text.as_str()).into_galley(
                     ui,

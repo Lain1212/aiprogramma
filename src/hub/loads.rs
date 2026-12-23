@@ -21,6 +21,8 @@ pub enum Kind {
     Plugin(Option<usize>),
     /// Разрешение в брандмауэре.
     Door,
+    /// Выключение или сон компьютера.
+    Power,
 }
 
 impl Hub {
@@ -132,7 +134,7 @@ impl Hub {
                 self.talk.installed = true;
                 self.tune_voice();
             }
-            (_, None) | (Kind::Door, _) => (),
+            (_, None) | (Kind::Door | Kind::Power, _) => (),
         }
     }
 }

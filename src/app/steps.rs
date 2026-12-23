@@ -123,6 +123,7 @@ fn picture(mark: Mark) -> &'static str {
         Mark::Helpers => icon::USERS_THREE,
         Mark::Skill => icon::PUZZLE_PIECE,
         Mark::Phone => icon::DEVICE_MOBILE,
+        Mark::Clock => icon::CLOCK,
         Mark::Other => icon::CHECK,
     }
 }

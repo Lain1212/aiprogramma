@@ -3,6 +3,7 @@ pub mod models;
 pub mod story;
 
 use crate::{
+    agenda::Agenda,
     agent::{Agent, Decision, Env, State},
     download::Asset,
     paths,
@@ -41,6 +42,8 @@ impl Desk {
         let mut store = AppStore::open(root)?;
         let settings = store.load_settings();
         store.keep_pictures_in(&settings.pictures);
+        let mut agent = Agent::new(wake);
+        agent.agenda = Agenda::open(store.schedule_path());
         let (chats, broken) = store.load_chats();
         let projects = store.load_projects();
         let desk = Self {
@@ -49,7 +52,7 @@ impl Desk {
             chats,
             projects,
             current: ChatThread::blank(),
-            agent: Agent::new(wake),
+            agent,
             skills: Vec::new(),
             models: Vec::new(),
             missing_vision: None,
@@ -152,6 +155,22 @@ impl Desk {
         self.chats.insert(0, chat);
         self.send(&id, message)?;
         Ok(id)
+    }
+
+    /// Начинает этот чат заново с одного сообщения.
+    pub fn restart(&mut self, id: &str, message: ChatMessage) -> Result<()> {
+        self.free()?;
+        self.cut(id, 0)?;
+        self.send(id, message)
+    }
+
+    /// Дописывает в чат от имени помощника то, о чём модель не спрашивали.
+    pub fn note(&mut self, id: &str, text: String) -> Result<()> {
+        if self.chat(id).is_none_or(|chat| chat.messages.is_empty()) {
+            return Ok(());
+        }
+        self.reshaped = true;
+        self.change(id, |chat| chat.push(ChatMessage::new(Role::Assistant, text)))
     }
 
     /// Отправляет сообщение. Если помощник занят этим же чатом, дополняет задачу.

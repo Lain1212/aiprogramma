@@ -3,12 +3,14 @@
 mod bell;
 mod link;
 mod loads;
+mod plans;
 mod talk;
 #[cfg(test)]
 mod tests;
 
 pub use bell::Bell;
 pub use loads::Kind;
+pub use plans::{Plans, SNOOZE};
 pub use talk::{Talk, key_name};
 
 use crate::{
@@ -20,6 +22,7 @@ use crate::{
     jobs::Jobs,
     paths,
     phone::Phone,
+    platform,
     plugins::{self, Plugin},
     presence::{Choice, Hotkey, Keys},
     storage::{AppSettings, ChatMessage, ChatThread, Role},
@@ -86,6 +89,7 @@ pub struct Hub {
     pub draft: Draft,
     pub talk: Talk,
     pub jobs: Jobs<Kind>,
+    pub plans: Plans,
     pub plugins: Vec<Plugin>,
     pub update: update::Check,
     /// Скачанная новая версия, которую осталось запустить.
@@ -101,6 +105,7 @@ pub struct Hub {
     /// Модель, которую просили скачать последней: её и включать.
     wanted: Option<Kind>,
     told: bool,
+    awake: bool,
     bell: Bell,
     front: Front,
 }
@@ -164,6 +169,7 @@ impl Hub {
             draft: Draft::default(),
             talk,
             jobs: Jobs::new(wake),
+            plans: Plans::default(),
             plugins: Vec::new(),
             update: update::Check::default(),
             fresh: None,
@@ -176,6 +182,7 @@ impl Hub {
             summon: None,
             wanted: None,
             told: true,
+            awake: false,
             bell,
             front,
         };
@@ -213,10 +220,22 @@ impl Hub {
             changed = true;
         }
         self.converse();
+        let ahead = self.keep_time();
+        self.keep_awake();
         changed |= self.apply();
         let again = self.show_phone();
         let rest = if self.desk.agent.host.running() { OFTEN } else { SELDOM };
-        Turn { changed, told: self.tell(), rest: again.map_or(rest, |again| again.min(rest)) }
+        let rest = again.into_iter().chain(ahead).fold(rest, Duration::min);
+        Turn { changed, told: self.tell(), rest }
+    }
+
+    /// Компьютер не засыпает, пока есть чего ждать: задачу, телефон, загрузку или событие.
+    fn keep_awake(&mut self) {
+        let waits = self.desk.agent.agenda.waits() || self.jobs.find(|_| true).is_some();
+        let awake = waits || self.desk.settings.phone || !self.desk.agent.idle();
+        if std::mem::replace(&mut self.awake, awake) != awake {
+            platform::stay_awake(awake);
+        }
     }
 
     fn close(&mut self) {

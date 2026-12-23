@@ -213,6 +213,15 @@ pub struct ToolResult {
     pub observation: bool,
 }
 
+/// Сообщение отправил не человек, а расписание.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Planned {
+    Task,
+    /// Проверка, которая повторяется, пока не случится то, чего ждут.
+    Check,
+}
+
 fn is_zero(seconds: &f32) -> bool {
     *seconds == 0.
 }
@@ -236,6 +245,8 @@ pub struct ChatMessage {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub spoken: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planned: Option<Planned>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub took: f32,
@@ -256,6 +267,7 @@ impl ChatMessage {
             images: Vec::new(),
             added: false,
             spoken: false,
+            planned: None,
             notice: None,
             took: 0.,
             speed: 0.,
@@ -475,6 +487,10 @@ impl AppStore {
         }
         let mut known = self.pictures.iter().rev().map(|p| p.join(name));
         Some(known.find(|p| p.is_file()).unwrap_or_else(|| self.root.join("images").join(name)))
+    }
+
+    pub fn schedule_path(&self) -> PathBuf {
+        self.root.join("schedule.json")
     }
 
     pub fn memory_path(&self) -> PathBuf {

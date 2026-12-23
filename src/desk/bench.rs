@@ -11,7 +11,8 @@ use std::sync::Arc;
 pub struct Bench {
     pub desk: Desk,
     pub out: Outbox,
-    asked: Box<dyn Fn() -> Option<Value>>,
+    /// Что спросили у модели. Пока это живо, она считается работающей.
+    pub asked: Box<dyn Fn() -> Option<Value>>,
 }
 
 impl Bench {

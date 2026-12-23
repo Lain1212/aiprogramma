@@ -7,6 +7,7 @@ use super::{
     watch::Advice,
 };
 use crate::{
+    agenda::Step,
     browser,
     computer::{self, Approval, Consent, DesktopAction, Observation},
     pointer,
@@ -137,6 +138,15 @@ impl Agent {
         if let Tool::Skill { name } = &tool {
             self.state = State::Working(tool.title());
             return self.completed(chat, env, taught(env.skills, name));
+        }
+        if let Tool::Schedule(step) = &tool {
+            self.state = State::Working(tool.title());
+            let free = env.settings.mode == Mode::Auto || self.turn.granted;
+            let output = match self.agenda.work(step, &chat.id, free, chrono::Local::now()) {
+                Ok(text) => Output { settled: *step != Step::List, ..Output::text(text) },
+                Err(e) => Output { failed: true, ..Output::text(format!("{e:#}")) },
+            };
+            return self.completed(chat, env, output);
         }
         if let Tool::Hand { path } = &tool {
             self.state = State::Working(tool.title());
