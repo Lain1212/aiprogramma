@@ -43,6 +43,11 @@ def words(node):
     return f"{node.get('text')}\n{node.get('content-desc')}"
 
 
+def press(node):
+    left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds")))
+    shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
+
+
 def look(pattern, seconds=30):
     until = time.time() + seconds
     seen = []
@@ -51,6 +56,9 @@ def look(pattern, seconds=30):
         for node in seen:
             if re.search(pattern, words(node), re.M):
                 return node, seen
+            # Перегруженный эмулятор подвешивает свой рабочий стол, и окно об этом закрывает приложение.
+            if node.get("text") == "Close app" and not any("LocalPC" in words(other) for other in seen):
+                press(node)
         time.sleep(0.5)
     return None, seen
 
@@ -65,8 +73,7 @@ def find(pattern, seconds=30):
 
 
 def tap(pattern, seconds=30):
-    left, top, right, bottom = map(int, re.findall(r"\d+", find(pattern, seconds).get("bounds")))
-    shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
+    press(find(pattern, seconds))
 
 
 def done(text):
