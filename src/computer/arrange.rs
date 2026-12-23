@@ -68,6 +68,12 @@ fn pick<'a>(frames: &'a [Frame], name: &str) -> Vec<&'a Frame> {
     frames.iter().find(exact).or_else(|| frames.iter().find(close)).into_iter().collect()
 }
 
+/// Открытые окна: программа, заголовок, свёрнуто ли.
+#[cfg(test)]
+pub fn opened() -> Vec<(String, String, bool)> {
+    imp::frames().into_iter().map(|f| (f.program, plain(&f.title), f.minimized)).collect()
+}
+
 fn choose<'a>(frames: &'a [Frame], name: &str, order: Arrange) -> Result<Vec<&'a Frame>> {
     let chosen: Vec<_> = match plain(name).as_str() {
         "all" | "все" => {

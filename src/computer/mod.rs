@@ -14,6 +14,8 @@ use unsupported::{driver, runtime};
 use anyhow::{Result, ensure};
 use desktop::Desktop;
 pub use arrange::{Arrange, arrange, known};
+#[cfg(test)]
+pub use arrange::opened;
 pub use screen::screen;
 pub use desktop::{Button, DesktopAction, Direction, Observation};
 use driver::Driver;

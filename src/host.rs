@@ -26,7 +26,27 @@ pub enum Signal {
     Down(String),
 }
 
+/// Зерно случайности для экзамена и всё, что ответила модель.
+#[cfg(test)]
+#[derive(Default)]
+pub struct Probe {
+    pub seed: Option<u64>,
+    pub replies: Vec<Reply>,
+}
+
+#[cfg(test)]
+impl Probe {
+    fn season(&self, mut body: Value) -> Value {
+        if let Some(seed) = self.seed {
+            body["seed"] = seed.into();
+        }
+        body
+    }
+}
+
 pub struct Host {
+    #[cfg(test)]
+    pub probe: Probe,
     session: Option<Session>,
     rx: Option<Receiver<Event>>,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -39,6 +59,8 @@ pub struct Host {
 impl Host {
     pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         Self {
+            #[cfg(test)]
+            probe: Probe::default(),
             session: None,
             rx: None,
             wake,
@@ -85,6 +107,8 @@ impl Host {
 
     pub fn ask(&mut self, body: Value) -> Result<()> {
         self.used = Instant::now();
+        #[cfg(test)]
+        let body = self.probe.season(body);
         let Some(session) = &mut self.session else { anyhow::bail!("Модель выключена") };
         session.ask(body)?;
         self.busy = true;
@@ -126,6 +150,8 @@ impl Host {
                 Event::Done(result) => {
                     self.busy = false;
                     self.used = Instant::now();
+                    #[cfg(test)]
+                    self.probe.replies.extend(result.as_ref().ok().cloned());
                     return Some(Signal::Done(result));
                 }
                 Event::Fell => {
@@ -151,6 +177,12 @@ impl Host {
         if minutes > 0 && !self.busy && self.ready().is_some() && self.used.elapsed() > limit {
             self.stop();
         }
+    }
+
+    /// Движок ничего не читает и не пишет.
+    #[cfg(test)]
+    pub fn settled(&self) -> bool {
+        self.stale == 0 && !self.busy
     }
 
     #[cfg(test)]

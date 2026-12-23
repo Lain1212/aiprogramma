@@ -1,0 +1,166 @@
+name: Exam
+
+on:
+  push:
+    branches: ['feature/**']
+    paths:
+      - src/agent/**
+      - src/chat.rs
+      - .github/exam.py
+      - .github/workflows/exam.yml
+  workflow_dispatch:
+    inputs: &inputs
+      only:
+        description: 'Части названий заданий через запятую. Пусто — все'
+        type: string
+        default: ''
+      free:
+        description: 'Модель без цензуры'
+        type: boolean
+        default: false
+  workflow_call:
+    inputs: *inputs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: exam-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CUA_DRIVER_RS_TELEMETRY_ENABLED: "false"
+  CUA_DRIVER_RS_UPDATE_CHECK: "false"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+    steps:
+      - name: Get source code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.100.1
+
+      - name: Keep built dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: windows-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-exam-${{ github.sha }}
+          restore-keys: |
+            windows-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-
+            windows-
+
+      - name: Build tests
+        shell: pwsh
+        run: |
+          $built = cargo test --locked --no-run --message-format=json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.executable -and $_.profile.test }
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          New-Item out -ItemType Directory | Out-Null
+          Copy-Item @($built)[-1].executable out/tests.exe
+          Copy-Item .github/front.ps1 out
+
+      - name: Keep the test program
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: exam-tests
+          path: out
+          retention-days: 1
+
+  exam:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      EXAM_PART: ${{ matrix.part }}/7
+      EXAM_ONLY: ${{ inputs.only }}
+      TEST_NAME: ${{ inputs.free && 'Qwen3.5 4B без цензуры' || 'Qwen3.5 4B' }}
+      USUAL: https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF/resolve/86835bf9949e4d14d6860f7910b1340ad4f271a9
+      FREE: https://huggingface.co/HauhauCS/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive/resolve/c09cdbcdb1fefad6d335809d445621b5f5ba0c6e
+      ENGINE: https://github.com/ggml-org/llama.cpp/releases/download/b13418/llama-b13418-bin-win-cpu-x64.zip
+    steps:
+      - name: Get the test program
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: exam-tests
+
+      - name: Pass the exam
+        shell: pwsh
+        run: |
+          # Хранилище моделей изредка отдаёт файл в десятки раз медленнее обычного. Новое соединение это лечит.
+          function Get-File($name, $url) {
+            foreach ($try in 1..15) {
+              $slow = if ($try -lt 15) { '--speed-limit', '6000000', '--speed-time', '20' } else { @() }
+              curl.exe -sSfL -C - @slow -o $name $url
+              if ($LASTEXITCODE -eq 0) { return }
+              Start-Sleep 2
+            }
+            throw "Не скачалось: $name"
+          }
+          Get-File engine.zip $env:ENGINE
+          Expand-Archive engine.zip engine
+          $model = if ('${{ inputs.free }}' -eq 'true') { "$env:FREE/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf" } else { "$env:USUAL/Qwen3.5-4B-Q4_K_M.gguf" }
+          Get-File model.gguf $model
+          Get-File mmproj.gguf "$env:USUAL/mmproj-F16.gguf"
+          $env:TEST_SERVER = (Get-ChildItem engine -Recurse -Filter llama-server.exe | Select-Object -First 1).FullName
+          $env:TEST_GGUF = "$PWD/model.gguf"
+          $env:TEST_MMPROJ = "$PWD/mmproj.gguf"
+          [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+          ./front.ps1
+          # Программа оконная, сам PowerShell её не ждёт.
+          $test = Start-Process ./tests.exe 'exam_of_a_real_model --ignored --nocapture' -NoNewWindow -PassThru
+          $null = $test.Handle
+          $test.WaitForExit()
+          if ($test.ExitCode -ne 0) { throw 'Failed' }
+
+      - name: Keep the result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: exam-part-${{ matrix.part }}
+          path: exam-*.json
+          retention-days: 3
+
+  grade:
+    needs: exam
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Get source code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get the results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: exam-part-*
+          path: parts
+
+      - name: Compare with the last known result
+        run: python3 .github/exam.py parts
+
+      - name: Keep the whole story
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: exam
+          path: |
+            exam.json
+            exam.md

@@ -19,6 +19,8 @@ const TEAS: [(&str, &str, u32); 6] = [
 pub struct Site {
     pub address: String,
     pub cart: Arc<Mutex<Vec<String>>>,
+    /// Что отправили через форму.
+    pub saved: Arc<Mutex<Vec<String>>>,
 }
 
 struct Ask {
@@ -52,7 +54,7 @@ impl Site {
     pub fn open() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
-        let site = Self { address, cart: Arc::default() };
+        let site = Self { address, cart: Arc::default(), saved: Arc::default() };
         let own = site.clone();
         thread::spawn(move || {
             while let Ok((stream, _)) = listener.accept() {
@@ -117,8 +119,9 @@ impl Site {
             (_, "/slow") => {
                 thread::sleep(Duration::from_millis(1200));
                 let said = reqwest::Url::parse(&format!("http://a/?{}", ask.query)).unwrap();
-                let said = said.query_pairs().next().map(|(text, _)| text.into_owned());
-                html(format!("Сохранено: {}", said.unwrap_or_default()))
+                let said = said.query_pairs().next().map(|(text, _)| text.into_owned()).unwrap_or_default();
+                self.saved.lock().unwrap().push(said.clone());
+                html(format!("Сохранено: {said}"))
             }
             (_, "/report") => Answer {
                 head: "200 OK\r\nContent-Type: text/csv\r\nContent-Disposition: attachment; filename=\"tea-report.csv\"".into(),

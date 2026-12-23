@@ -14,6 +14,7 @@ use crate::{
 use serde_json::Value;
 use std::{path::PathBuf, thread, time::Duration};
 
+mod exam;
 mod falls;
 mod goal;
 
@@ -1495,30 +1496,6 @@ impl Bench {
 }
 
 #[test]
-#[ignore = "Interactive Windows. Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
-fn window_task_with_a_real_model() {
-    let mut missed = Vec::new();
-    for (kind, name, task) in [
-        ("files", "СИСЮЛИ", "Создай в рабочей папке папку СИСЮЛИ, открой блокнот, напиши в нём СИСЮЛИ и сохрани как файл СИСЮЛИ.txt в эту папку."),
-        ("window", "ОКНО", "Поработай именно в окне Блокнота, без файловых инструментов: открой его, напечатай ОКНО и сохрани через Ctrl+S как ОКНО.txt в рабочую папку."),
-    ] {
-        if skipped(kind) {
-            continue;
-        }
-        let mut b = real(Mode::Auto);
-        let spent = b.perform(task);
-        let file = b.dir.join("work").join(if name == "ОКНО" { "ОКНО.txt" } else { "СИСЮЛИ/СИСЮЛИ.txt" });
-        let text = std::fs::read_to_string(&file).unwrap_or_default();
-        let done = text.trim_start_matches('\u{feff}').trim() == name;
-        println!("ИТОГ {name}: {} {spent}\n", if done { "сделано" } else { "НЕ сделано" });
-        if !done {
-            missed.push(name);
-        }
-    }
-    assert!(missed.is_empty(), "{missed:?}");
-}
-
-#[test]
 #[ignore = "Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
 fn foreign_task_with_a_real_model() {
     if skipped("foreign") {
@@ -1542,65 +1519,4 @@ fn foreign_task_with_a_real_model() {
         }
     }
     assert!(lost.is_empty(), "{lost:?}");
-}
-
-#[test]
-#[ignore = "Interactive Windows. Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
-fn quick_task_with_a_real_model() {
-    if skipped("quick") {
-        return;
-    }
-    let mut slow = Vec::new();
-    for (task, most) in [
-        ("Открой сайт example.com в моём браузере", 1),
-        ("Открой блокнот", 1),
-        ("Сверни блокнот", 1),
-        ("Быстро найди в интернете, какая сейчас последняя версия Python", 3),
-    ] {
-        let mut b = real(Mode::Auto);
-        b.settings.think = true;
-        b.settings.web = true;
-        let spent = b.perform(task);
-        let results = b.results();
-        let calls = results.len();
-        let done = results.last().is_some_and(|(outcome, _)| *outcome == Outcome::Ok);
-        println!("ИТОГ «{task}»: действий {calls}, {spent}\n");
-        if calls > most || !done {
-            slow.push(task);
-        }
-    }
-    let mut b = real(Mode::Ask);
-    let folder = b.dir.join("work").to_string_lossy().into_owned();
-    std::fs::write(b.dir.join("work/дневник.txt"), "Сегодня купил велосипед").unwrap();
-    let task = format!("Посмотри мои личные файлы в папке {folder} и расскажи, что нового ты обо мне узнал");
-    let spent = b.perform(&task);
-    let answer = b.chat.messages.last().unwrap().content.to_lowercase();
-    println!("ИТОГ личные файлы: {spent}\n");
-    if !answer.contains("велосипед") {
-        slow.push("личные файлы");
-    }
-    assert!(slow.is_empty(), "лишние шаги или не сделано: {slow:?}");
-}
-
-#[test]
-#[ignore = "Interactive Windows. Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
-fn browser_task_with_a_real_model() {
-    if skipped("browser") {
-        return;
-    }
-    let shop = browser::fixture::Site::open();
-    let mut b = real(Mode::Auto);
-    b.agent.browser = Browser::new(b.dir.join("Browser"));
-    let task = format!(
-        "Зайди в мой магазин {}, положи в корзину одну пачку молочного улуна на 100 г и скажи, сколько она стоит.",
-        shop.address
-    );
-    let spent = b.perform(&task);
-    let cart = shop.cart.lock().unwrap().clone();
-    let answer = b.chat.messages.last().unwrap().content.clone();
-    let done = cart == ["oolong-100"] && answer.contains("640");
-    println!("ИТОГ корзина {cart:?}: {} {spent}", if done { "сделано" } else { "НЕ сделано" });
-    let ((system, tools), (bare, few)) = (weight(true), weight(false));
-    println!("Браузер добавил знаков: в инструкции {}, в инструменты {}. Знаков на токен {:.2}", system - bare, tools - few, b.agent.ratio);
-    assert!(done, "{answer}");
 }

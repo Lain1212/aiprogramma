@@ -37,11 +37,11 @@ cargo test --locked --release --target x86_64-pc-windows-msvc native_window_acti
 
 Замена работающей программы последним релизом. Тест заменяет собственный EXE, поэтому запускайте копию из отдельной папки: `tests.exe live_update --ignored --nocapture`. GitHub делает это в `Real windows`.
 
-Настоящий Блокнот без модели и вся задача с моделью. Окна открываются и получают ввод, поэтому не трогайте мышь. То же самое GitHub проверяет в `Real windows`:
+Настоящий Блокнот без модели и экзамен с моделью. Окна открываются и получают ввод, поэтому не трогайте мышь. Экзамен закрывает Блокнот, калькулятор и браузеры и очищает папку «Документы\Экзамен». GitHub делает то же самое в `Real windows` и `Exam`. В `EXAM_ONLY` можно назвать отдельные задания:
 
 ```powershell
 cargo test --locked --release --target x86_64-pc-windows-msvc native_notepad_saves_a_file -- --ignored --nocapture
-cargo test --locked --release --target x86_64-pc-windows-msvc window_task_with_a_real_model -- --ignored --nocapture
+cargo test --locked --release --target x86_64-pc-windows-msvc exam_of_a_real_model -- --ignored --nocapture
 ```
 
 Голос через настоящие микрофон и колонки. Тест скачивает 619 МБ, говорит вслух и слушает сам себя, поэтому на компьютере без виртуального кабеля поставьте микрофон рядом с колонками:

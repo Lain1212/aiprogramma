@@ -20,7 +20,10 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: 'Какие задания нужны, например: browser model. Пусто — все'
+        description: 'Какие задания нужны, например: browser model. Пусто — все, кроме экзамена'
+        default: ''
+      exam:
+        description: 'Для exam: части названий заданий через запятую. Пусто — весь экзамен'
         default: ''
 
 permissions:
@@ -231,18 +234,12 @@ jobs:
       fail-fast: false
       matrix:
         # Длинная задача идёт до часа, её можно запустить и отдельно: only=long.
-        task: ${{ fromJSON(inputs.only && !contains(inputs.only, 'model') && '["long"]' || '["quick","files","window","browser","foreign","long"]') }}
-        model: [usual, free]
-        exclude:
-          - { task: window, model: free }
-          - { task: foreign, model: free }
-          - { task: long, model: free }
+        task: ${{ fromJSON(inputs.only && !contains(inputs.only, 'model') && '["long"]' || '["foreign","long"]') }}
     runs-on: windows-latest
     timeout-minutes: ${{ matrix.task == 'long' && 75 || 45 }}
     env:
       TEST_TASK: ${{ matrix.task }}
       USUAL: https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF/resolve/86835bf9949e4d14d6860f7910b1340ad4f271a9
-      FREE: https://huggingface.co/HauhauCS/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive/resolve/c09cdbcdb1fefad6d335809d445621b5f5ba0c6e
       ENGINE: https://github.com/ggml-org/llama.cpp/releases/download/b13418/llama-b13418-bin-win-cpu-x64.zip
     steps:
       - name: Get the test program
@@ -255,8 +252,7 @@ jobs:
         run: |
           curl.exe -sSfL -o engine.zip $env:ENGINE
           Expand-Archive engine.zip engine
-          $model = if ('${{ matrix.model }}' -eq 'free') { "$env:FREE/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf" } else { "$env:USUAL/Qwen3.5-4B-Q4_K_M.gguf" }
-          curl.exe -sSfL -o model.gguf $model
+          curl.exe -sSfL -o model.gguf "$env:USUAL/Qwen3.5-4B-Q4_K_M.gguf"
           curl.exe -sSfL -o mmproj.gguf "$env:USUAL/mmproj-F16.gguf"
           $env:TEST_SERVER = (Get-ChildItem engine -Recurse -Filter llama-server.exe | Select-Object -First 1).FullName
           $env:TEST_GGUF = "$PWD/model.gguf"
@@ -268,3 +264,10 @@ jobs:
           $null = $test.Handle
           $test.WaitForExit()
           if ($test.ExitCode -ne 0) { throw 'Failed' }
+
+  # На push в feature/** экзамен запускается сам, здесь он для остальных веток.
+  exam:
+    if: ${{ contains(inputs.only, 'model') || contains(inputs.only, 'exam') }}
+    uses: ./.github/workflows/exam.yml
+    with:
+      only: ${{ inputs.exam }}
