@@ -470,10 +470,15 @@ impl Agent {
     }
 
     /// Следующий ответ дописывается к прошлому сообщению.
-    pub(super) fn carries(&mut self, chat: &ChatThread) -> bool {
-        let way = &mut self.turn.way;
-        way.carried = std::mem::take(&mut way.carry) && chat.messages.last().is_some_and(unfinished);
-        way.carried
+    pub(super) fn carries(&mut self, chat: &mut ChatThread) -> bool {
+        let carry = std::mem::take(&mut self.turn.way.carry);
+        let begun = chat.messages.last_mut().filter(|m| carry && unfinished(m));
+        self.turn.way.carried = begun.is_some();
+        if let Some(begun) = begun {
+            // Пробел или новую строку модель начнёт сама.
+            begun.content.truncate(begun.content.trim_end().len());
+        }
+        self.turn.way.carried
     }
 
     /// Убирает начатый ответ, чтобы спросить заново. То, что ответ продолжал, остаётся.
@@ -623,7 +628,8 @@ fn looped(text: &str) -> bool {
     let end = crate::text::tail(text, 2_000);
     let before = &text[..text.len() - end.len()];
     let known: HashSet<&str> = before.split_whitespace().collect();
-    let words: HashSet<&str> = end.split_whitespace().collect();
+    // Первое слово могло оказаться разрезанным.
+    let words: Vec<_> = end.split_whitespace().skip(1).collect();
     let new = words.iter().filter(|word| !known.contains(*word)).count();
     !before.is_empty() && new * 30 < words.len()
 }

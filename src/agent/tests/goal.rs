@@ -279,9 +279,9 @@ fn a_long_answer_is_written_to_the_end() {
     b.cut("Жили-были дед ");
     let body = (b.asked)().expect("продолжение");
     let said = body["messages"].as_array().unwrap().last().unwrap().clone();
-    assert_eq!((&said["role"], &said["content"]), (&json!("assistant"), &json!("Жили-были дед ")));
+    assert_eq!((&said["role"], &said["content"]), (&json!("assistant"), &json!("Жили-были дед")));
     assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
-    b.reply("и баба.");
+    b.reply(" и баба.");
     assert!(b.quiet() && b.notice().is_empty());
     let texts: Vec<_> = b.chat.messages.iter().map(|m| m.content.as_str()).collect();
     assert_eq!(texts, ["Напиши рассказ", "Жили-были дед и баба."]);
@@ -392,7 +392,7 @@ fn real_server_goes_on_with_a_cut_answer_and_judges_the_goal() {
         thread::sleep(Duration::from_millis(5));
     }
     b.chat.push(ChatMessage::new(Role::User, "Напиши числа от 1 до 15 через запятую"));
-    b.chat.push(ChatMessage::new(Role::Assistant, "1, 2, 3, 4, 5, 6, 7, 8,"));
+    b.chat.push(ChatMessage::new(Role::Assistant, "1, 2, 3, 4, 5, 6, 7, 8, "));
     b.chat.goal.open = true;
     b.with(|a, c, e| a.begin(c, e));
     let (said, reply) = hear(&mut b);
