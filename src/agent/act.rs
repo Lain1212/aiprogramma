@@ -5,7 +5,9 @@ use super::{
     kinds::{self, Nature},
     lesson,
     policy::{self, Places, Risk},
-    recall, taught,
+    recall,
+    recap::line,
+    taught,
     tools::{self, Tool},
     undo,
     watch::{self, Advice},
@@ -18,6 +20,7 @@ use crate::{
     storage::{ChatMessage, ChatThread, Mode, Outcome, Role, ToolCall, ToolResult},
 };
 use anyhow::{Error, Result, ensure};
+use serde_json::Value;
 use std::{
     sync::{Arc, atomic::AtomicBool},
     thread,
@@ -25,6 +28,8 @@ use std::{
 
 /// Столько вызовов в одном ходе. Ход побольше не ужать, когда место в памяти модели кончается.
 pub(super) const PORTION: usize = 16;
+/// Столько пропущенных вызовов называется по одному.
+const SHOWN: usize = 12;
 const FAILED: &str = "Не выполнялось: предыдущий шаг не удался.";
 pub(super) const PRIVATE: &str = "Это служебная папка приложения: переписка, настройки, журнал. Ответа на задачу там нет, а всё важное из разговора у тебя уже есть";
 pub(super) const LOGINS: &str = "Профиль браузера закрыт: в нём пароли и входы пользователя. Не читай его, не копируй и не запускай браузер заново";
@@ -521,6 +526,22 @@ impl Agent {
         chat.push(message);
     }
 
+    /// До каких вызовов ещё не дошло. Стоит после дополнения пользователя: отказы выше по переписке
+    /// маленькая модель принимает за сделанное.
+    pub(super) fn unmade(&self) -> String {
+        let calls = self.turn.queue.iter().chain(&self.turn.later).map(aimed);
+        let calls: Vec<_> = calls.chain(self.turn.torn.clone()).collect();
+        if calls.is_empty() {
+            return String::new();
+        }
+        let more = calls.len().saturating_sub(SHOWN);
+        let mut list: String = calls.iter().take(SHOWN).map(|call| format!("\n- {call}")).collect();
+        if more > 0 {
+            list.push_str(&format!("\n- и ещё {more}"));
+        }
+        format!("\n\n[Эти вызовы не выполнены, и ничего из них не сделано:{list}\nЧто из этого ещё нужно, сделай.]")
+    }
+
     pub(super) fn skip_rest(&mut self, chat: &mut ChatThread, env: &Env, why: &str) {
         self.turn.later.clear();
         self.turn.torn = None;
@@ -528,6 +549,15 @@ impl Agent {
             self.record(chat, env, kinds::of(&call.name).label, Output::text(why.into()), true);
         }
     }
+}
+
+/// Инструмент и то, к чему он относится: «write_file C:\Отчёт.txt».
+fn aimed(call: &ToolCall) -> String {
+    const MAIN: [&str; 9] = ["path", "from", "command", "url", "query", "name", "what", "text", "key"];
+    let given: Value = serde_json::from_str(&call.arguments).unwrap_or_default();
+    let any = || given.as_object().and_then(|all| all.values().find_map(Value::as_str));
+    let main = MAIN.iter().find_map(|key| given[*key].as_str()).or_else(any);
+    line(&format!("{} {}", call.name, main.unwrap_or_default()), 200)
 }
 
 pub(super) fn given(messages: &[ChatMessage], url: &str) -> bool {

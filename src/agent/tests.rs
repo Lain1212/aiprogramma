@@ -449,6 +449,9 @@ fn a_correction_cancels_the_rest_of_the_plan() {
     let body = b.next_request();
     let (text, _) = asked_last(&body);
     assert!(text.contains("хватит одного\\nи назови его главным"), "{text}");
+    let left = text.split("не выполнены").nth(1).unwrap_or_default();
+    assert!(left.contains("write_file b.txt") && left.contains("write_file c.txt") && !left.contains("a.txt"), "{text}");
+    assert!(!b.chat.messages.iter().any(|m| m.content.contains("write_file")), "пользователь этого не видит");
     let outcomes: Vec<_> = b.results().into_iter().map(|(o, _)| o).collect();
     assert_eq!(outcomes, [Outcome::Ok, Outcome::Denied, Outcome::Denied]);
     assert!(b.dir.join("work/a.txt").is_file() && !b.dir.join("work/b.txt").exists());

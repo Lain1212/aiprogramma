@@ -384,6 +384,7 @@ impl Agent {
 
     fn heed(&mut self, chat: &mut ChatThread, env: &Env) -> bool {
         let Some(mut message) = self.addition.take() else { return false };
+        message.hint = self.unmade();
         self.skip_rest(chat, env, "Не выполнялось: пользователь дополнил задачу. Если это всё ещё нужно, вызови заново.");
         message.added = true;
         chat.push(message);
