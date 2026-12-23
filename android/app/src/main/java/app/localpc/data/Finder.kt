@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -51,9 +52,10 @@ class Finder(context: Context) {
     suspend fun find(computer: Computer, patience: Long? = null): Line? =
         race(computer.hosts, computer.port, computer.print, computer.key, patience ?: if (wifi) 6_000 else 2_500)
 
-    suspend fun find(invite: Invite): Line? = race(invite.hosts, invite.port, invite.print, "", 6_000)
+    /** Человек рядом и ждёт, а Windows как раз может спрашивать его про доступ к сети. */
+    suspend fun find(invite: Invite): Line? = race(invite.hosts, invite.port, invite.print, "", 15_000)
 
-    /** Пробует всё сразу и берёт первый ответивший адрес. */
+    /** Пробует всё сразу, пока кто-нибудь не ответит. */
     private suspend fun race(hosts: List<String>, port: Int, print: String, key: String, patience: Long): Line? {
         val ways = ways()
         val clients = ways.associateWith { client(print, it?.socketFactory) }
@@ -63,7 +65,8 @@ class Finder(context: Context) {
                 val search = launch {
                     fun attempt(way: Network?, host: String, port: Int) = launch {
                         val line = Line(host, port, clients.getValue(way), key)
-                        if (line.alive()) found.send(line)
+                        while (!line.alive()) delay(500)
+                        found.send(line)
                     }
                     for (way in ways) {
                         hosts.forEach { attempt(way, it, port) }
