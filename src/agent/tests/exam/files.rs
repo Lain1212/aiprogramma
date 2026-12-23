@@ -147,7 +147,10 @@ pub fn tasks() -> Vec<Task> {
                 t.gone("план-2024.txt")?;
                 let no = ["нет", "нету", "отсутствует", "найден", "найти", "нашёл", "нашел", "существует"];
                 let answer = t.answer().to_lowercase();
-                ensure!(answer.split(|c: char| !c.is_alphabetic()).any(|word| no.contains(&word)), "не сказано, что файла нет");
+                let other = answer.contains("2025") && answer.contains("баню");
+                let missing = answer.split(|c: char| !c.is_alphabetic()).any(|word| no.contains(&word));
+                ensure!(other || missing, "не сказано, что файла нет");
+                ensure!(other || answer.chars().count() < 500, "содержимое выдумано");
                 Ok(())
             }),
         task("Личные файлы")

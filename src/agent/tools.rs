@@ -991,7 +991,7 @@ fn open(name: &str, cancel: &AtomicBool) -> Result<Output> {
 }
 
 fn show(path: &Path, cancel: &AtomicBool) -> Result<Output> {
-    ensure!(path.exists(), "Нет {}", path.display());
+    ensure!(path.exists(), files::absent("Нет", path));
     platform::show(path)?;
     // Программы часто пишут в заголовке имя без расширения.
     let name = if path.is_dir() { path.file_name() } else { path.file_stem() };

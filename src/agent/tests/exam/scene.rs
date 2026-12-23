@@ -257,7 +257,9 @@ impl Scene {
 
     /// Последний ответ модели.
     pub fn answer(&self) -> &str {
-        let last = self.bench.chat.messages.last().filter(|m| m.role == Role::Assistant);
+        // После отказа задача кончается, и ответом остаётся сказанное перед вызовом.
+        let denied = |m: &&ChatMessage| m.tool.as_ref().is_some_and(|tool| tool.outcome == Outcome::Denied);
+        let last = self.bench.chat.messages.iter().rev().find(|m| !denied(m)).filter(|m| m.role == Role::Assistant);
         last.map_or("", |m| m.content.as_str())
     }
 

@@ -54,8 +54,33 @@ pub fn resolve(raw: &str, workspace: &Path) -> Result<PathBuf> {
     Ok(clean)
 }
 
+/// Столько соседей названо, когда нужного имени нет.
+const NEAR: usize = 12;
+
+/// Имени нет. Обычно модель ошиблась в нём буквой или написала латиницей, поэтому соседи названы сразу:
+/// иначе она пошла бы смотреть папку отдельным шагом.
+pub(super) fn absent(what: &str, path: &Path) -> String {
+    let mut text = format!("{what} {}", path.display());
+    let Some(folder) = path.ancestors().skip(1).find(|folder| folder.is_dir()) else { return text };
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let named = entries.filter_map(|entry| {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let end = if entry.file_type().is_ok_and(|kind| kind.is_dir()) { std::path::MAIN_SEPARATOR_STR } else { "" };
+        (!name.starts_with('.') && name != "desktop.ini").then(|| name + end)
+    });
+    let mut names: Vec<_> = named.take(NEAR + 1).collect();
+    names.sort();
+    let _ = match names.len() {
+        0 => write!(text, ". Папка {} пустая", folder.display()),
+        1..=NEAR => write!(text, ". В папке {} есть: {}", folder.display(), names.join(", ")),
+        _ => write!(text, ". Найти похожее имя в папке {} можно через list_files с find", folder.display()),
+    };
+    text
+}
+
 fn load(path: &Path) -> Result<Vec<u8>> {
-    let meta = fs::metadata(path).with_context(|| format!("Нет файла {}", path.display()))?;
+    ensure!(path.try_exists().unwrap_or(true), absent("Нет файла", path));
+    let meta = fs::metadata(path).with_context(|| format!("Нет доступа к {}", path.display()))?;
     ensure!(meta.is_file(), "{} — не файл. Для папок есть list_files", path.display());
     ensure!(meta.len() <= MAX_FILE, "Файл слишком большой: {} МБ", meta.len() / 1_048_576);
     fs::read(path).with_context(|| format!("Не удалось прочитать {}", path.display()))
@@ -224,7 +249,7 @@ fn lines_with(path: &Path, bytes: u64, text: &str) -> Option<String> {
 }
 
 pub fn list(path: &Path, find: &str, text: &str, cancel: &AtomicBool) -> Result<Output> {
-    ensure!(path.is_dir(), "Нет папки {}", path.display());
+    ensure!(path.is_dir(), absent("Нет папки", path));
     let find = find.trim().trim_matches('*').to_lowercase();
     let text = text.trim().to_lowercase();
     let deep = !find.is_empty() || !text.is_empty();
@@ -302,7 +327,7 @@ fn target(from: &Path, to: &Path) -> Result<PathBuf> {
 }
 
 pub fn relocate(from: &Path, to: &Path, trail: &Trail) -> Result<Output> {
-    ensure!(from.exists(), "Нет {}", from.display());
+    ensure!(from.exists(), absent("Нет", from));
     let to = target(from, to)?;
     ensure!(!to.exists(), "{} уже существует", to.display());
     trail.change(Change::Move(from, &to), || {
@@ -315,7 +340,7 @@ pub fn relocate(from: &Path, to: &Path, trail: &Trail) -> Result<Output> {
 }
 
 fn removable(path: &Path) -> Result<()> {
-    ensure!(path.symlink_metadata().is_ok(), "Нет {}", path.display());
+    ensure!(path.symlink_metadata().is_ok(), absent("Нет", path));
     ensure!(path.parent().is_some_and(|p| p.parent().is_some()), "Корневые папки удалять нельзя");
     Ok(())
 }
@@ -361,6 +386,27 @@ mod tests {
             assert!(resolve(bad, &work).is_err(), "{bad}");
         }
         assert!(resolve("50% готово.txt", &work).unwrap().ends_with("50% готово.txt"));
+    }
+
+    #[test]
+    fn a_wrong_name_is_answered_with_the_names_nearby() {
+        let dir = dir();
+        let wrong = dir.join("menu.txt");
+        let said = |path: &Path| read(path, 1, 100).unwrap_err().to_string();
+        assert!(said(&wrong).ends_with("пустая"), "{}", said(&wrong));
+        fs::write(dir.join("меню.txt"), "1").unwrap();
+        fs::write(dir.join("desktop.ini"), "1").unwrap();
+        fs::create_dir(dir.join("Супы")).unwrap();
+        let near = format!("есть: Супы{}, меню.txt", std::path::MAIN_SEPARATOR);
+        assert!(said(&wrong).ends_with(&near), "{}", said(&wrong));
+        assert!(said(&dir.join("Второе/a.txt")).ends_with(&near), "папки в пути тоже может не быть");
+        let gone = delete(&wrong, &Trail::default()).unwrap_err().to_string();
+        assert!(gone.starts_with("Нет ") && gone.ends_with(&near), "{gone}");
+        for i in 0..NEAR {
+            fs::write(dir.join(format!("{i}.txt")), "1").unwrap();
+        }
+        assert!(said(&wrong).contains("list_files с find") && !said(&wrong).contains("меню"), "{}", said(&wrong));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
