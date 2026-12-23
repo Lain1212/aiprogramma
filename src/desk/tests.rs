@@ -90,7 +90,7 @@ fn a_model_shown_once_stays_in_the_list() {
     b.desk.keep_model(&own);
     assert!(b.desk.models.contains(&own));
     b.desk.store.save_settings(&b.desk.settings).unwrap();
-    assert_eq!(b.desk.store.load_settings().models, [name.clone()]);
+    assert_eq!(b.desk.store.load_settings().models, std::slice::from_ref(&name));
 
     b.desk.forget_model(&name);
     assert!(!b.desk.models.contains(&own) && own.is_file());

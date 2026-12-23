@@ -61,7 +61,7 @@ class WireTest {
         assertEquals("""{"do":"decide","question":7,"answer":"deny"}""", text(Order.Decide(7, Verdict.Deny)))
         assertEquals("""{"do":"set","mode":"auto"}""", text(Order.Set(mode = Mode.Auto)))
         assertEquals("""{"do":"voice"}""", text(Order.Voice))
-        assertEquals("""{"do":"send","text":"а","files":["1"]}""", text(Order.Send(text = "а", files = listOf("1"))))
+        assertEquals("""{"do":"send","chat":"","project":"","text":"а","images":[],"files":["1"]}""", text(Order.Send(text = "а", files = listOf("1"))))
     }
 
     @Test
