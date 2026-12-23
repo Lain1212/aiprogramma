@@ -67,10 +67,13 @@ impl Agent {
             let at = self.turn.way.make_room(chat.messages.len());
             chat.messages.insert(at, line);
         }
-        match self.state {
-            State::Waiting if self.crew.is_some() => self.help(chat, env),
-            State::Waiting if !self.heed(chat, env) => self.generate(chat, env),
-            _ => (),
+        if !matches!(self.state, State::Waiting) {
+            return;
+        }
+        if self.crew.is_some() {
+            self.help(chat, env);
+        } else if !self.heed(chat, env) {
+            self.generate(chat, env);
         }
     }
 }
