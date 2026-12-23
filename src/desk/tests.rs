@@ -190,6 +190,37 @@ fn a_saved_skill_does_not_change_the_talk_it_came_from() {
 }
 
 #[test]
+fn a_new_chat_remembers_the_old_ones() {
+    let mut b = Bench::new();
+    let old = b.desk.start("", user("Какую краску взять для забора?")).unwrap();
+    b.reply("Алкидную, цвет графит");
+    let new = b.desk.start("", user("Какой цвет мы выбрали для забора?")).unwrap();
+    assert!(b.last_request()["tools"].to_string().contains("search_chats"));
+    b.act("search_chats", json!({"query":"цвет забор"}));
+    let heard = b.heard();
+    assert!(heard.contains("«Какую краску взять для забора?»") && heard.contains("цвет графит"), "{heard}");
+    b.reply("Графит");
+
+    b.desk.settings.recall = false;
+    b.warm();
+    b.desk.send(&new, user("Ещё раз")).unwrap();
+    let body = b.last_request();
+    assert!(!body["tools"].to_string().contains("search_chats"));
+    assert!(!body["messages"][0].to_string().contains("search_chats"));
+    b.act("search_chats", json!({"query":"забор"}));
+    assert!(b.heard().contains("выключен в настройках"));
+    b.reply("Не помню");
+
+    b.desk.settings.recall = true;
+    b.warm();
+    b.desk.delete(&old).unwrap();
+    b.desk.send(&new, user("А теперь?")).unwrap();
+    b.last_request();
+    b.act("search_chats", json!({"query":"забор"}));
+    assert!(b.heard().contains("не нашлось"), "удалённый чат забыт, а свой не ищется");
+}
+
+#[test]
 fn a_model_shown_once_stays_in_the_list() {
     let mut b = Bench::new();
     let dir = std::env::temp_dir().join(format!("Модели {}", uuid::Uuid::new_v4()));

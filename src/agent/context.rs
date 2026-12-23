@@ -33,7 +33,8 @@ fn planned(planned: Planned) -> &'static str {
     }
 }
 
-fn task(messages: &[ChatMessage]) -> usize {
+/// Где началась нынешняя задача.
+pub fn task(messages: &[ChatMessage]) -> usize {
     messages.iter().rposition(|m| m.role == Role::User && !m.added).unwrap_or(0)
 }
 

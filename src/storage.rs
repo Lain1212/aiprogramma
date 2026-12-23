@@ -59,6 +59,8 @@ pub struct AppSettings {
     pub mode: Mode,
     pub think: bool,
     pub web: bool,
+    /// Искать в прошлых чатах, когда о них зашла речь.
+    pub recall: bool,
     pub show_thinking: bool,
     pub workspace: String,
     pub pictures: Vec<String>,
@@ -101,6 +103,7 @@ impl Default for AppSettings {
             mode: Mode::Ask,
             think: false,
             web: true,
+            recall: true,
             show_thinking: true,
             workspace: String::new(),
             pictures: Vec::new(),

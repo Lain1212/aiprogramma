@@ -3,7 +3,7 @@ use super::{
     kinds::{self, Nature},
     lesson,
     policy::{self, Places, Risk},
-    taught,
+    recall, taught,
     tools::{self, Tool},
     undo,
     watch::Advice,
@@ -74,6 +74,10 @@ impl Agent {
                     Risk::Free
                 }
                 tool => tool.risk(&places),
+            };
+            let risk = match recall::guard(&tool, &chat.messages) {
+                Some(why) if !matches!(risk, Risk::Danger(_)) => Risk::Danger(why),
+                _ => risk,
             };
             let ask = match risk {
                 Risk::Danger(why) => Some(Some(why)),
@@ -184,6 +188,9 @@ impl Agent {
         if let Tool::Undo { task, .. } = tool {
             return self.work(undo::job(chat, env, task));
         }
+        if let Tool::Recall { query, number } = tool {
+            return self.recall(chat, env, query, number);
+        }
         let vision = self.host.ready().is_some_and(|r| r.vision);
         if let Tool::Foreign(deed) = tool {
             let servers = self.servers.clone();
@@ -197,7 +204,7 @@ impl Agent {
         self.work(move |cancel| tool.run(&memory, vision, &trail, cancel));
     }
 
-    fn work(&mut self, job: impl FnOnce(&AtomicBool) -> Result<Output> + Send + 'static) {
+    pub(super) fn work(&mut self, job: impl FnOnce(&AtomicBool) -> Result<Output> + Send + 'static) {
         self.job += 1;
         self.cancel = Arc::default();
         let (tx, number, cancel, wake) =
@@ -487,7 +494,10 @@ fn permitted(tool: &Tool, env: &Env, chat: &ChatThread) -> Result<()> {
     let looks = matches!(tool, Tool::Search { .. } | Tool::Page { .. });
     let online = looks || matches!(tool, Tool::Play { .. });
     ensure!(settings.web || !online, "Поиск в интернете выключен пользователем");
+    let recalls = matches!(tool, Tool::Recall { .. });
+    ensure!(settings.recall || !recalls, "Поиск по прошлым чатам выключен в настройках");
     let talk = looks
+        || recalls
         || matches!(tool, Tool::Remember { .. } | Tool::Helpers { .. } | Tool::Skill { .. });
     ensure!(settings.mode != Mode::Chat || talk, "Доступ к компьютеру выключен пользователем");
     let window = matches!(tool, Tool::Desktop(_) | Tool::Open { .. } | Tool::Window { .. });

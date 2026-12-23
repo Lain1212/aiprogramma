@@ -2,6 +2,7 @@
 use super::{
     Env,
     clean::clean,
+    foreign,
     kinds::{self, BROWSER, LEARN},
     tools::Tool,
     undo::begins,
@@ -149,6 +150,7 @@ fn proof(call: &ToolCall, title: &str) -> Option<String> {
             "click" | "key" => one(&format!("{} · {title}", text("do"))),
             _ => return None,
         },
+        _ if foreign::named(&call.name) => format!("- {} {}", call.name, crate::text::clip(&call.arguments, SCRIPT)),
         _ => return None,
     })
 }

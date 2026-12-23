@@ -1,7 +1,7 @@
 use super::{
     Output, files,
     foreign::Deed,
-    kinds::{HELPERS, LEARN, PHONE, SCHEDULE, SKILL, UNDO},
+    kinds::{HELPERS, LEARN, PHONE, RECALL, SCHEDULE, SKILL, UNDO},
     lesson::{self, Lesson},
     policy::{self, Places, Risk},
     shell,
@@ -30,6 +30,7 @@ pub struct Access {
     pub windows: bool,
     pub browser: bool,
     pub phone: bool,
+    pub recall: bool,
     pub helpers: usize,
 }
 
@@ -41,6 +42,7 @@ impl Access {
             windows: settings.windows,
             browser: settings.browser,
             phone: settings.phone,
+            recall: settings.recall,
             helpers: settings.helpers,
         }
     }
@@ -60,6 +62,8 @@ pub enum Tool {
     /// Предложить файл телефону.
     Hand { path: PathBuf },
     Remember { note: String },
+    /// Найти в прошлых чатах или дочитать найденное.
+    Recall { query: String, number: Option<usize> },
     Schedule(Step),
     Open { name: String },
     Site { url: String },
@@ -82,7 +86,7 @@ fn function(name: &str, about: &str, fields: Value, required: &[&str]) -> Value 
 }
 
 pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
-    let Access { mode, web, windows, browser, phone, helpers } = *access;
+    let Access { mode, web, windows, browser, phone, recall, helpers } = *access;
     let s = |about: &str| json!({"type":"string","description":about});
     let n = |about: &str| json!({"type":"integer","description":about});
     let b = |about: &str| json!({"type":"boolean","description":about});
@@ -93,6 +97,15 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
         json!({"note":s("Один короткий факт")}),
         &["note"],
     )];
+    if recall {
+        all.push(function(
+            RECALL,
+            "Найти, о чём пользователь говорил с тобой в прошлых чатах. Возвращает выдержки с датами",
+            json!({"query":s("Слова из того разговора: предмет, имя, название"),
+                "number":n("Номер найденной записи, чтобы прочитать её целиком")}),
+            &["query"],
+        ));
+    }
     all.push(function(
         SCHEDULE,
         "Сделать не сейчас: напомнить, повторять по дням, дождаться события, потом выключить \
@@ -443,6 +456,7 @@ struct Args {
     url: String,
     part: Num,
     tasks: Tasks,
+    number: Num,
     when: String,
     steps: Steps,
     #[serde(rename = "do")]
@@ -541,6 +555,11 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
         UNDO => Tool::Undo { task: 0, about: String::new(), files: String::new() },
         PHONE => Tool::Hand { path: path(&a.path)? },
         "remember" => Tool::Remember { note: a.note },
+        RECALL => {
+            let number = a.number.get("number")?;
+            ensure!(number.is_some() || !a.query.trim().is_empty(), "Не хватает поля query");
+            Tool::Recall { query: a.query, number }
+        }
         SCHEDULE => Tool::Schedule(schedule(&a)?),
         "web_search" => {
             anyhow::ensure!(!a.query.trim().is_empty(), "Не хватает поля query");
@@ -713,6 +732,7 @@ impl Tool {
                 _ => Risk::Ask,
             },
             Self::Remember { .. }
+            | Self::Recall { .. }
             | Self::Search { .. }
             | Self::Play { .. }
             | Self::Helpers { .. }
@@ -757,6 +777,8 @@ impl Tool {
             Self::Undo { about, .. } => format!("Возвращаю, как было до просьбы «{about}»"),
             Self::Hand { path } => format!("Отправляю на телефон {}", short(path)),
             Self::Remember { note } => format!("Запоминаю: {}", crate::text::clip(note, 80)),
+            Self::Recall { query, .. } if query.trim().is_empty() => "Читаю прошлый чат".into(),
+            Self::Recall { query, .. } => format!("Ищу в прошлых чатах: {}", crate::text::clip(query, 80)),
             Self::Schedule(step) => match step {
                 Step::Add(order) => {
                     let when = order.when(chrono::Local::now());
@@ -821,7 +843,7 @@ impl Tool {
             }
             Self::Schedule(_) => String::new(),
             Self::Open { name } | Self::Skill { name } | Self::Window { name, .. } => name.clone(),
-            Self::Search { query } | Self::Play { query, .. } => query.clone(),
+            Self::Search { query } | Self::Play { query, .. } | Self::Recall { query, .. } => query.clone(),
             Self::Page { url, .. } | Self::Site { url } => url.clone(),
             Self::Helpers { tasks } => tasks.join("\n\n"),
             Self::Desktop(action) => action.summary(),
@@ -878,6 +900,7 @@ impl Tool {
             | Self::Foreign(_)
             | Self::Undo { .. }
             | Self::Learn(_)
+            | Self::Recall { .. }
             | Self::Hand { .. }
             | Self::Schedule(_)
             | Self::Helpers { .. }
@@ -994,7 +1017,7 @@ mod tests {
     }
 
     fn access(mode: Mode, web: bool) -> Access {
-        Access { mode, web, windows: true, browser: true, phone: true, helpers: 3 }
+        Access { mode, web, windows: true, browser: true, phone: true, recall: false, helpers: 3 }
     }
 
     #[test]
@@ -1005,7 +1028,7 @@ mod tests {
             path: PathBuf::new(),
             on: true,
         }];
-        for schema in schemas(&access(Mode::Auto, true), &skills) {
+        for schema in schemas(&Access { recall: true, ..access(Mode::Auto, true) }, &skills) {
             let f = &schema["function"];
             let name = f["name"].as_str().unwrap();
             assert_eq!(super::super::kinds::of(name).name, name, "нет в kinds.rs");
@@ -1031,6 +1054,7 @@ mod tests {
         assert!(count(Access { windows: false, ..whole }) < count(whole) - 5);
         assert_eq!(count(Access { browser: false, ..whole }) + 1, count(whole));
         assert_eq!(count(Access { phone: false, ..whole }) + 1, count(whole));
+        assert_eq!(count(Access { recall: true, ..access(Mode::Chat, false) }), 3, "вспоминать можно и в разговоре");
     }
 
     #[test]
@@ -1084,7 +1108,7 @@ mod tests {
         assert_eq!(last.risk(&Places::new("", "")), Risk::Free);
         assert!(play(json!({"query":""})).is_err());
         let offered = |web, windows, browser| {
-            let access = Access { mode: Mode::Ask, web, windows, browser, phone: false, helpers: 0 };
+            let access = Access { mode: Mode::Ask, web, windows, browser, phone: false, recall: false, helpers: 0 };
             schemas(&access, &[]).iter().any(|tool| tool["function"]["name"] == "play_video")
         };
         assert!(offered(true, true, false) && offered(true, false, true));

@@ -107,10 +107,13 @@ impl Desk {
         &mut self,
         f: impl FnOnce(&mut Agent, &mut ChatThread, &Env) -> T,
     ) -> Option<T> {
-        let chat = if self.agent.chat_id == self.current.id || self.agent.chat_id.is_empty() {
-            &mut self.current
+        let (chat, others) = if self.agent.chat_id == self.current.id || self.agent.chat_id.is_empty() {
+            (&mut self.current, [self.chats.as_slice(), &[], &[]])
         } else {
-            self.chats.iter_mut().find(|c| c.id == self.agent.chat_id)?
+            let at = self.chats.iter().position(|c| c.id == self.agent.chat_id)?;
+            let (before, rest) = self.chats.split_at_mut(at);
+            let (chat, after) = rest.split_first_mut()?;
+            (chat, [&*before, &*after, std::slice::from_ref(&self.current)])
         };
         let env = Env {
             settings: &self.settings,
@@ -118,6 +121,7 @@ impl Desk {
             skills: &self.skills,
             listed: self.before.get(&chat.id).unwrap_or(&self.skills),
             project: self.projects.iter().find(|project| project.id == chat.project),
+            others,
         };
         let result = f(&mut self.agent, chat, &env);
         if std::mem::take(&mut self.agent.learned) {

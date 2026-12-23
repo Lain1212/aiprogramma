@@ -10,6 +10,7 @@ mod names;
 pub mod parcels;
 pub mod policy;
 mod prompt;
+mod recall;
 mod shell;
 mod talk;
 pub mod tools;
@@ -18,6 +19,7 @@ mod watch;
 
 use crate::{
     agenda::Agenda,
+    archive::Archive,
     browser::{self, Browser},
     computer::{Computer, DesktopAction},
     host::{Host, Signal},
@@ -143,6 +145,8 @@ pub struct Env<'a> {
     /// Навыки, о которых этому чату сказано в самом начале. Посреди разговора список не меняется.
     pub listed: &'a [Skill],
     pub project: Option<&'a Project>,
+    /// Остальные чаты: в них можно искать прошлые разговоры.
+    pub others: [&'a [ChatThread]; 3],
 }
 
 impl<'a> Env<'a> {
@@ -188,6 +192,7 @@ pub struct Agent {
     pub speed: f32,
     computer: Computer,
     browser: Browser,
+    archive: Archive,
     turn: Turn,
     crew: Option<crew::Crew>,
     ratio: f32,
@@ -223,6 +228,7 @@ impl Agent {
             speed: 0.,
             computer: Computer::default(),
             browser: Browser::new(crate::paths::browser()),
+            archive: Archive::default(),
             turn: Turn::default(),
             crew: None,
             ratio: 2.2,

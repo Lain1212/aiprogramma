@@ -141,6 +141,8 @@ impl App {
                 hub.report(|hub| hub.desk.store.save_memory(&self.memory));
                 hub.desk.agent.forget_instructions();
             }
+            ui.add_space(8.);
+            theme::switch(ui, &mut hub.desk.settings.recall, "Помнить прошлые чаты", "Когда вы ссылаетесь на старый разговор, помощник найдёт его сам. Поиск идёт на этом компьютере");
         });
     }
 
