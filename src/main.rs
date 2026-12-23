@@ -4,6 +4,7 @@ mod agent;
 mod archive;
 mod app;
 mod browser;
+mod cage;
 mod catalog;
 mod chat;
 mod computer;

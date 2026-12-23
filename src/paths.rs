@@ -70,6 +70,10 @@ pub fn plugins() -> PathBuf {
 pub fn browser() -> PathBuf {
     root().join("Browser")
 }
+/// Кэши программ, которые помощник запускает с урезанными правами.
+pub fn cage() -> PathBuf {
+    root().join("Cage")
+}
 pub fn log() -> PathBuf {
     data().join("llama-server.log")
 }

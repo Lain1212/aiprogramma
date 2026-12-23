@@ -237,7 +237,7 @@ mod imp {
     }
 
     // Косую черту удваивают только перед кавычкой: так командную строку разбирает сама Windows.
-    pub(super) fn quote(arg: &std::ffi::OsStr, line: &mut Vec<u16>) {
+    pub fn quote(arg: &std::ffi::OsStr, line: &mut Vec<u16>) {
         const QUOTE: u16 = b'"' as u16;
         const SLASH: u16 = b'\\' as u16;
         line.push(QUOTE);
@@ -590,7 +590,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::{imp::quote, *};
+    use super::*;
 
     #[test]
     fn only_a_mixed_processor_has_fast_cores() {
