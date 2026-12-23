@@ -88,6 +88,8 @@ pub struct AppSettings {
     pub phone: bool,
     /// Пускать привязанный телефон и через интернет.
     pub away: bool,
+    /// Свой ретранслятор для этого. Пусто — общие серверы iroh.
+    pub relay: String,
     pub voice: VoiceSettings,
 }
 
@@ -127,6 +129,7 @@ impl Default for AppSettings {
             stay_told: false,
             phone: false,
             away: false,
+            relay: String::new(),
             voice: VoiceSettings::default(),
         }
     }

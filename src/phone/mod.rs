@@ -1,4 +1,5 @@
-//! Телефон в домашней сети управляет тем же столом, что и окно на компьютере.
+//! Телефон управляет тем же столом, что и окно на компьютере: дома по Wi-Fi, а если разрешено, то и снаружи.
+mod away;
 mod beacon;
 mod http;
 mod inbox;
@@ -12,11 +13,13 @@ mod tests;
 mod view;
 mod wire;
 
+pub use away::Reach;
 pub use keys::Device;
 pub use wire::{Ears, Hearing};
 
 use crate::desk::Desk;
 use anyhow::{Context, Result};
+use away::{Away, Wish};
 use inbox::Inbox;
 use keys::{Identity, Keys};
 use server::{Back, Server};
@@ -29,8 +32,9 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use tokio::sync::watch;
 use view::Thread;
-use wire::{Done, Door, Home, Order};
+use wire::{Done, Home, Order};
 
 const PORT: u16 = 47821;
 const OFTEN: Duration = Duration::from_millis(90);
@@ -88,7 +92,9 @@ struct Shared {
     keys: Mutex<Keys>,
     board: Mutex<Board>,
     inbox: Mutex<Inbox>,
-    door: Mutex<Option<Door>>,
+    reach: Mutex<Reach>,
+    /// Звонит, когда кто-то из телефонов мог потерять доступ: снаружи соединения висят отдельно.
+    gate: watch::Sender<()>,
     changed: Condvar,
     calls: Sender<Call>,
     ears: Hear,
@@ -113,6 +119,7 @@ impl Shared {
     fn hurry(&self) {
         self.board().version += 1;
         self.changed.notify_all();
+        self.gate.send_replace(());
     }
 
     /// Просит окно и ждёт ответа.
@@ -144,6 +151,7 @@ pub struct Phone {
     shared: Arc<Shared>,
     calls: Receiver<Call>,
     server: Option<Server>,
+    away: Away,
     told: Option<Instant>,
     /// Адреса компьютера и когда их смотрели: окну нельзя спрашивать о них на каждый кадр.
     hosts: Option<(Instant, String)>,
@@ -165,19 +173,21 @@ impl Phone {
             keys: Mutex::new(Keys::open(dir)),
             board: Mutex::default(),
             inbox: Mutex::new(Inbox::new(downloads)),
-            door: Mutex::default(),
+            reach: Mutex::default(),
+            gate: watch::Sender::new(()),
             changed: Condvar::new(),
             calls: tx,
             ears: Box::new(ears),
             screen,
             wake,
         });
-        Ok(Self { shared, calls, server: None, told: None, hosts: None })
+        Ok(Self { shared, calls, server: None, away: Away::new(dir), told: None, hosts: None })
     }
 
     pub fn turn(&mut self, on: bool) -> Result<()> {
         if !on {
             self.server = None;
+            self.away.wish(&self.shared, None);
             self.shared.keys().revoke_invite();
             self.shared.hurry();
         } else if self.server.is_none() {
@@ -220,9 +230,18 @@ impl Phone {
         Ok(())
     }
 
+    /// Можно ли сейчас дойти до компьютера не из дома.
+    #[cfg_attr(not(test), expect(dead_code, reason = "Окно покажет это, когда появится переключатель"))]
+    pub fn reach(&self) -> Reach {
+        lock(&self.shared.reach).clone()
+    }
+
     /// Выполняет просьбы телефона. `true` — он просит скачать голос.
     pub fn serve(&mut self, desk: &mut Desk) -> bool {
         let mut voice = false;
+        let server = self.server.as_ref().filter(|_| desk.settings.away);
+        let relay = desk.settings.relay.trim();
+        self.away.wish(&self.shared, server.map(|it| Wish { port: it.port, relay: relay.into() }));
         desk.agent.parcels.open = self.shared.board().open > 0;
         while let Ok(call) = self.calls.try_recv() {
             match call {
@@ -264,7 +283,7 @@ impl Phone {
         }
         self.told = Some(Instant::now());
         let mut changed = false;
-        let door = lock(&self.shared.door).clone();
+        let door = lock(&self.shared.reach).door();
         let home = serde_json::to_string(&Home::of(desk, &self.shared.name, voice, door));
         if let Ok(home) = home
             && *home != *board.home

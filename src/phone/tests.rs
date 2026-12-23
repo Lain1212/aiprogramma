@@ -1,3 +1,5 @@
+mod away;
+
 use super::*;
 use crate::{
     chat::{Delta, Reply},
@@ -92,6 +94,7 @@ struct Room {
     bench: Bench,
     phone: Phone,
     link: HashMap<String, String>,
+    dir: PathBuf,
     downloads: PathBuf,
 }
 
@@ -110,7 +113,7 @@ impl Room {
         let link = reqwest::Url::parse(&phone.invite().unwrap()).unwrap();
         assert_eq!((link.scheme(), link.host_str()), ("localpc", Some("pair")));
         let link = link.query_pairs().into_owned().collect();
-        Self { bench: Bench::new(), phone, link, downloads }
+        Self { bench: Bench::new(), phone, link, dir, downloads }
     }
 
     fn stranger(&self) -> Remote {
@@ -388,6 +391,7 @@ fn a_computer_waits_for_a_real_phone() {
     std::fs::write(&gift, (0..5_000_000u32).map(|i| (i % 251) as u8).collect::<Vec<_>>()).unwrap();
     let desk = &mut room.bench.desk;
     desk.settings.phone = true;
+    desk.settings.away = true;
     desk.settings.workspace = work.to_string_lossy().into_owned();
     desk.models = vec![desk.settings.model_path.clone().into()];
     // Так эмулятор видит компьютер, на котором запущен.
@@ -399,7 +403,7 @@ fn a_computer_waits_for_a_real_phone() {
     let mut says: std::collections::VecDeque<Event> = Default::default();
     let (mut said, mut pause) = (Instant::now(), Duration::ZERO);
     let (mut off, mut loading) = (false, None::<Instant>);
-    while since.elapsed() < Duration::from_secs(1200) && Path::new(&place).exists() {
+    while since.elapsed() < Duration::from_secs(1500) && Path::new(&place).exists() {
         room.phone.serve(&mut room.bench.desk);
         // Движка здесь нет. Когда телефон просит запустить модель, загружается подставная.
         let asleep = room.bench.desk.agent.host.status == Status::Off;
@@ -446,6 +450,9 @@ fn answer(last: &Value, gift: &Path) -> (Duration, Vec<Event>) {
     if last["role"] == "user" {
         if heard.contains("papka") {
             return (Duration::ZERO, call("run_command", json!({"command":"mkdir -p sofa"})));
+        }
+        if heard.contains("steret") {
+            return (Duration::ZERO, call("run_command", json!({"command":"rm -r sofa"})));
         }
         if heard.contains("fayl") {
             return (Duration::ZERO, call("send_to_phone", json!({"path":gift})));

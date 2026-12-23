@@ -79,9 +79,9 @@ jobs:
         if: always()
         run: cargo test --locked --features preview real_server -- --ignored --nocapture --test-threads 1
 
-      - name: Real search and a real plugin
+      - name: Real search, a real plugin and a real relay
         if: always()
         shell: bash
         run: |
-          cargo test --locked --features preview -- live_search live_plugin --ignored --nocapture
+          cargo test --locked --features preview -- live_search live_plugin live_away --ignored --nocapture
           cargo test --locked --features preview -- live_mcp --ignored --nocapture

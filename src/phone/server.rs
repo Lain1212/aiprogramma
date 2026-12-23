@@ -145,6 +145,7 @@ fn reply<T: Serialize>(stream: &mut impl Write, answer: Result<T>) -> Result<()>
 fn pair(shared: &Shared, body: &[u8]) -> Result<Welcome> {
     let knock: Knock = serde_json::from_slice(body)?;
     let key = shared.keys().pair(&knock.code, &knock.name)?;
+    shared.hurry();
     (shared.wake)();
     Ok(Welcome { key, pc: shared.name.clone() })
 }
@@ -204,7 +205,10 @@ fn answer(shared: &Shared, request: &Request, body: &[u8]) -> Result<Value> {
         }
         ("POST", "/away") => {
             let away: Away = serde_json::from_slice(body)?;
+            let real = away.id.is_empty() || away.id.parse::<iroh::EndpointId>().is_ok();
+            ensure!(real, "Непонятное имя телефона");
             shared.keys().introduce(&request.key, &away.id)?;
+            shared.hurry();
             serde_json::to_value(away)
         }
         _ => bail!(OLD),
