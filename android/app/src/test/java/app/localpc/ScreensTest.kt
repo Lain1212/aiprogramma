@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -22,6 +24,7 @@ import app.localpc.data.DiffLine
 import app.localpc.data.Doing
 import app.localpc.data.Door
 import app.localpc.data.Engine
+import app.localpc.data.Goal
 import app.localpc.data.Head
 import app.localpc.data.Home
 import app.localpc.data.Item
@@ -33,8 +36,10 @@ import app.localpc.data.Item.Work
 import app.localpc.data.Look
 import app.localpc.data.Mark
 import app.localpc.data.Model
+import app.localpc.data.Offer
 import app.localpc.data.Outcome
 import app.localpc.data.Parcel
+import app.localpc.data.Point
 import app.localpc.data.Power
 import app.localpc.data.Project
 import app.localpc.data.Side
@@ -307,6 +312,9 @@ class ScreensTest {
         tap("Добавить фото или файл")
         seen("Чтобы отправлять файлы, обновите приложение на компьютере")
         compose.onNodeWithText("Файл").assertDoesNotExist()
+        for (name in listOf("Продолжить", "Вернуть как было", "Запомнить, как это делать")) {
+            compose.onNodeWithText(name).assertDoesNotExist()
+        }
     }
 
     private fun cargo(name: String, size: Long, trip: Trip) = Cargo("content://other/$name".toUri(), false).also {
@@ -391,4 +399,86 @@ class ScreensTest {
         "24-sent-files",
         view(listOf(User(0, "Коротко расскажи, о чём этот файл\n\"C:\\Users\\Дом\\Downloads\\Отчёт за декабрь.pdf\""))),
     ) { seen("Отчёт за декабрь.pdf") }
+
+    private val report = arrayOf(
+        listOf(User(0, "Собери из таблиц за декабрь общий отчёт и положи его на рабочий стол")),
+        listOf(
+            Work("Работал 2 мин", listOf(Step(Mark.Create, "Создаю отчёт.xlsx"))),
+            Answer("Отчёт готов и лежит на рабочем столе. В нём **три** таблицы и общий итог.", "2 мин · 38 ток/с", last = true),
+        ),
+    )
+
+    private fun View.with(goal: Goal? = null, vararg offers: Offer) =
+        copy(home = powered(Power.Ready), thread = thread?.run { copy(head = head.copy(goal = goal, offers = offers.toList())) })
+
+    private val goal = Goal(
+        "Собери из таблиц за декабрь общий отчёт и положи его на рабочий стол",
+        listOf(
+            Point("Найти таблицы за декабрь", true),
+            Point("Проверить, что в них одинаковые столбцы", true),
+            Point("Сложить продажи по дням"),
+            Point("Сделать общий итог"),
+            Point("Положить отчёт на рабочий стол"),
+        ),
+        14,
+    )
+
+    @Test
+    fun goal() = shot("25-goal", view(report[0], doing = Doing(busy = true, text = "Читаю продажи.xlsx")).with(goal)) {
+        seen("2 из 5 · Шагов: 14")
+        compose.onNodeWithText("Сделать общий итог").assertDoesNotExist()
+        compose.onNodeWithText("Продолжить").assertDoesNotExist()
+    }
+
+    @Test
+    fun goalPlan() = shot(
+        "26-goal-plan",
+        view(report[0], doing = Doing(busy = true, text = "Читаю продажи.xlsx"), look = Look.Dark).with(goal),
+    ) {
+        tap("2 из 5 · Шагов: 14")
+        seen("Сделать общий итог")
+    }
+
+    @Test
+    fun goalPaused() = shot("27-goal-paused", view(report[0]).with(goal.copy(paused = true))) {
+        seen("Прервалась · 2 из 5")
+        compose.onNodeWithText("Продолжить").assertIsEnabled()
+        tap("Прервалась · 2 из 5")
+        seen("Сделать общий итог")
+    }
+
+    /** Помощник занят в другом чате. */
+    @Test
+    fun goalWaits() = shot(
+        "28-goal-waits",
+        view(report[0], look = Look.Dark).with(goal.copy(plan = emptyList(), paused = true)).copy(home = home),
+    ) {
+        seen("Прервалась · Шагов: 14")
+        compose.onNodeWithText("Продолжить").assertIsNotEnabled()
+    }
+
+    private val offer = Offer(1, "9", 3, note = "Команды и действия в окнах и на сайтах отменить нельзя", teach = true)
+
+    @Test
+    fun offers() = shot("29-offers", view(*report).with(null, offer)) {
+        seen("Запомнить, как это делать")
+        tap("Вернуть как было")
+        tap("Отмена")
+        compose.onNodeWithText("Вернуть").assertDoesNotExist()
+    }
+
+    @Test
+    fun offersQuestion() = shot("30-offers-question", view(*report).with(null, offer)) {
+        tap("Вернуть как было")
+        seen("Вернуть как было?")
+    }
+
+    @Test
+    fun offersDone() = shot(
+        "31-offers-done",
+        view(*report, look = Look.Dark).with(null, offer.copy(files = 0, done = true, teach = false)),
+    ) {
+        seen("Файлы этой задачи возвращены")
+        compose.onNodeWithText("Вернуть как было").assertDoesNotExist()
+    }
 }

@@ -63,7 +63,11 @@ data class View(
     val thread: Thread? = null,
     val sending: Boolean = false,
     val notice: String? = null,
-)
+) {
+    /** Компьютер на связи и ничем не занят: ему можно поручить новое. */
+    val free: Boolean
+        get() = online && !sending && home?.chats.orEmpty().none { it.busy }
+}
 
 /** Чем компьютер занят, пока телефон в кармане. */
 data class Task(val chat: String, val title: String, val text: String?, val ask: Ask?)
@@ -302,14 +306,31 @@ class Session(context: Context) {
     /** [sent] узнаёт, что помешало, или получает `null`, если всё ушло. */
     fun send(text: String, images: List<String>, files: List<String>, sent: (Exception?) -> Unit) {
         val (chat, project) = state.value.run { chat to project }
+        begin(Order.Send(chat, project, text, images, files), sent) { done ->
+            if (state.value.chat == chat && done.chat != chat) open(done.chat)
+        }
+    }
+
+    /** Помощник запишет навык по законченной задаче. */
+    fun teach() = send(TEACH, emptyList(), emptyList()) {}
+
+    /** Продолжить прерванную задачу с того же места. */
+    fun resume() = begin(Order.Resume(state.value.chat))
+
+    /** Вернуть файлы на компьютере, какими они были до задачи. */
+    fun undo(task: String) {
+        val chat = state.value.chat
+        scope.launch { if (outside.agrees("Вернуть файлы, как было")) order(Order.Undo(chat, task)) }
+    }
+
+    /** Просьба, после которой помощник начнёт работать. */
+    private fun begin(wish: Order, sent: (Exception?) -> Unit = {}, then: (Done) -> Unit = {}) {
         state.update { it.copy(sending = true) }
         val after = { trouble: Exception? ->
             state.update { it.copy(sending = false) }
             sent(trouble)
         }
-        order(Order.Send(chat, project, text, images, files), after) { done ->
-            if (state.value.chat == chat && done.chat != chat) open(done.chat)
-        }
+        order(wish, after, then)
     }
 
     fun edit(index: Int, text: String) = order(Order.Edit(state.value.chat, index, text))
@@ -427,5 +448,9 @@ class Session(context: Context) {
     /** Для снимков экранов: показать готовое состояние без компьютера. */
     internal fun show(view: View) {
         state.value = view
+    }
+
+    private companion object {
+        const val TEACH = "Запомни, как это делать"
     }
 }

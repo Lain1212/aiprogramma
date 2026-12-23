@@ -232,8 +232,25 @@ wire! {
         project: String,
         pinned: bool,
         doing: Doing,
+        goal: Option<Goal>,
         /// Что предложить под законченными задачами.
         offers: Vec<Offer>,
+    }
+
+    /// К чему идёт помощник, пока задача не закончена. Времени здесь нет: из-за него чат уходил бы
+    /// на телефон каждую секунду.
+    struct Goal {
+        text: String,
+        plan: Vec<Point>,
+        /// Сколько действий уже сделано.
+        steps: usize,
+        /// Работа прервалась. Продолжить её просит `Resume`.
+        paused: bool,
+    }
+
+    struct Point {
+        text: String,
+        done: bool,
     }
 
     /// Что сделать с законченной задачей: вернуть файлы или запомнить, как её делать.
@@ -330,6 +347,8 @@ wire! {
         Edit { chat: String, index: usize, text: String },
         Retry { chat: String },
         Stop { chat: String },
+        /// Продолжить прерванную задачу с того же места.
+        Resume { chat: String },
         /// Вернуть файлы, какими они были до задачи. Итог придёт в чат ответом помощника.
         Undo { chat: String, task: String },
         Decide { question: u64, answer: Verdict },

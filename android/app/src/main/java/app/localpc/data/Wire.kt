@@ -187,6 +187,23 @@ data class Doing(
     val waiting: String? = null,
 )
 
+@Serializable
+data class Point(
+    val text: String = "",
+    val done: Boolean = false,
+)
+
+/** К чему идёт помощник, пока задача не закончена. Времени здесь нет: из-за него чат уходил бы на телефон каждую секунду. */
+@Serializable
+data class Goal(
+    val text: String = "",
+    val plan: List<Point> = emptyList(),
+    /** Сколько действий уже сделано. */
+    val steps: Int = 0,
+    /** Работа прервалась. Продолжить её просит `Resume`. */
+    val paused: Boolean = false,
+)
+
 /** Что сделать с законченной задачей: вернуть файлы или запомнить, как её делать. */
 @Serializable
 data class Offer(
@@ -211,6 +228,7 @@ data class Head(
     val project: String = "",
     val pinned: Boolean = false,
     val doing: Doing = Doing(),
+    val goal: Goal? = null,
     /** Что предложить под законченными задачами. */
     val offers: List<Offer> = emptyList(),
 )
@@ -404,6 +422,13 @@ sealed interface Order {
     @SerialName("stop")
     @Serializable
     data class Stop(
+        val chat: String = "",
+    ) : Order
+
+    /** Продолжить прерванную задачу с того же места. */
+    @SerialName("resume")
+    @Serializable
+    data class Resume(
         val chat: String = "",
     ) : Order
 

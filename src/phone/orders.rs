@@ -64,6 +64,7 @@ pub fn carry_out(desk: &mut Desk, inbox: &mut Inbox, order: Order) -> Result<Don
                 }
             }
         }
+        Order::Resume { chat } => desk.resume(&chat)?,
         Order::Undo { chat, task } => desk.undo(&chat, &task)?,
         Order::Decide { question, answer } => {
             let asked = desk.asking().context("Помощник уже ни о чём не спрашивает")?;

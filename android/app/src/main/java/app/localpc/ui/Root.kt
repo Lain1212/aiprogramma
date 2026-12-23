@@ -142,11 +142,12 @@ private fun Room(session: Session, view: View) {
                         focus.requestFocus()
                     }
                 }
-                Feed(thread, hands, Modifier.weight(1f))
+                Feed(thread, hands, view.free, Modifier.weight(1f))
             } else {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Singularity(40.dp) }
             }
             ParcelCards(session, view)
+            GoalCard(session, view)
             Bubble(session, view)
             Gift(session, view, draft)
             Composer(session, view, draft, focus) { screen = true }

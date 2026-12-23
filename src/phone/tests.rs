@@ -2,7 +2,7 @@ mod away;
 
 use super::*;
 use crate::{
-    chat::{Delta, Reply},
+    chat::{Delta, Failure, Reply},
     desk::bench::Bench,
     host::Status,
     runtime::Event,
@@ -257,6 +257,49 @@ fn a_question_is_answered_from_the_sofa() {
 }
 
 #[test]
+fn interrupted_work_is_continued_from_the_sofa() {
+    let (mut room, remote) = Room::paired();
+    let (id, mut live) = room.during(|| {
+        let id = remote.order(json!({"do":"send","text":"собери отчёт"}))["chat"].as_str().unwrap().to_owned();
+        let mut live = remote.live(&id);
+        let line = live.until(|line| line["chat"]["doing"]["busy"] == true);
+        assert_eq!(line["chat"]["goal"], Value::Null, "действий ещё не было");
+        (id, live)
+    });
+    let resume = json!({"do":"resume","chat":id});
+    room.bench.act("plan", json!({"done":["начать"],"left":["посчитать"]}));
+    let goal = |paused: bool| {
+        let plan = json!([{"text":"начать","done":true},{"text":"посчитать","done":false}]);
+        json!({"text":"собери отчёт","plan":plan,"steps":0,"paused":paused})
+    };
+    room.during(|| {
+        live.until(|line| line["chat"]["goal"] == goal(false));
+        assert_eq!(remote.post("/order", &resume).0, 400, "помощник и так работает");
+    });
+    let before = Thread::of(&room.bench.desk, &id, &Thread::default()).unwrap();
+    std::thread::sleep(Duration::from_millis(1200));
+    let after = Thread::of(&room.bench.desk, &id, &before).unwrap();
+    assert_eq!(after.changed_since(&before), None, "время идёт, а посылать нечего");
+
+    room.during(|| {
+        remote.order(json!({"do":"stop","chat":id}));
+        live.until(|line| line["chat"]["goal"] == goal(true));
+    });
+    room.bench.out.send(Event::Done(Err(Failure::Stopped)));
+    room.during(|| {
+        remote.order(resume.clone());
+        let line = live.until(|line| line["chat"]["doing"]["busy"] == true);
+        assert_eq!(line["chat"]["goal"], goal(false));
+    });
+    room.bench.reply("Готово");
+    room.bench.reply(r#"{"left":"","verdict":"done"}"#);
+    room.during(|| {
+        live.until(|line| line["chat"]["doing"]["busy"] == false && line["chat"]["goal"].is_null());
+        assert_eq!(remote.post("/order", &resume).0, 400, "продолжать нечего");
+    });
+}
+
+#[test]
 fn a_task_is_undone_from_the_sofa() {
     let (mut room, remote) = Room::paired();
     let file = room.downloads.with_file_name("список.txt");
@@ -389,6 +432,7 @@ fn a_computer_waits_for_a_real_phone() {
     let gift = work.join("Отчёт с компьютера.pdf");
     std::fs::create_dir_all(&work).unwrap();
     std::fs::write(&gift, (0..5_000_000u32).map(|i| (i % 251) as u8).collect::<Vec<_>>()).unwrap();
+    std::fs::write(work.join("Список.txt"), "молоко").unwrap();
     let desk = &mut room.bench.desk;
     desk.settings.phone = true;
     desk.settings.workspace = work.to_string_lossy().into_owned();
@@ -403,7 +447,7 @@ fn a_computer_waits_for_a_real_phone() {
     let mut says: std::collections::VecDeque<Event> = Default::default();
     let (mut said, mut pause) = (Instant::now(), Duration::ZERO);
     let (mut off, mut loading) = (false, None::<Instant>);
-    while since.elapsed() < Duration::from_secs(1500) && Path::new(&place).exists() {
+    while since.elapsed() < Duration::from_secs(2100) && Path::new(&place).exists() {
         room.phone.serve(&mut room.bench.desk);
         // Движка здесь нет. Когда телефон просит запустить модель, загружается подставная.
         let asleep = room.bench.desk.agent.host.status == Status::Off;
@@ -418,13 +462,17 @@ fn a_computer_waits_for_a_real_phone() {
         }
         room.bench.desk.tick().unwrap();
         room.phone.show(&room.bench.desk, &Hearing::default());
+        // Работу остановили с телефона, и ответа на прошлый вопрос уже не ждут.
+        if room.bench.desk.agent.idle() && !says.is_empty() {
+            says.clear();
+            room.bench.out.send(Event::Done(Err(Failure::Stopped)));
+        }
         if let Some(body) = room.bench.request() {
-            let last = body["messages"].as_array().unwrap().last().unwrap().clone();
-            println!("ТЕЛЕФОН → {last}");
+            println!("ТЕЛЕФОН → {}", body["messages"].as_array().unwrap().last().unwrap());
             let reply = if body["max_tokens"] == 1 {
                 (Duration::ZERO, vec![Event::Done(Ok(Reply::default()))])
             } else {
-                answer(&last, &gift)
+                answer(&body, &gift)
             };
             (pause, says) = (reply.0, reply.1.into());
             said = Instant::now();
@@ -440,19 +488,44 @@ fn a_computer_waits_for_a_real_phone() {
 }
 
 /// Что ответит подставная модель и сколько перед этим подумает.
-fn answer(last: &Value, gift: &Path) -> (Duration, Vec<Event>) {
+fn answer(body: &Value, gift: &Path) -> (Duration, Vec<Event>) {
+    let messages = body["messages"].as_array().unwrap();
+    let last = messages.last().unwrap();
     let heard = last["content"].to_string();
+    let asked = messages.iter().rfind(|message| message["role"] == "user").unwrap()["content"].to_string();
     let call = |name: &str, arguments: Value| {
         let id = uuid::Uuid::new_v4().to_string();
         let call = ToolCall { id, name: name.into(), arguments: arguments.to_string() };
         vec![Event::Done(Ok(Reply { calls: vec![call], ..Reply::default() }))]
     };
+    let list = json!({"path":"Список.txt","content":"молоко, хлеб"});
+    // Длинная задача: план, действие, остановка с телефона и продолжение.
+    if asked.contains("spisok") {
+        let plan = json!({"done":["Найти список"],"left":["Дописать хлеб","Проверить, что вышло"]});
+        let said = if heard.contains("Вопрос приложения") {
+            r#"{"left":"","verdict":"done"}"#
+        } else if heard.contains("Работа прерывалась") {
+            "Список готов, **хлеб дописан**."
+        } else if heard.contains("Записано") {
+            return (Duration::ZERO, call("write_file", list));
+        } else if last["role"] == "user" {
+            return (Duration::ZERO, call("plan", plan));
+        } else {
+            // За это время телефон успеет нажать «Стоп».
+            return (Duration::from_secs(600), call("plan", plan));
+        };
+        let said = Event::Delta(Delta::Text(said.into()));
+        return (Duration::ZERO, vec![said, Event::Done(Ok(Reply::default()))]);
+    }
     if last["role"] == "user" {
         if heard.contains("papka") {
             return (Duration::ZERO, call("run_command", json!({"command":"mkdir -p sofa"})));
         }
         if heard.contains("steret") {
             return (Duration::ZERO, call("run_command", json!({"command":"rm -r sofa"})));
+        }
+        if heard.contains("hleb") {
+            return (Duration::ZERO, call("write_file", list));
         }
         if heard.contains("fayl") {
             return (Duration::ZERO, call("send_to_phone", json!({"path":gift})));
@@ -465,6 +538,7 @@ fn answer(last: &Value, gift: &Path) -> (Duration, Vec<Event>) {
     let text = match last["role"].as_str() {
         Some("tool") if heard.contains("спросил") => "Файл ждёт на телефоне.",
         Some("tool") if heard.contains("закрыто") => "Телефон закрыт, файл не отправлен.",
+        Some("tool") if asked.contains("hleb") => "Хлеб дописан.",
         Some("tool") => "Папка создана, **всё готово**.",
         _ => "Привет с компьютера! Вот что умею:\n\n1. Искать в интернете\n2. Управлять окнами\n\n```\necho ok\n```\n\nЧто сделать?",
     };

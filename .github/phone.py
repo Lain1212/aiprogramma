@@ -1,5 +1,5 @@
 """Проходит путь пользователя на телефоне: привязал, написал, разрешил из уведомления, переслал файлы,
-подключился не из дома."""
+продолжил прерванное, вернул файлы, подключился не из дома."""
 import os
 import pathlib
 import re
@@ -71,6 +71,10 @@ def find(pattern, seconds=30):
     shot("failed")
     print(shell("logcat -d -t 400 *:W", check=False)[-9000:])
     sys.exit(f"Не нашлось «{pattern}». На экране: " + " | ".join(words(n).strip() for n in seen if words(n).strip()))
+
+
+def shown(pattern):
+    return any(re.search(pattern, words(node), re.M) for node in nodes())
 
 
 def tap(pattern, seconds=30):
@@ -271,11 +275,53 @@ if look("Компьютер предлагает файл", 3)[0] is not None:
 shot("23-refused")
 done("свёрнутому приложению файлы не предлагаются")
 
+products = gift.with_name("Список.txt")
+
+
+def listed(text):
+    """Что сейчас в списке на компьютере."""
+    if (now := products.read_text("utf-8")) != text:
+        sys.exit(f"В списке «{now}», а должно быть «{text}»")
+
+
+tap("Новый чат")
+tap("Сообщение")
+shell("input text spisok")
+tap("Отправить")
+tap("^Разрешить$", 40)
+find("^1 из 3 · Шагов: 1$", 40)
+shot("24-goal")
+tap("^1 из 3")
+find("^Проверить, что вышло$")
+time.sleep(1)
+shot("25-plan")
+tap("^1 из 3")
+done("видно цель и план")
+
+tap("^Стоп$")
+find("^Прервалась · 1 из 3$")
+shot("26-paused")
+tap("^Продолжить$")
+find("Список готов", 40)
+find("^Вернуть как было$")
+time.sleep(1)
+if shown("Прервалась|^1 из 3"):
+    sys.exit("Задача закончена, а цель осталась на экране")
+listed("молоко, хлеб")
+done("прерванная задача продолжена с телефона")
+
+tap("^Вернуть как было$")
+find("Сколько их: 1")
+time.sleep(1)
+shot("27-undo")
+listed("молоко, хлеб")
+tap("^Вернуть$")
+find("^Файлы этой задачи возвращены$")
+listed("молоко")
+shot("28-undone")
+done("файлы на компьютере вернулись, какими были")
+
 # Дальше телефон уходит из дома.
-
-
-def shown(pattern):
-    return any(re.search(pattern, words(node), re.M) for node in nodes())
 
 
 def pin(title):
@@ -291,11 +337,11 @@ shell(f"am start -W -n {APP}/.MainActivity")
 tap("^Подробнее$", 90)
 find("^Разрешить$")
 time.sleep(1)
-shot("24-consent")
+shot("29-consent")
 tap("^Разрешить$")
 pin("Разрешить подключаться не из дома")
 find("^Готово. Когда", 40)
-shot("25-allowed")
+shot("30-allowed")
 done("телефону разрешили подключаться не из дома")
 
 # Закрыт только домашний вход. Сам компьютер работает, до него остаётся дорога через интернет.
@@ -304,12 +350,12 @@ adb("wait-for-device")
 rule = f"OUTPUT -p tcp -d 10.0.2.2 --dport {re.search(r'[?&]p=([0-9]+)', link)[1]} -j REJECT --reject-with tcp-reset"
 shell(f"iptables -I {rule}")
 find("Подключиться через интернет", 60)
-shot("26-offer")
+shot("31-offer")
 tap("^Подключиться$")
 pin("Подключиться к компьютеру")
 since = time.time()
 find("^Через интернет$", 60)
-shot("27-internet")
+shot("32-internet")
 done(f"подключился через интернет за {time.time() - since:.0f} с после ПИН")
 
 tap("Новый чат")
@@ -334,23 +380,40 @@ while time.time() < until and not shown("^Разрешить$"):
 find("^Разрешить$", 5)
 if shown("Папка создана"):
     sys.exit("Опасное выполнено без ПИН")
-shot("28-danger")
+shot("33-danger")
 tap("^Разрешить$")
 pin(danger)
 find("Папка создана", 40)
 done("опасное снаружи выполняется только после ПИН")
 
+tap("Сообщение")
+shell("input text hleb")
+tap("Отправить")
+tap("^Разрешить$", 40)
+find("Хлеб дописан", 40)
+listed("молоко, хлеб")
+tap("^Вернуть как было$")
+tap("^Вернуть$")
+question = "Вернуть файлы, как было"
+find(question)
+listed("молоко, хлеб")
+pin(question)
+find("^Файлы этой задачи возвращены$", 40)
+listed("молоко")
+shot("34-undone-outside")
+done("снаружи файлы возвращаются только после ПИН")
+
 shell("input keyevent KEYCODE_HOME")
 time.sleep(70)
 shell(f"am start -W -n {APP}/.MainActivity")
 find("^Подключиться$", 60)
-shot("29-locked")
+shot("35-locked")
 done("через минуту вне приложения ключ стёрт, снова нужен ПИН")
 
 shell(f"iptables -D {rule}")
 tap("Чаты")
 find("^На связи$", 60)
-shot("30-home")
+shot("36-home")
 done("дома связь снова прямая")
 
 crash = shell("logcat -d -b crash", check=False)

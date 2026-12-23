@@ -131,11 +131,11 @@ class Outside(private val context: Context, private val session: Session) {
         // Компьютер старый и о телефоне снаружи не знает.
     }
 
-    /** Дома хватает кнопки «Разрешить». Снаружи опасное подтверждает владелец телефона. */
-    suspend fun agrees(): Boolean {
+    /** Дома хватает кнопки. Снаружи опасное подтверждает владелец телефона. */
+    suspend fun agrees(title: String = "Разрешить опасное действие"): Boolean {
         if (!on) return true
         val screen = screen ?: return false
-        return Lock.confirm(screen, "Разрешить опасное действие", "Компьютер выполнит его сразу")
+        return Lock.confirm(screen, title, "Компьютер сделает это сразу")
     }
 
     private fun ask(title: String, about: String, then: suspend (Computer) -> Unit) {

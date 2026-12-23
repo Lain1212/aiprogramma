@@ -1,6 +1,7 @@
 package app.localpc
 
 import app.localpc.data.Ears
+import app.localpc.data.Goal
 import app.localpc.data.Invite
 import app.localpc.data.Item.Answer
 import app.localpc.data.Item.Step
@@ -9,7 +10,9 @@ import app.localpc.data.Item.User
 import app.localpc.data.Item.Work
 import app.localpc.data.Mode
 import app.localpc.data.News
+import app.localpc.data.Offer
 import app.localpc.data.Order
+import app.localpc.data.Point
 import app.localpc.data.Verdict
 import app.localpc.data.broadcast
 import app.localpc.data.compareVersions
@@ -18,6 +21,7 @@ import app.localpc.ui.era
 import app.localpc.ui.fit
 import app.localpc.ui.loud
 import app.localpc.ui.plain
+import app.localpc.ui.progress
 import app.localpc.ui.qr
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
@@ -56,11 +60,36 @@ class WireTest {
     }
 
     @Test
+    fun theGoalAndTheOffersMayBeMissing() {
+        val news = wire.decodeFromString<News>(
+            """{"chat":{"id":"a","goal":{"text":"Собери отчёт","plan":[{"text":"начать","done":true},{"text":"посчитать"}],
+               "steps":3,"paused":true},"offers":[{"after":2,"task":"9","files":1,"done":false,"note":"","teach":true}]}}""",
+        )
+        assertEquals(Goal("Собери отчёт", listOf(Point("начать", true), Point("посчитать")), 3, true), news.chat?.goal)
+        assertEquals(listOf(Offer(2, "9", 1, teach = true)), news.chat?.offers)
+        val old = wire.decodeFromString<News>("""{"chat":{"id":"a","title":"Чай","doing":{"busy":false}},"from":0,"items":[]}""")
+        assertNull(old.chat?.goal)
+        assertEquals(emptyList<Offer>(), old.chat?.offers)
+    }
+
+    @Test
+    fun progressIsShort() {
+        val plan = listOf(Point("начать", true), Point("посчитать"))
+        assertEquals("1 из 2 · Шагов: 14", progress(Goal("", plan, 14)))
+        assertEquals("Шагов: 3", progress(Goal("", steps = 3)))
+        assertEquals("Прервалась · 1 из 2", progress(Goal("", plan, 14, true)))
+        assertEquals("Прервалась · Шагов: 3", progress(Goal("", steps = 3, paused = true)))
+        assertEquals("Прервалась", progress(Goal(paused = true)))
+    }
+
+    @Test
     fun ordersLookTheWayTheComputerExpects() {
         fun text(order: Order) = wire.encodeToString(Order.serializer(), order)
         assertEquals("""{"do":"decide","question":7,"answer":"deny"}""", text(Order.Decide(7, Verdict.Deny)))
         assertEquals("""{"do":"set","mode":"auto"}""", text(Order.Set(mode = Mode.Auto)))
         assertEquals("""{"do":"voice"}""", text(Order.Voice))
+        assertEquals("""{"do":"resume","chat":"a"}""", text(Order.Resume("a")))
+        assertEquals("""{"do":"undo","chat":"a","task":"5"}""", text(Order.Undo("a", "5")))
         assertEquals("""{"do":"send","chat":"","project":"","text":"а","images":[],"files":["1"]}""", text(Order.Send(text = "а", files = listOf("1"))))
     }
 

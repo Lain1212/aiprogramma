@@ -92,7 +92,7 @@ class Hands(
 )
 
 @Composable
-fun Feed(thread: Thread, hands: Hands, modifier: Modifier = Modifier) {
+fun Feed(thread: Thread, hands: Hands, free: Boolean, modifier: Modifier = Modifier) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var follow by remember(thread.head.id) { mutableStateOf(true) }
@@ -116,6 +116,7 @@ fun Feed(thread: Thread, hands: Hands, modifier: Modifier = Modifier) {
             items(thread.items.size, key = { it }) { index ->
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     thread.items[index].forEach { Piece(it, hands) }
+                    for (offer in thread.head.offers) if (offer.after == index) Offered(offer, hands.session, free)
                 }
             }
             item("doing") { Now(doing, hands.session) }
@@ -232,7 +233,7 @@ private fun Reply(item: Answer, session: Session) {
 }
 
 @Composable
-private fun Caret(open: Boolean) {
+internal fun Caret(open: Boolean) {
     val turn by animateFloatAsState(if (open) 90f else 0f, label = "caret")
     Glyph(Icons.CaretRight, 13.dp, shades.weak, modifier = Modifier.rotate(turn))
 }

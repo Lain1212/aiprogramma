@@ -1,7 +1,7 @@
 //! Что видит телефон.
 use super::wire::{
-    Ask, ChatRow, DiffLine, Doing, Door, Engine, Head, Hearing, Helper, Home, Item, Model, Offer,
-    Parcel, Power, Project, Skill,
+    Ask, ChatRow, DiffLine, Doing, Door, Engine, Goal, Head, Hearing, Helper, Home, Item, Model,
+    Offer, Parcel, Point, Power, Project, Skill,
 };
 use crate::{
     agent::{State, kinds},
@@ -139,6 +139,12 @@ fn doing(desk: &Desk, chat: &ChatThread) -> Doing {
     Doing { busy: true, text: story::activity(desk), helpers: helpers.collect(), ask, waiting }
 }
 
+fn goal(desk: &Desk, chat: &ChatThread) -> Option<Goal> {
+    let story::Goal { text, points, steps, paused, .. } = story::goal(desk, chat)?;
+    let plan = points.into_iter().map(|(text, done)| Point { text, done }).collect();
+    Some(Goal { text: clip(&text, LONGEST), plan, steps, paused })
+}
+
 /// Чат, готовый к отправке. Куски, которые не менялись, второй раз не готовятся.
 #[derive(Clone, Default)]
 pub struct Thread {
@@ -158,6 +164,7 @@ impl Thread {
             project: chat.project.clone(),
             pinned: chat.pinned,
             doing: doing(desk, chat),
+            goal: goal(desk, chat),
             offers: Vec::new(),
         };
         let mut next = Self::default();
