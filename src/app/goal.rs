@@ -17,8 +17,9 @@ impl App {
             ui.push_id(&id, |ui| shown(ui, &goal));
             if goal.paused {
                 ui.horizontal(|ui| {
-                    ui.label(theme::weak("Работа прервалась, но её можно продолжить с того же места."));
-                    resume = theme::second(ui, "Продолжить").clicked();
+                    let hint = "Помощник продолжит с того места, где остановился";
+                    resume = theme::second(ui, "Продолжить").on_hover_text(hint).clicked();
+                    theme::caption(ui, theme::weak("Работа прервалась"));
                 });
             }
         });
