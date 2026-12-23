@@ -305,10 +305,11 @@ impl Snapshot {
         } else {
             Vec::new()
         };
-        // element_token меняется при каждом осмотре и мешал бы сравнивать элементы.
+        // Первое меняется при каждом осмотре, второе от того, впереди ли окно. Сравнивать элементы они мешали бы.
         for element in &mut elements {
             if let Some(obj) = element.as_object_mut() {
                 obj.remove("element_token");
+                obj.remove("actions");
             }
         }
         let degraded =

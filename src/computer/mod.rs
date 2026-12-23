@@ -396,22 +396,8 @@ mod tests {
             });
             let other = others.max_by_key(|w| w["z_index"].as_i64()).context("другого окна нет")?;
             println!("Вперёд выходит {}", other["title"]);
-            let own = list.iter().find(|w| w["window_id"] == id).context("Блокнот пропал")?;
-            let view = json!({"pid":own["pid"],"window_id":id,"include_screenshot":false,"max_elements":1500});
-            let was = driver.call("get_window_state", view.clone())?;
             driver.call("bring_to_front", json!({"pid":other["pid"],"window_id":other["window_id"]}))?;
             ensure!(!Driver::front(id), "Блокнот остался впереди");
-            let now = driver.call("get_window_state", view)?;
-            for i in 0..40 {
-                let [was, now] = [&was, &now].map(|state| {
-                    let mut element = state["structuredContent"]["elements"][i].clone();
-                    element.as_object_mut().map(|fields| fields.remove("element_token"));
-                    element
-                });
-                if was != now {
-                    println!("РАЗНИЦА {i}\n  было  {was}\n  стало {now}");
-                }
-            }
         }
         let menu = choose(&saved, "menuitem \"file")?;
         crate::pointer::screen("notepad");

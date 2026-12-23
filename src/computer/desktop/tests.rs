@@ -568,6 +568,18 @@ fn stale_replaced_or_disabled_elements_do_not_click() {
 }
 
 #[test]
+fn an_element_stays_the_same_when_its_window_goes_back() {
+    let mut driver = TestDriver::new("");
+    driver.states[0]["elements"][1]["actions"] = json!(["invoke", "expand"]);
+    let mut desktop = driver.inspect();
+    driver.states[0]["elements"][1]["actions"] = json!(["expand"]);
+    let id = desktop.last.as_ref().unwrap().id.clone();
+    let cmd = action(json!({"op":"click","window_id":87,"snapshot_id":id,"element_index":13}));
+    assert!(!desktop.run(&mut driver, &cmd).unwrap().verified);
+    assert_eq!(driver.calls.iter().filter(|(name, _)| name == "click").count(), 1);
+}
+
+#[test]
 fn dispatches_single_atomic_inputs_but_does_not_claim_success_for_unchanged_ui() {
     for (name, cmd) in [
         ("click", json!({"op":"click","element_index":13})),
