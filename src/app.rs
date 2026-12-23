@@ -238,10 +238,10 @@ impl App {
 
     fn choose_model(&mut self, hub: &mut Hub, path: &Path) {
         hub.choose_model(path);
-        self.to_chat();
+        self.show_chat();
     }
 
-    fn to_chat(&mut self) {
+    fn show_chat(&mut self) {
         self.page = Page::Chat;
         self.focus = true;
     }
@@ -256,12 +256,12 @@ impl App {
 
     fn open_chat(&mut self, hub: &mut Hub, chat: ChatThread) {
         hub.open_chat(chat);
-        self.to_chat();
+        self.show_chat();
     }
 
     fn new_chat(&mut self, hub: &mut Hub, project: &str) {
         hub.new_chat(project);
-        self.to_chat();
+        self.show_chat();
     }
 
     /// Windows не сообщает о вставке, если в буфере только картинка: приходит
@@ -315,7 +315,7 @@ impl App {
     pub fn frame(&mut self, hub: &mut Hub, ctx: &egui::Context) {
         self.picked(hub);
         match hub.place.take() {
-            Some(Place::Chat) => self.to_chat(),
+            Some(Place::Chat) => self.show_chat(),
             Some(Place::Voice) => {
                 self.open_settings(hub);
                 self.tab = Tab::Voice;
