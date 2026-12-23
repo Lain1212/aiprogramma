@@ -49,7 +49,6 @@ fn slip(name: &str, word: &str) -> bool {
         && !left.iter().chain(right).any(|c| c.is_numeric())
 }
 
-/// Перемешала несколько букв длинного имени, но узнать его ещё можно.
 fn mangled(name: &str, word: &str) -> bool {
     let (a, b): (Vec<char>, Vec<char>) = (name.chars().collect(), word.chars().collect());
     let tail = a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count();
@@ -57,7 +56,6 @@ fn mangled(name: &str, word: &str) -> bool {
     if digits || !capital(word) || a.len() < 6 || a.len().abs_diff(b.len()) > 1 || tail < 2 {
         return false;
     }
-    // Сколько букв стоят в том же порядке.
     let mut row = vec![0; b.len() + 1];
     for x in &a {
         let mut corner = 0;
@@ -89,7 +87,6 @@ pub fn restore(messages: &[ChatMessage], arguments: &str) -> Option<String> {
         .collect();
     let (mut fixed, mut done) = (String::new(), 0);
     let written = words(arguments, true);
-    // Рядом с верным именем похожее слово, скорее всего, написано нарочно.
     let right = |name: &str| written.iter().any(|(_, word)| *word == name);
     for &(at, word) in &written {
         if seen.contains(word) {

@@ -11,7 +11,6 @@ pub enum Side {
     New,
 }
 
-/// Что поменялось в тексте, строка за строкой.
 #[derive(Debug, Default)]
 pub struct Diff {
     lines: Vec<(Side, String)>,
@@ -43,7 +42,6 @@ impl Diff {
         self.lines[from..to].iter().any(|(side, _)| *side != Side::Same)
     }
 
-    /// Изменённые строки и немного вокруг них. Пропуск между кусками — `None`.
     pub fn rows(&self) -> Vec<Option<(Side, &str)>> {
         let mut rows = Vec::new();
         let mut last = None;

@@ -1,4 +1,3 @@
-//! Снимок всего экрана без драйвера и без участия модели.
 use anyhow::Result;
 
 #[cfg(windows)]
@@ -7,7 +6,6 @@ pub fn screen() -> Result<Vec<u8>> {
     use std::ptr::null_mut;
     use windows_sys::Win32::{Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 
-    // SAFETY: контексты и картинка создаются и освобождаются здесь же, буфер рассчитан на width × height точек.
     let (width, height, mut pixels) = unsafe {
         let [left, top, width, height] =
             [SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN]

@@ -71,7 +71,6 @@ import com.google.zxing.qrcode.QRCodeReader
 import java.util.concurrent.Executors
 import androidx.compose.ui.geometry.Size as Area
 
-/** Первый запуск: телефон ещё не знает своего компьютера. */
 @Composable
 fun Welcome(session: Session, view: View) {
     val context = LocalContext.current

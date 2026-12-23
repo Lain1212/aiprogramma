@@ -21,7 +21,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Держит связь, пока помощник работает, а телефон в кармане. */
 class Watcher : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var watch: Job? = null
@@ -54,7 +53,6 @@ class Watcher : Service() {
         var last: Task? = session.task.value
         session.task.distinctUntilChangedBy { listOf(it?.chat, it?.text, it?.ask?.id) }.collectLatest { task ->
             if (task == null) {
-                // Ответ может прийти на миг позже, чем весть о том, что работа закончена.
                 delay(700)
                 last?.let { Notices.done(this, it, session.outcome(it.chat)) }
                 lost.cancel()
@@ -74,7 +72,6 @@ class Watcher : Service() {
         }
     }
 
-    /** После дела из расписания компьютер может выключиться. Пока это можно отменить, связь нужна. */
     private suspend fun linger(session: Session) {
         val leaving = session.view.value.home?.leaving ?: return
         Notices.leaving(this, leaving)
@@ -93,7 +90,6 @@ class Watcher : Service() {
     override fun onDestroy() = scope.cancel()
 
     companion object {
-        /** Можно вызывать, только пока приложение ещё на экране или только что с него ушло. */
         fun start(context: Context) = runCatching {
             ContextCompat.startForegroundService(context, Intent(context, Watcher::class.java))
         }
@@ -104,7 +100,6 @@ class Watcher : Service() {
     }
 }
 
-/** Ответ на вопрос прямо из уведомления. */
 class Reply : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val verdict = Verdict.entries.find { it.name == intent.getStringExtra(VERDICT) } ?: return
@@ -119,7 +114,6 @@ class Reply : BroadcastReceiver() {
     }
 }
 
-/** «Не надо» в уведомлении о выключении компьютера. */
 class Stay : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         (context.applicationContext as LocalPc).session.stay()

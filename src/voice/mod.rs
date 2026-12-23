@@ -95,7 +95,6 @@ impl Shared {
     fn engine(&self) -> Result<Arc<Engine>> {
         let mut slot = self.engine.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(engine) = slot.as_mut() {
-            // Живость видна только владельцу, а пока идёт запрос, движок точно жив.
             if Arc::get_mut(engine).is_none_or(Engine::alive) {
                 return Ok(engine.clone());
             }
@@ -213,7 +212,6 @@ impl Voice {
         self.shared.queue(&self.lines, Line::Over);
     }
 
-    /// Разбирает готовую запись: например, сделанную на телефоне.
     pub fn ears(&self) -> impl Fn(&[i16]) -> Result<String> + Send + Sync + 'static {
         let shared = self.shared.clone();
         move |samples| {
@@ -476,7 +474,6 @@ mod tests {
         assert!(matches!(news.last(), Some(News::Said)), "{news:?}");
     }
 
-    /// Нужна сеть, а для второй половины ещё и виртуальная звуковая карта.
     #[cfg(windows)]
     #[test]
     #[ignore]

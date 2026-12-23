@@ -1,4 +1,3 @@
-//! Подставной сервер MCP. Один и тот же разговор идёт через ввод и вывод и по HTTP.
 use super::{book::Known, client::Era};
 use serde_json::{Value, json};
 use std::{
@@ -8,7 +7,6 @@ use std::{
     thread,
 };
 
-/// Точка на белом: самая маленькая картинка PNG.
 const DOT: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 pub const KEY: &str = "sk-very-secret";
 
@@ -16,11 +14,8 @@ pub const KEY: &str = "sk-very-secret";
 pub struct Fake {
     pub modern: bool,
     pub calls: usize,
-    /// Сколько ещё инструментов показать, чтобы проверить большой сервер.
     pub extra: usize,
-    /// Показать инструмент, понятный настоящей модели.
     pub scene: bool,
-    /// Что сделал клиент: познакомился, ответил на проверку связи, отменил вызов.
     pub log: Vec<String>,
     grown: bool,
     session: usize,
@@ -39,7 +34,6 @@ fn cube() -> Value {
             "position":{"anyOf":[{"type":"array","items":{"type":"number"}},{"type":"null"}],"description":"x, y, z"}}}})
 }
 
-/// То, что запомнили бы о сервере с такими инструментами.
 pub fn known(tools: &[Value]) -> Known {
     Known { era: Era::Legacy, tools: tools.to_vec() }
 }
@@ -121,7 +115,6 @@ impl Fake {
     }
 }
 
-/// Настройки, с которыми эта же программа с тестами запускается как сервер.
 pub fn program(modern: bool) -> Value {
     let exe = std::env::current_exe().unwrap();
     json!({"command":exe,"args":["mcp::fixture::serve","--exact","--ignored","--nocapture"],
@@ -171,7 +164,6 @@ impl Site {
         json!({"type":"http","url":self.address,"headers":{"Authorization":format!("Bearer {key}")}})
     }
 
-    /// Как будто сервер перезапустили: прежняя сессия ему незнакома.
     pub fn forget(&self) {
         self.fake().session += 1;
     }
@@ -229,7 +221,6 @@ impl Site {
         }
         if method == "tools/call" {
             fake.log.push(format!("named {named}"));
-            // Ответ потоком, а перед ним сервер проверяет связь.
             let mut events = String::from(": жду\n\n");
             let check = json!({"jsonrpc":"2.0","id":"check","method":"ping"});
             for event in (!fake.modern).then_some(&check).into_iter().chain(&replies) {

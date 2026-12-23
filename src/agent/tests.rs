@@ -81,7 +81,6 @@ impl Bench {
         f(&mut self.agent, &mut self.chat, &env)
     }
 
-    /// Ждёт, пока помощник узнает о чужом инструменте.
     fn learn(&mut self, tool: &str) {
         let start = Instant::now();
         while self.agent.offer.get(tool).is_none() {
@@ -137,7 +136,6 @@ impl Bench {
         panic!("нет запроса, состояние {:?}", self.agent.state)
     }
 
-    /// Команду сначала разбирает судья, вопрос появляется не сразу.
     fn question(&mut self) -> Question {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(60) {
@@ -253,7 +251,6 @@ fn a_whole_task_is_undone_by_words() {
     b.next_request();
     b.call("move_path", json!({"from":"a.txt","to":"b/a.txt"}));
     b.next_request();
-    // Дополнение не начинает новую задачу.
     b.with(|a, c, e| a.add(c, e, "и new.txt", Vec::new()));
     b.next_request();
     b.out.send(Event::Done(Err(Failure::Stopped)));
@@ -1043,7 +1040,6 @@ fn past_talks_do_not_leave_unasked() {
     assert!(asks(&b, "Этого адреса"), "{:?}", b.agent.state);
     b.with(|a, c, e| a.decide(c, e, Decision::Deny));
 
-    // Чужое окно могло подсказать, что выведать.
     let (computer, asked, done) = Computer::fake();
     b.agent.computer = computer;
     b.say("Что на экране?");
@@ -1321,7 +1317,6 @@ fn settings_change_what_the_model_is_told() {
     assert!(b.results().iter().all(|(o, text)| *o == Outcome::Failed && text.contains("в настройках")));
 }
 
-/// Помощник, к которому подключён подставной сервер.
 fn connected(mode: Mode, extra: usize) -> (Bench, Site) {
     let mut b = Bench::new(mode);
     let site = Site::open(false);
@@ -1805,7 +1800,6 @@ mod commands {
         assert!(b.question().danger.is_some());
     }
 
-    /// Возврат помнит, каким помощник оставил файл, а отметки клетки содержимого не меняют.
     #[test]
     fn a_task_with_caged_commands_can_be_undone() {
         let mut b = Bench::new(Mode::Auto);

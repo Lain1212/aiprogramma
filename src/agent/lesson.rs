@@ -1,4 +1,3 @@
-//! «Запомни, как это делать»: навык из слов модели и вызовов, которые сработали.
 use super::{
     Env,
     clean::clean,
@@ -15,11 +14,9 @@ use anyhow::{Result, ensure};
 use serde_json::Value;
 use std::path::Path;
 
-/// Сколько знаков отводится словам модели, одному скрипту и всем вызовам вместе.
 const STEPS: usize = 5_000;
 const SCRIPT: usize = 2_500;
 const CALLS: usize = 4_000;
-/// Столько задач назад ищется то, что просят запомнить: между ними могло быть просто «спасибо».
 const BACK: usize = 5;
 const SCRIPTS: [&str; 12] =
     ["bas", "bat", "cmd", "js", "ps1", "py", "rb", "sh", "sql", "ts", "vba", "vbs"];
@@ -29,7 +26,6 @@ const WORKED: &str = "## Что сработало";
 pub struct Lesson {
     pub name: String,
     pub recipe: Recipe,
-    /// Прежний навык с тем же именем.
     pub old: Option<Recipe>,
 }
 
@@ -37,7 +33,6 @@ pub fn shown(recipe: &Recipe) -> String {
     format!("Когда применять: {}\n\n{}", recipe.about, recipe.text)
 }
 
-/// Дополняет слова модели проверенными вызовами. Получается ровно то, что увидит пользователь.
 pub(super) fn compose(draft: Lesson, chat: &ChatThread, env: &Env) -> Result<Tool> {
     let name = plugins::slug(&draft.name);
     ensure!(!name.is_empty(), "Назови навык словами, например: отчёт за неделю");
@@ -86,7 +81,6 @@ fn proofs(messages: &[ChatMessage]) -> Vec<String> {
     Vec::new()
 }
 
-/// Последние удачные вызовы задачи. Первые попытки, если места мало, не так важны.
 fn worked(messages: &[ChatMessage]) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     let mut room = CALLS;
@@ -112,13 +106,11 @@ fn done(messages: &[ChatMessage]) -> impl DoubleEndedIterator<Item = (&ToolCall,
     })
 }
 
-/// Есть ли в задаче чему учиться.
 pub fn worthy(messages: &[ChatMessage]) -> bool {
     let learned = done(messages).any(|(call, _)| call.name == LEARN);
     !learned && done(messages).filter(|(call, title)| proof(call, title).is_some()).count() > 1
 }
 
-/// Как этот вызов записать в навык. `None` — повторять его незачем.
 fn proof(call: &ToolCall, title: &str) -> Option<String> {
     let arguments: Value = serde_json::from_str(&call.arguments).unwrap_or_default();
     let text = |key: &str| arguments[key].as_str().unwrap_or_default().trim();
@@ -142,7 +134,6 @@ fn proof(call: &ToolCall, title: &str) -> Option<String> {
         "open_app" => one([text("path"), text("name")].into_iter().find(|given| !given.is_empty()).unwrap_or_default()),
         "window" => one(&format!("{} {}", text("do"), text("name"))),
         "press_key" => one(text("key")),
-        // Что именно вводили, бывает личным.
         "type_text" => one("свой текст"),
         BROWSER => match text("do") {
             "open" => one(&format!("open {}", text("text"))),

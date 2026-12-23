@@ -50,7 +50,6 @@ pub enum Look {
 #[serde(default)]
 pub struct AppSettings {
     pub model_path: String,
-    /// Файлы моделей, которые пользователь показал сам. Они лежат вне папки приложения.
     pub models: Vec<String>,
     pub llama_server_path: String,
     pub mmproj: String,
@@ -59,7 +58,6 @@ pub struct AppSettings {
     pub mode: Mode,
     pub think: bool,
     pub web: bool,
-    /// Искать в прошлых чатах, когда о них зашла речь.
     pub recall: bool,
     pub show_thinking: bool,
     pub workspace: String,
@@ -79,16 +77,11 @@ pub struct AppSettings {
     pub zoom: u32,
     pub stats: bool,
     pub flash: bool,
-    /// Строка поверх любой программы.
     pub line: bool,
-    /// Работать и тогда, когда окно закрыто.
     pub stay: bool,
-    /// Уже рассказали, где искать программу без окна.
     pub stay_told: bool,
     pub phone: bool,
-    /// Пускать привязанный телефон и через интернет.
     pub away: bool,
-    /// Свой ретранслятор для этого. Пусто — общие серверы iroh.
     pub relay: String,
     pub voice: VoiceSettings,
 }
@@ -220,28 +213,20 @@ pub struct ToolResult {
     pub observation: bool,
 }
 
-/// Сообщение отправил не человек, а расписание.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Planned {
     Task,
-    /// Проверка, которая повторяется, пока не случится то, чего ждут.
     Check,
-    /// Напоминание: его дописало само приложение.
     Note,
 }
 
-/// Почему модель больше не видит это сообщение.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Aside {
-    /// Хотела закончить, хотя сделано не всё.
     Early,
-    /// Путь, который не привёл к цели.
     Failed,
-    /// Важное, что она выписала перед сжатием переписки. Сам текст лежит в `thinking`.
     Notes,
-    /// Пришло, пока работа стояла, и к ней не относится.
     Apart,
 }
 
@@ -269,17 +254,14 @@ pub struct ChatMessage {
     pub amid: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub spoken: bool,
-    /// Спросили из строки поверх чужой программы.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quick: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planned: Option<Planned>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
-    /// Команда только смотрела, возвращать после неё нечего.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub looked: bool,
-    /// Приписка приложения для модели, пользователю её не показывают.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hint: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -330,21 +312,15 @@ pub struct Window {
     pub start: usize,
     pub brief: usize,
     pub steps: usize,
-    /// Где лежит выписка, которую видит модель.
     pub notes: usize,
-    /// Результаты до этого места не поместились и урезаны посередине.
     pub cut: usize,
 }
 
-/// Как идёт задача чата.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Goal {
-    /// Начата и не закончена. Если помощник ею не занят, значит, её прервали.
     pub open: bool,
-    /// Закончена, но не достигнута: об этом сказано в ответе.
     pub missed: bool,
-    /// Сколько секунд помощник над ней работал.
     pub spent: f32,
 }
 
@@ -438,7 +414,6 @@ impl ChatThread {
 }
 
 pub struct AppStore {
-    /// Какими были файлы до каждой задачи.
     pub journal: Journal,
     root: PathBuf,
     pictures: Vec<PathBuf>,
@@ -455,7 +430,6 @@ impl AppStore {
         Ok(Self { journal: Journal::new(root.join("undo")), root, pictures: Vec::new() })
     }
 
-    /// Навыки, которым помощника научил сам пользователь.
     pub fn skills(&self) -> PathBuf {
         self.root.join("skills")
     }

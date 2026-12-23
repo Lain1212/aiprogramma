@@ -19,7 +19,6 @@ const TEAS: [(&str, &str, u32); 6] = [
 pub struct Site {
     pub address: String,
     pub cart: Arc<Mutex<Vec<String>>>,
-    /// Что отправили через форму.
     pub saved: Arc<Mutex<Vec<String>>>,
 }
 
@@ -135,7 +134,6 @@ impl Site {
             (_, "/") => html(self.shop("Популярное", |tea| tea.2 < 380)),
             (_, "/search") => {
                 let query = value(&ask.query, "q").to_lowercase();
-                // Как в настоящих магазинах, окончания слов не важны.
                 let stem = |word: &str| word.chars().take(4).collect::<String>();
                 html(self.shop("Поиск", |tea| query.split_whitespace().all(|word| tea.1.to_lowercase().contains(&stem(word)))))
             }

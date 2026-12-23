@@ -1,4 +1,3 @@
-//! Строка поверх любой программы: спросить о выделенном, не открывая окно.
 use super::{Hub, Kind, Place};
 use crate::{
     agent::Decision,
@@ -11,7 +10,6 @@ use crate::{
 pub struct Line {
     pub text: String,
     pub grabbed: Grabbed,
-    /// Чат, где отвечает помощник. Пусто, пока ничего не спросили.
     pub chat: Option<String>,
     pub trouble: Option<String>,
 }
@@ -28,11 +26,9 @@ fn question(ask: &str, grabbed: &Grabbed) -> String {
 }
 
 impl Hub {
-    /// Нажали клавиши строки. Второе нажатие её убирает.
     pub(super) fn call_line(&mut self, grabbed: Grabbed) {
         if self.line.take().is_none() {
             self.line = Some(Line { grabbed, ..Line::default() });
-            // Пока пишут вопрос, модель успеет включиться.
             self.desk.start_model();
             self.front.ask(Wish::Line);
         }
@@ -64,7 +60,6 @@ impl Hub {
         chat.is_some_and(|chat| self.desk.working_on(chat))
     }
 
-    /// Последнее, что ответил помощник в строке.
     pub fn line_answer(&self) -> Option<&ChatMessage> {
         let chat = self.desk.chat(self.line.as_ref()?.chat.as_deref()?)?;
         chat.messages.last().filter(|last| last.role == Role::Assistant)
@@ -86,7 +81,6 @@ impl Hub {
         self.line = None;
     }
 
-    /// Ставит ответ на место выделенного.
     pub fn paste_line(&mut self) {
         let Some(text) = self.line_answer().map(|answer| answer.content.trim().to_owned()) else { return };
         let Some(line) = self.line.take() else { return };
@@ -94,7 +88,6 @@ impl Hub {
         self.jobs.start(Kind::Paste, move |_, _| grab::paste(window, &text).map(|()| None));
     }
 
-    /// Продолжает разговор в большом окне.
     pub fn expand_line(&mut self) {
         let Some(line) = self.line.take() else { return };
         match line.chat {

@@ -38,7 +38,6 @@ pub fn downloads() -> PathBuf {
     folder(Folder::Downloads, "Downloads")
 }
 
-/// Папку могли перенести на другой диск или в OneDrive, поэтому о ней спрашивают систему.
 fn folder(folder: Folder, usual: &str) -> PathBuf {
     let found = platform::folder(folder).or_else(|| Some(home().join(usual)));
     found.filter(|path| path.is_dir()).unwrap_or_else(home)
@@ -70,7 +69,6 @@ pub fn plugins() -> PathBuf {
 pub fn browser() -> PathBuf {
     root().join("Browser")
 }
-/// Кэши программ, которые помощник запускает с урезанными правами.
 pub fn cage() -> PathBuf {
     root().join("Cage")
 }

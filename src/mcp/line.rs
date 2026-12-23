@@ -1,4 +1,3 @@
-//! Настройки, данные командой: `npx -y пакет`, `ИМЯ=значение uvx пакет`, `claude mcp add имя -- npx пакет`.
 use serde_json::{Map, Value, json};
 
 const RUNNERS: [&str; 19] = [
@@ -8,7 +7,6 @@ const RUNNERS: [&str; 19] = [
 const ENDINGS: [&str; 3] = [".exe", ".cmd", ".bat"];
 const PROGRAMS: [&str; 5] = ["claude", "codex", "gemini", "qwen", "copilot"];
 
-/// Имя сервера, если оно названо, и его настройки. `None`, если это не команда.
 pub fn read(text: &str) -> Option<(String, Value)> {
     let whole = text.replace("\\\n", " ").replace("`\n", " ").replace("^\n", " ");
     let line = whole.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with(['#', '`']))?;
@@ -39,7 +37,6 @@ struct Found {
 }
 
 impl Found {
-    /// Слова после `mcp add`: у разных программ порядок свой, но смысл ключей один.
     fn added(&mut self, words: &[String]) {
         let mut rest = words;
         while let [word, next @ ..] = rest {
@@ -103,7 +100,6 @@ fn pair(word: &str, sign: char) -> Option<(String, Value)> {
     (plain && !name.starts_with('-') && !value.starts_with("//")).then(|| (name.to_owned(), json!(value.trim())))
 }
 
-/// Делит строку на слова, как командная строка. Косая черта — часть пути Windows, а не особый знак.
 fn words(line: &str) -> Vec<String> {
     let (mut all, mut word, mut quote, mut begun) = (Vec::new(), String::new(), None, false);
     let mut chars = line.chars().peekable();

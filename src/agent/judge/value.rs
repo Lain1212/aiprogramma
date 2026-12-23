@@ -1,20 +1,13 @@
-//! Значения внутри команды. Неизвестный кусок строки заменён знаком-пропуском.
 use std::path::{Path, PathBuf};
 
-/// Число или имя без косой черты.
 pub const NAME: char = '\u{1}';
-/// Путь вглубь папки, без выхода наверх.
 pub const BELOW: char = '\u{2}';
-/// Что угодно.
 pub const ANY: char = '\u{3}';
-/// Что угодно, полученное из интернета.
 pub const WEB: char = '\u{4}';
-/// Блок кода, который уже разобран.
 pub const CODE: char = '\u{5}';
 
 const MANY: usize = 64;
 
-/// Все возможные строки. Для списка это его части, для ветвления варианты.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Value {
     pub items: Vec<String>,
@@ -41,7 +34,6 @@ impl Value {
         self
     }
 
-    /// Пропуск для результата, о котором известно только, из чего он сделан.
     pub fn unknown(&self) -> char {
         if self.has(WEB) { WEB } else { ANY }
     }
@@ -50,7 +42,6 @@ impl Value {
         self.items.iter().any(|item| item.contains(hole))
     }
 
-    /// Единственная строка без пропусков.
     pub fn known(&self) -> Option<&str> {
         match self.items.as_slice() {
             [item] if !holed(item) => Some(item),
@@ -68,7 +59,6 @@ impl Value {
         *self = std::mem::take(self).short();
     }
 
-    /// Варианты из двух веток.
     pub fn or(mut self, other: &Self) -> Self {
         self.items.extend(other.items.iter().filter(|item| !self.items.contains(item)).cloned().collect::<Vec<_>>());
         self.list |= other.list;
@@ -79,9 +69,7 @@ impl Value {
         Self { items: self.items.iter().map(|item| f(item)).collect(), list: self.list }
     }
 
-    /// Все сочетания двух значений.
     pub fn with(&self, other: &Self, f: impl Fn(&str, &str) -> String) -> Self {
-        // Пустое значение в строке — пустое место.
         let empty = [String::new()];
         let side = |value: &'_ Self| if value.items.is_empty() { empty.to_vec() } else { value.items.clone() };
         let (left, right) = (side(self), side(other));
@@ -99,7 +87,6 @@ pub fn holed(text: &str) -> bool {
     text.contains([NAME, BELOW, ANY, WEB, CODE])
 }
 
-/// Имя без косой черты и двоеточия: такой кусок не уведёт путь в другую папку.
 pub fn leaf(text: &str) -> bool {
     !text.contains(['\\', '/', ':', BELOW, ANY, WEB]) && text != ".."
 }
@@ -107,7 +94,6 @@ pub fn leaf(text: &str) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spot {
     pub path: PathBuf,
-    /// Маска или пусто. С маской речь о том, что лежит внутри папки `path`.
     pub mask: String,
 }
 
@@ -116,12 +102,10 @@ pub enum Place {
     File(Spot),
     Share(String),
     Registry(String),
-    /// Переменные, сертификаты и прочее, что PowerShell показывает как папки.
     Other,
     Unknown,
 }
 
-/// Куда ведёт путь, если считать от папки `dir`. `literal` — звёздочки и скобки обычные знаки.
 pub fn place(text: &str, dir: Option<&Path>, literal: bool) -> Place {
     let text = text.trim().replace('/', "\\");
     if let Some((provider, rest)) = text.split_once("::") {
@@ -197,7 +181,6 @@ fn walk(base: &str, rest: &str, literal: bool) -> Place {
                     parts.pop();
                 }
             }
-            // Windows не различает имена с точкой на конце, а после двоеточия идёт имя потока внутри файла.
             name => parts.push(name.split(':').next().unwrap_or(name).trim_end_matches(['.', ' '])),
         }
     }
@@ -211,7 +194,6 @@ fn whole(parts: &[&str]) -> PathBuf {
 }
 
 impl Spot {
-    /// Тот же путь строкой, чтобы команда могла передать его дальше.
     pub fn text(&self) -> String {
         let path = self.path.to_string_lossy();
         if self.mask.is_empty() { path.into_owned() } else { below(&path, &self.mask) }
@@ -222,17 +204,14 @@ pub fn below(folder: &str, name: &str) -> String {
     format!("{}\\{}", folder.trim_end_matches(['\\', '/']), name.trim_start_matches(['\\', '/']))
 }
 
-/// Папка, в которой лежит путь.
 pub fn parent(text: &str) -> String {
     match text.trim_end_matches(['\\', '/']).rsplit_once(['\\', '/']) {
-        // Пропуск мог стоять за любую глубину, выше его папки это не поднимется.
         Some((up, last)) if last.contains(BELOW) => below(up, &BELOW.to_string()),
         Some((up, last)) if !holed(last) || leaf(last) => up.to_owned(),
         _ => ANY.into(),
     }
 }
 
-/// Последнее имя пути.
 pub fn last(text: &str) -> String {
     let name = text.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or("");
     match () {
@@ -242,7 +221,6 @@ pub fn last(text: &str) -> String {
     }
 }
 
-/// Замена в строке, если точно видно, что она не заденет известную часть пути.
 pub fn replaced(text: &str, what: &str, with: &str) -> String {
     let unknown = || if text.contains(WEB) { WEB.into() } else { ANY.into() };
     let plain = what.trim_end_matches('$').replace("\\.", ".");

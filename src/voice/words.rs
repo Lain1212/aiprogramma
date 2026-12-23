@@ -185,7 +185,6 @@ pub fn addressed(text: &str, name: &str) -> Option<String> {
     None
 }
 
-// Распознавание пишет имя то «Джарвис», то «Jarvis», поэтому сравнивается звучание.
 fn sound(word: &str) -> String {
     let mut out = String::new();
     for c in word.to_lowercase().chars() {

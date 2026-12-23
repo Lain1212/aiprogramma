@@ -47,7 +47,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
-/** Чужое приложение, которое отдаёт свои файлы. Одни честно, другие как попало. */
 class Outsider : ContentProvider() {
     private var asked = 0
 
@@ -128,7 +127,6 @@ class FilesTest {
             assertEquals("_.._shared_prefs_отчёт.pdf", shelf.look(uri).name)
             shelf.open(uri) { source ->
                 assertEquals(path, Outsider.BYTES.size.toLong(), source.size)
-                // Вторая попытка после обрыва начинает сначала.
                 repeat(2) { assertArrayEquals(Outsider.BYTES, source.open().use { it.readBytes() }) }
             }
         }
@@ -221,7 +219,6 @@ class FilesTest {
         val carrier = Carrier(app.session, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
         val parcels = Parcels(app.session, Shelf(app), carrier)
         val place = "content://other.app/place".toUri()
-        // Компьютера нет, поэтому файл ждёт связи, и его застаёт пауза.
         parcels.save(Parcel("1", "а.pdf", 5), place)
         val first = parcels.taken.single()
         assertTrue(first.trip is Trip.Going)
@@ -277,7 +274,6 @@ class FilesTest {
         assertEquals("он сказал\n\"привет\"" to emptyList<String>(), parted("он сказал\n\"привет\""))
     }
 
-    /** Даёт отработать и главному потоку, и тем, кто читает файлы. */
     private fun settle(ready: () -> Boolean = { true }) {
         repeat(200) {
             shadowOf(Looper.getMainLooper()).idle()

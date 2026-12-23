@@ -31,10 +31,8 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
 import kotlin.coroutines.resumeWithException
 
-/** Компьютер понял просьбу и отказал. Причина написана для человека. */
 class Refused(message: String) : Exception(message)
 
-/** Телефон отвязали. */
 class Stranger : Exception("Этот телефон больше не привязан к компьютеру")
 
 private val JSON = "application/json".toMediaType()
@@ -44,7 +42,6 @@ fun fingerprint(certificate: ByteArray): String =
     Base64.getUrlEncoder().withoutPadding()
         .encodeToString(MessageDigest.getInstance("SHA-256").digest(certificate))
 
-/** Верит только одному компьютеру: тому, чей отпечаток был в QR-коде. */
 private class OnlyThis(private val print: String) : X509TrustManager {
     override fun checkClientTrusted(chain: Array<out X509Certificate>?, type: String?) =
         throw CertificateException("Сюда не подключаются")
@@ -62,7 +59,6 @@ internal fun client(print: String, sockets: SocketFactory?): OkHttpClient {
     val context = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
     return OkHttpClient.Builder()
         .sslSocketFactory(context.socketFactory, trust)
-        // Компьютер узнают по отпечатку, а адрес в домашней сети меняется.
         .hostnameVerifier { _, _ -> true }
         .protocols(listOf(Protocol.HTTP_1_1))
         .proxy(java.net.Proxy.NO_PROXY)
@@ -74,12 +70,9 @@ internal fun client(print: String, sockets: SocketFactory?): OkHttpClient {
         .build()
 }
 
-/** Прямая связь с компьютером. */
 class Line(val host: String, val port: Int, private val http: OkHttpClient, private val key: String) {
-    // Пока компьютер молчит, он всё равно подаёт голос каждые четыре секунды.
     private val attentive = http.newBuilder().readTimeout(Duration.ofSeconds(13)).build()
 
-    // Большой файл записывается на диск не сразу. Отдельная очередь не задерживает остальные просьбы.
     private val patient by lazy {
         val queue = Dispatcher().apply { maxRequestsPerHost = 2 }
         http.newBuilder().dispatcher(queue).readTimeout(Duration.ofMinutes(3)).build()
@@ -109,7 +102,6 @@ class Line(val host: String, val port: Int, private val http: OkHttpClient, priv
     private suspend inline fun <reified T> post(path: String, body: RequestBody): T =
         ask(request(path, body = body)) { wire.decodeFromString<T>(it.body.string()) }
 
-    /** Отвечает ли по этому адресу наш компьютер. */
     suspend fun alive(): Boolean = try {
         ask(request("/image/")) {}
         true
@@ -124,7 +116,6 @@ class Line(val host: String, val port: Int, private val http: OkHttpClient, priv
     internal suspend fun pair(code: String, name: String): Welcome =
         post("/pair", wire.encodeToString(Knock(code, name)).toRequestBody(JSON))
 
-    /** Говорит, под каким именем телефон придёт не из дома. Пустое имя это отменяет. */
     suspend fun introduce(name: String) {
         post<Away>("/away", wire.encodeToString(Away(name)).toRequestBody(JSON))
     }
@@ -142,20 +133,16 @@ class Line(val host: String, val port: Int, private val http: OkHttpClient, priv
 
     suspend fun screen(): ByteArray = ask(request("/screen")) { it.body.bytes() }
 
-    /** Отправляет файл и возвращает номер, под которым он ждёт на компьютере. */
     suspend fun send(name: String, source: Source, moved: (Float) -> Unit): String {
         val request = request("/file", "name" to name, body = Pour(source, moved)).newBuilder()
-            // Если файл не поместится, компьютер откажет сразу, а не после последнего байта.
             .header("Expect", "100-continue")
             .build()
         return ask(request, patient) { wire.decodeFromString<Kept>(it.body.string()).name }
     }
 
-    /** Забирает файл, который предложил компьютер. */
     suspend fun <T> fetch(parcel: String, take: (InputStream, Long) -> T): T =
         ask(request("/parcel/$parcel"), patient) { take(it.body.byteStream(), it.body.contentLength()) }
 
-    /** Новости компьютера и одного чата, пока их слушают. [open] — приложение на экране, а не в кармане. */
     fun live(chat: String, open: Boolean): Flow<News> = callbackFlow {
         val call = attentive.newCall(request("/live", "chat" to chat, "open" to if (open) "1" else "0"))
         launch(Dispatchers.IO) {

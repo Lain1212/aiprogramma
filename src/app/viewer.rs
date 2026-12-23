@@ -9,7 +9,6 @@ use egui::{
 use egui_phosphor::regular as icon;
 use std::path::{Path, PathBuf};
 
-/// Просмотр картинки поверх чата.
 pub(super) struct Viewer {
     pictures: Vec<PathBuf>,
     at: usize,
@@ -119,7 +118,6 @@ impl Viewer {
         Ok(())
     }
 
-    /// Возвращает true, если нажали мимо картинки.
     fn picture(&mut self, ui: &Ui, room: Rect, response: &Response, scale: f32) -> bool {
         let Some((_, texture)) = &self.shown else { return true };
         let size = texture.size_vec2();

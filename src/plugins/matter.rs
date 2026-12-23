@@ -7,7 +7,6 @@ const NAME: usize = 64;
 pub struct Matter<'a> {
     pub name: String,
     pub about: String,
-    /// Навык записал сам помощник.
     pub own: bool,
     pub body: &'a str,
 }

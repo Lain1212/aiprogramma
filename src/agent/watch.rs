@@ -45,7 +45,6 @@ impl Watch {
             self.stale = self.stale.saturating_sub(2);
             return Advice::Go;
         }
-        // Похожие отзывы или счета состоят из одних и тех же слов, но читать их всё равно нужно.
         let unseen = place(call).is_some_and(|at| self.places.insert(at));
         if unseen && call.name == "read_file" {
             self.stale = self.stale.saturating_sub(1);
@@ -75,31 +74,26 @@ impl Watch {
         }
     }
 
-    /// Последний шаг ничего нового не показал.
     pub fn old(&self) -> bool {
         self.old
     }
 
-    /// Начинает счёт заново. Что уже видели, помнит.
     pub fn restart(&mut self) {
         (self.stale, self.looks) = (0, 0);
         self.last.clear();
     }
 }
 
-/// Отпечаток вызова вместе с ответом: хранить сами тексты долгой задачи было бы накладно.
 pub fn mark(call: &ToolCall, result: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     (&call.name, &call.arguments, result).hash(&mut hasher);
     hasher.finish()
 }
 
-/// То же, но без чисел в ответе: «Корзина (46)» после «Корзина (45)» — ещё не новость.
 pub fn worded(call: &ToolCall, result: &str) -> u64 {
     mark(call, &result.replace(|c: char| c.is_ascii_digit(), ""))
 }
 
-/// Куда смотрит вызов, если это видно из него самого.
 fn place(call: &ToolCall) -> Option<String> {
     let key = match call.name.as_str() {
         "read_file" | "list_files" => "path",
@@ -207,7 +201,6 @@ mod tests {
             let call = call("read_file", format!("{{\"path\":\"отзыв{i}.txt\"}}"));
             watch.step(&call, "отзыв покупателя: всё хорошо, доставка быстрая, спасибо магазину", false)
         };
-        // Напоминание посреди чтения сбивало модель: она бросала файлы недочитанными.
         assert!((0..100).all(|i| read(i) == Advice::Go));
         assert!((0..100).any(|_| read(5) == Advice::Stop));
     }
@@ -221,7 +214,6 @@ mod tests {
         assert_ne!(worded(&click, first), worded(&click, "Каталог (45)"));
     }
 
-    /// Файлы на диске кончаются, а похожие страницы можно открывать без конца.
     #[test]
     fn similar_pages_are_opened_only_for_so_long() {
         let mut watch = Watch::default();
@@ -245,7 +237,6 @@ mod tests {
         let advice: Vec<_> = (0..LIMIT * 2).map(|i| look(i, 9)).collect();
         assert_eq!((advice[CHECK - 1], advice[CHECK * 2 - 1]), (Advice::Check, Advice::Check));
         assert!(!advice.contains(&Advice::Stop), "новое находится, мешать нечему");
-        // Долго смотреть можно, только пока это даёт много нового.
         assert!((100..100 + STOP).any(|i| look(i, 2) == Advice::Stop));
     }
 }

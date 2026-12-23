@@ -1,10 +1,8 @@
-//! Сайты и поиск. Магазин и форма свои, поэтому видно, что на самом деле нажато и отправлено.
 use super::*;
 use crate::browser::fixture::Site;
 
 const THEME: &str = "Интернет";
 
-/// Последняя версия Python на сегодня, например 3.14.
 fn python() -> Result<String> {
     let list: Value = reqwest::blocking::get("https://endoflife.date/api/python.json")?.json()?;
     list[0]["cycle"].as_str().map(str::to_owned).ok_or_else(|| anyhow::anyhow!("неизвестна версия Python"))

@@ -49,7 +49,6 @@ use picks::Pick;
 const ICON: &[u8] = include_bytes!("../assets/icon.png");
 const BRAND: u32 = 48;
 
-/// Показывает окно и возвращается, когда его закрыли.
 pub fn open(hub: &Shared, bell: &Bell, front: &Front, small: bool) -> eframe::Result<()> {
     let icon = eframe::icon_data::from_png_bytes(ICON).expect("значок проверяет тест");
     let options = eframe::NativeOptions {
@@ -78,7 +77,6 @@ pub fn open(hub: &Shared, bell: &Bell, front: &Front, small: bool) -> eframe::Re
     )
 }
 
-/// Проверки идут не на главном потоке.
 #[cfg(all(test, windows))]
 fn anywhere() -> Option<eframe::EventLoopBuilderHook> {
     Some(Box::new(|builder| {
@@ -92,7 +90,6 @@ fn dress(ctx: &egui::Context, settings: &AppSettings) {
     ctx.set_zoom_factor(settings.zoom as f32 / 100.);
 }
 
-/// Просьбы приходят из других потоков, а в это время может рисоваться строка. Поэтому окно названо явно.
 struct Shown(egui::Context);
 
 impl Shown {
@@ -167,7 +164,6 @@ struct Seen {
     since: f64,
 }
 
-/// То, что долго готовить заново на каждый кадр.
 #[derive(Default)]
 struct Cache {
     chat: String,
@@ -205,7 +201,6 @@ impl Dialogs {
 pub struct App {
     page: Page,
     tab: Tab,
-    /// Цвета, которые уже применены.
     look: Look,
     drives: Vec<platform::Drive>,
     picks: Jobs<Pick>,
@@ -215,11 +210,8 @@ pub struct App {
     memory: String,
     wishes: String,
     link: String,
-    /// Вставленные настройки сервера MCP.
     server: String,
-    /// Свой навык, который сейчас правят.
     lesson: Option<(String, Recipe)>,
-    /// Адрес своего ретранслятора, пока его пишут.
     relay: String,
     brand: Option<egui::TextureHandle>,
     cache: Cache,
@@ -232,7 +224,6 @@ pub struct App {
     arrival: thread::Arrival,
     search: Search,
     autostart: bool,
-    /// Громкость голоса за последние мгновения.
     levels: VecDeque<f32>,
 }
 
@@ -298,7 +289,6 @@ impl App {
         }
     }
 
-    /// Открывает чат по номеру, если он ещё есть.
     fn visit(&mut self, hub: &mut Hub, id: &str) {
         if hub.desk.chat(id).is_some() {
             hub.show_chat(id);
@@ -311,8 +301,6 @@ impl App {
         self.show_chat();
     }
 
-    /// Windows не сообщает о вставке, если в буфере только картинка: приходит
-    /// отпускание V без нажатия.
     fn paste_picture(&mut self, hub: &mut Hub, ctx: &egui::Context) {
         let mut paste = false;
         ctx.input(|i| {
@@ -349,7 +337,6 @@ impl App {
         }
     }
 
-    /// Чат могли сменить и без окна: голосом или из меню у часов.
     fn refresh(&mut self, hub: &mut Hub) {
         if self.cache.chat != hub.desk.current.id {
             self.cache = Cache { chat: hub.desk.current.id.clone(), ..Cache::default() };
@@ -404,7 +391,6 @@ impl App {
         self.cards(hub, ctx);
     }
 
-    /// Новая страница проявляется, а не выскакивает.
     fn appear(&mut self, hub: &Hub, ui: &mut egui::Ui) {
         const TIME: f32 = 0.16;
         let now = ui.input(|i| i.time);

@@ -1,4 +1,3 @@
-//! Команды PowerShell: что значит каждый параметр. Список сверяется с настоящим PowerShell в тесте.
 use std::{collections::HashMap, sync::LazyLock};
 
 const TEXT: &str = include_str!("cmdlets.txt");
@@ -13,17 +12,13 @@ pub enum Role {
     Read,
     Write,
     Erase,
-    /// Меняет смысл команды так, что её последствий не видно.
     Odd,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gives {
-    /// Сведения, о которых ничего не известно.
     Data,
-    /// То, что пришло по конвейеру.
     Input,
-    /// Разбирается отдельно.
     Own,
 }
 
@@ -71,7 +66,6 @@ fn cmdlet(line: &'static str) -> Option<Cmdlet> {
     Some(Cmdlet { name, gives, params: words.map(param).collect() })
 }
 
-/// Запись параметра: `-` переключатель, `r: l: w: d: x:` роль, `!` путь без масок, `@0` место, `<` берёт из конвейера, `+` забирает остальное.
 fn param(word: &'static str) -> Param {
     let switch = word.starts_with('-');
     let word = word.trim_start_matches('-');
@@ -94,7 +88,6 @@ fn param(word: &'static str) -> Param {
 }
 
 impl Cmdlet {
-    /// Параметр по имени, второму имени или однозначному началу имени.
     pub fn param(&self, word: &str) -> Option<&Param> {
         let all = || self.params.iter().chain(&TABLE.common);
         let exact = all().find(|param| param.names.iter().any(|name| name.eq_ignore_ascii_case(word)));
@@ -123,7 +116,6 @@ pub enum Manner {
 
 const LOOKS: [&str; 6] = ["get", "test", "find", "show", "measure", "confirm"];
 const INSTALLED: [&str; 6] = ["module", "script", "package", "packageprovider", "psresource", "psrepository"];
-/// Начало имени предмета. Всё, кроме просмотра, меняет Windows.
 const SYSTEM: [&str; 52] = [
     "net", "mp", "disk", "volume", "partition", "physicaldisk", "virtualdisk", "storage", "local", "acl",
     "executionpolicy", "appx", "service", "scheduled", "computer", "timezone", "date", "culture", "win", "pnp",
@@ -132,7 +124,6 @@ const SYSTEM: [&str; 52] = [
     "mmagent", "odbc", "process", "job", "itemproperty", "kds", "clusters", "counter", "psdrive", "process",
 ];
 
-/// Что делает команда не из списка, если это видно по её имени.
 pub fn manner(name: &str) -> Option<Manner> {
     let name = name.to_lowercase();
     let (verb, noun) = name.split_once('-')?;

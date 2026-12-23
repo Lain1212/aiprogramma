@@ -14,20 +14,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 
-/** Файл с компьютера, который разрешили сохранить. */
 @Stable
 class Delivery(val parcel: Parcel) {
     val name = tidy(parcel.name)
     var trip by mutableStateOf<Trip>(Trip.Going(0f))
 
-    /** Где он теперь лежит. */
     var uri by mutableStateOf<Uri?>(null)
 
-    /** Место, которое выбрал человек, пока там лежит только часть файла. */
     internal var part: Uri? = null
 }
 
-/** Файлы, которые предлагает компьютер. Пока человек не нажал «Сохранить», ничего не скачивается. */
 class Parcels(private val session: Session, private val shelf: Shelf, private val carrier: Carrier) {
     val taken = mutableStateListOf<Delivery>()
     private val settled = mutableStateListOf<String>()
@@ -35,7 +31,6 @@ class Parcels(private val session: Session, private val shelf: Shelf, private va
     fun offered(home: Home?): List<Parcel> =
         home?.parcels.orEmpty().filter { parcel -> parcel.id !in settled && taken.none { it.parcel.id == parcel.id } }
 
-    /** [place] нужен на Android 9: там «Загрузки» открыты не всем, и место выбирает человек. */
     fun save(parcel: Parcel, place: Uri? = null) {
         val delivery = taken.find { it.parcel.id == parcel.id } ?: Delivery(parcel).also(taken::add)
         delivery.part = place
@@ -52,7 +47,6 @@ class Parcels(private val session: Session, private val shelf: Shelf, private va
                 delivery.trip = Trip.There()
                 settle(parcel)
             } catch (e: CancellationException) {
-                // После паузы файл пойдёт заново на то же место, поэтому оно остаётся.
                 throw e
             } catch (e: Exception) {
                 sweep(delivery)
@@ -68,14 +62,12 @@ class Parcels(private val session: Session, private val shelf: Shelf, private va
         session.settle(parcel.id)
     }
 
-    /** Убирает карточку. Недокачанный файл компьютер предложит снова. */
     fun close(delivery: Delivery) {
         carrier.cancel(delivery)
         sweep(delivery)
         taken.remove(delivery)
     }
 
-    /** Недописанный файл на телефоне не остаётся. */
     private fun sweep(delivery: Delivery) {
         delivery.part?.let(shelf::erase)
         delivery.part = null

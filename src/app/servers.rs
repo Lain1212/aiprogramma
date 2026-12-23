@@ -9,10 +9,8 @@ use egui_phosphor::regular as icon;
 
 const HINT: &str = "{\n  \"mcpServers\": {\n    \"unityMCP\": { \"url\": \"http://localhost:8080/mcp\" }\n  }\n}";
 
-/// На что нужно согласие пользователя.
 pub(super) enum Ask {
     Remove(String),
-    /// Имя сервера из плагина и вопрос с полной командой.
     Start(String, String),
 }
 
@@ -137,7 +135,6 @@ fn card(ui: &mut Ui, view: &View, act: &mut Option<Act>) {
     });
 }
 
-/// Программу из плагина пользователь ещё не видел, поэтому сначала показывается вся команда.
 fn switched(view: &View, on: bool) -> Act {
     match &view.plugin {
         Some(plugin) if on => {

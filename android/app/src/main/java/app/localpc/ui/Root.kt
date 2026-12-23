@@ -96,7 +96,6 @@ private fun Room(session: Session, view: View) {
     BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
     BackHandler(!drawer.isOpen && view.chat.isNotEmpty()) { session.fresh() }
     LaunchedEffect(view.chat) { if (draft.editing?.chat.let { it != null && it != view.chat }) draft.clear() }
-    // Окно ещё выезжает, а клавиатура откроется, только когда оно станет главным.
     val front = LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(front, draft.calling) {
         if (!front || !draft.calling) return@LaunchedEffect
@@ -108,7 +107,6 @@ private fun Room(session: Session, view: View) {
     val glass = LocalView.current
     val moving = session.carrier.moving
     DisposableEffect(moving) {
-        // Погасший экран остановил бы передачу.
         glass.keepScreenOn = moving
         onDispose { glass.keepScreenOn = false }
     }
@@ -168,7 +166,6 @@ private fun Room(session: Session, view: View) {
     }
 }
 
-/** Спрашивает один раз и к месту: когда помощник впервые занялся делом. */
 @Composable
 private fun AskToNotify(session: Session, view: View) {
     val context = LocalContext.current
@@ -208,10 +205,8 @@ private fun Top(session: Session, view: View, menu: () -> Unit) {
     if (power) Sheet({ power = false }) { Powers(session, view) }
 }
 
-/** Полоса сверху: нет связи или вышла новая версия. */
 @Composable
 private fun Strip(session: Session, view: View) {
-    // Короткий обрыв чинится сам, о нём не нужно знать.
     var lost by remember { mutableStateOf(false) }
     LaunchedEffect(view.online) {
         if (view.online) {
@@ -270,7 +265,6 @@ internal fun Notice(text: String, action: String?, act: () -> Unit) {
     }
 }
 
-/** Короткое сообщение над полем ввода. */
 @Composable
 private fun Bubble(session: Session, view: View) {
     LaunchedEffect(view.notice) {

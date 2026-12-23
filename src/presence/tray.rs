@@ -1,4 +1,3 @@
-//! Значок у часов и скрытое окно, через которое вторая копия программы зовёт первую.
 use std::{
     cell::OnceCell,
     path::Path,
@@ -27,7 +26,6 @@ struct State {
     menu: Box<dyn Fn() -> Vec<(Choice, &'static str)>>,
     act: Box<dyn Fn(Choice)>,
     shown: Arc<AtomicBool>,
-    /// Проводник перезапустился, и значок нужно поставить снова.
     reborn: u32,
 }
 
@@ -56,7 +54,6 @@ fn copy<const N: usize>(text: &str) -> [u16; N] {
 }
 
 fn picture() -> HICON {
-    // SAFETY: значок либо из самой программы, либо системный; оба живут до её конца.
     unsafe {
         let size = GetSystemMetrics(SM_CXSMICON);
         let own = LoadImageW(GetModuleHandleW(null()), 1 as _, IMAGE_ICON, size, size, LR_SHARED);
@@ -82,7 +79,6 @@ fn put(window: HWND) -> bool {
         ..data(window)
     };
     icon.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-    // SAFETY: структура заполнена и живёт до конца вызовов.
     unsafe {
         let put = Shell_NotifyIconW(NIM_ADD, &icon) != 0;
         put && Shell_NotifyIconW(NIM_SETVERSION, &icon) != 0
@@ -91,7 +87,6 @@ fn put(window: HWND) -> bool {
 
 fn ask(window: HWND, state: &State, at: (i32, i32)) {
     let entries = (state.menu)();
-    // SAFETY: меню создаётся и удаляется здесь. Окно должно быть впереди, иначе меню не закроется само.
     let chosen = unsafe {
         let menu = CreatePopupMenu();
         for (index, (choice, text)) in entries.iter().enumerate() {
@@ -139,7 +134,6 @@ unsafe extern "system" fn listen(window: HWND, message: u32, w: WPARAM, l: LPARA
     if mine {
         return 0;
     }
-    // SAFETY: остальное Windows обрабатывает сама.
     unsafe {
         if message == WM_DESTROY {
             Shell_NotifyIconW(NIM_DELETE, &data(window));
@@ -150,7 +144,6 @@ unsafe extern "system" fn listen(window: HWND, message: u32, w: WPARAM, l: LPARA
 }
 
 impl Tray {
-    /// `home` отличает эту копию программы от лежащих в других папках.
     pub fn new(
         home: &Path,
         menu: impl Fn() -> Vec<(Choice, &'static str)> + Send + 'static,
@@ -165,7 +158,6 @@ impl Tray {
                 lpszClassName: CLASS,
                 ..WNDCLASSW::default()
             };
-            // SAFETY: окно и его сообщения принадлежат этому потоку, строки живут до конца вызовов.
             unsafe {
                 let reborn = RegisterWindowMessageW(windows_sys::w!("TaskbarCreated"));
                 let state = State { menu: Box::new(menu), act: Box::new(act), shown: seen, reborn };
@@ -193,7 +185,6 @@ impl Tray {
         if on == self.shown.load(Ordering::Acquire) {
             return;
         }
-        // SAFETY: значок ставят и убирают с любого потока.
         let there = if on { put(window) } else { unsafe { Shell_NotifyIconW(NIM_DELETE, &data(window)) == 0 } };
         self.shown.store(there, Ordering::Release);
     }
@@ -210,22 +201,18 @@ impl Tray {
             szInfo: copy(text),
             ..data(self.window as HWND)
         };
-        // SAFETY: структура заполнена и живёт до конца вызова.
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &note) };
     }
 }
 
 impl Drop for Tray {
     fn drop(&mut self) {
-        // SAFETY: окно закрывает свой же поток, получив сообщение.
         unsafe { PostMessageW(self.window as HWND, WM_CLOSE, 0, 0) };
     }
 }
 
-/// Просит уже запущенную копию показаться.
 pub fn call(home: &Path) {
     let name = wide(&home.to_string_lossy());
-    // SAFETY: строки завершены нулём и живут до конца вызовов.
     unsafe {
         let window = FindWindowW(CLASS, name.as_ptr());
         if !window.is_null() {
@@ -270,7 +257,6 @@ mod tests {
         tray.show(true);
         assert!(tray.shown(), "значок не появился");
         tray.tell("Готово", "Проверка подсказки");
-        // SAFETY: сообщение уходит в своё окно.
         unsafe { PostMessageW(tray.window as HWND, ICON, 0, NIN_SELECT as LPARAM) };
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(Choice::Open));
         tray.show(false);

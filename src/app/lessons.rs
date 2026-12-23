@@ -1,4 +1,3 @@
-//! «Мои навыки» на странице плагинов.
 use super::{
     App, Page,
     plugins::{entry, heading},

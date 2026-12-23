@@ -1,11 +1,9 @@
-//! Навыки: скачанные с плагинами и свои.
 use super::Desk;
 use crate::plugins::{self, Plugin, own::{self, Recipe}};
 use anyhow::Result;
 use std::slice;
 
 impl Desk {
-    /// Подключает навыки из плагинов, а перед ними свои.
     pub fn connect(&mut self, plugins: &[Plugin]) {
         self.own = own::open(&self.store.skills());
         let all: Vec<_> = std::iter::once(&self.own).chain(plugins).cloned().collect();
@@ -20,8 +18,6 @@ impl Desk {
         self.skills.splice(..0, plugins::enabled(slice::from_ref(&self.own)));
     }
 
-    /// Помощник сохранил навык. Этот чат его уже знает, но список в начале разговора остаётся прежним:
-    /// иначе модели пришлось бы перечитать весь разговор.
     pub(super) fn learned(&mut self) {
         let id = self.agent.chat_id.clone();
         self.before.entry(id).or_insert_with(|| self.skills.clone());

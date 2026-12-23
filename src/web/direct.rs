@@ -11,7 +11,6 @@ const LARGEST: u64 = 6 * 1024 * 1024;
 const LITTLE: usize = 300;
 const EMPTY: &str = "На странице почти нет текста: её рисует скрипт. Такую видно только в браузере";
 
-// Имя обычного сайта может вести на роутер или другой домашний адрес.
 fn home(url: &Url) -> bool {
     let place = (url.host_str().unwrap_or_default(), url.port_or_known_default().unwrap_or(443));
     place.to_socket_addrs().is_ok_and(|mut all| {
@@ -26,7 +25,6 @@ fn allowed(url: &Url) -> bool {
     address(url.as_str()).is_ok() && !home(url)
 }
 
-/// Вид и содержимое страницы, полученной прямо с этого компьютера.
 pub(super) fn fetch(url: &str) -> Result<(String, String)> {
     let url = Url::parse(url)?;
     ensure!(allowed(&url), "Это адрес домашней сети, а не сайта");
@@ -57,7 +55,6 @@ pub(super) fn fetch(url: &str) -> Result<(String, String)> {
     Ok((kind, body))
 }
 
-/// Название и текст страницы.
 pub(super) fn page(url: &str) -> Result<(String, String)> {
     let (kind, body) = fetch(url)?;
     if !kind.contains("html") {
@@ -68,7 +65,6 @@ pub(super) fn page(url: &str) -> Result<(String, String)> {
     Ok((title, text))
 }
 
-/// Текст кусочка страницы одной строкой.
 pub(super) fn line(html: &str) -> String {
     strip(html, &[]).split_whitespace().filter(|word| *word != "#").collect::<Vec<_>>().join(" ")
 }
@@ -125,7 +121,6 @@ fn named(tag: &str) -> (String, bool) {
     (name.map(|c| c.to_ascii_lowercase()).collect(), closing)
 }
 
-// В кавычках тоже бывает «>».
 fn end(tag: &str) -> usize {
     let mut quote = None;
     for (at, c) in tag.char_indices() {

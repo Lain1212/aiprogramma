@@ -6,7 +6,6 @@ pub fn clip(text: &str, n: usize) -> String {
     out
 }
 
-/// Конец текста.
 pub fn tail(text: &str, n: usize) -> &str {
     let from = n.checked_sub(1).and_then(|n| text.char_indices().rev().nth(n));
     from.map_or(text, |(at, _)| &text[at..])

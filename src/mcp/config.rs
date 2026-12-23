@@ -1,4 +1,3 @@
-//! Настройки серверов в общепринятом виде `mcpServers`. Разбор терпимый: их копируют из чужих инструкций.
 use super::{line, program::fill};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde_json::{Map, Value, json};
@@ -21,15 +20,11 @@ pub struct Config {
     pub url: String,
     pub headers: BTreeMap<String, String>,
     pub on: bool,
-    /// Пользователь разрешил этому серверу работать без вопросов.
     pub trusted: bool,
-    /// Инструменты, которые пользователь выключил.
     pub off: BTreeSet<String>,
-    /// Поля других программ. Нам они не нужны, но пропасть из файла не должны.
     rest: Map<String, Value>,
 }
 
-/// В `env` и `headers` лежат ключи, поэтому в журнал настройки попадают без значений.
 impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str(&self.describe())
@@ -80,7 +75,6 @@ impl Config {
         config.on &= take(&["enabled"]) != false;
         take(&["type", "transport"]);
         config.rest = rest;
-        // Команду иногда пишут одной строкой: "npx -y пакет".
         if let Some((program, line)) = config.command.split_once(' ')
             && config.args.is_empty()
             && !program.contains(['/', '\\', '"'])
@@ -119,13 +113,11 @@ impl Config {
         Value::Object(out)
     }
 
-    /// Что именно запустится: одна и та же строка у одинаковых серверов.
     pub fn print(&self) -> String {
         let what = json!([self.command, self.args, self.env, self.cwd, self.url, self.headers]);
         Sha256::digest(what.to_string()).iter().take(12).map(|byte| format!("{byte:02x}")).collect()
     }
 
-    /// Полная команда для пользователя. Ключи заменены точками.
     pub fn describe(&self) -> String {
         let quoted = |word: &String| if word.contains(' ') { format!("\"{word}\"") } else { word.clone() };
         let mut line = if self.url.is_empty() { quoted(&self.command) } else { self.url.clone() };
@@ -140,12 +132,10 @@ impl Config {
         self.hide(&line)
     }
 
-    /// Значения, которые нельзя показывать модели и писать в журнал.
     fn secrets(&self) -> impl Iterator<Item = &str> {
         let env = self.env.iter().filter(|(name, value)| private(name, value)).map(|(_, value)| value);
         let usual = |name: &str| ["accept", "content-type", "user-agent"].contains(&name.to_lowercase().as_str());
         let headers = self.headers.iter().filter(move |(name, _)| !usual(name));
-        // В "Bearer ключ" прятать нужно только сам ключ.
         let headers = headers.filter_map(|(_, value)| value.rsplit(' ').next());
         env.map(String::as_str).chain(headers).filter(|value| value.len() >= 6)
     }
@@ -154,7 +144,6 @@ impl Config {
         self.secrets().fold(text.to_owned(), |text, secret| text.replace(secret, HIDDEN))
     }
 
-    /// Те же настройки, где вместо `${…}` стоят настоящие значения.
     pub fn ready(&self, root: Option<&Path>) -> Result<Self> {
         let known = |name: &str| match name {
             "CLAUDE_PLUGIN_ROOT" => root.map(|root| root.as_os_str().to_owned()),
@@ -186,7 +175,6 @@ impl Config {
         Ok(command)
     }
 
-    /// Что запускается. У `npx` и `uvx` это первое слово, дальше идут настройки самого сервера.
     fn package(&self) -> Option<&str> {
         const TAKES: [&str; 6] = ["--from", "--package", "-p", "--python", "--with", "--index-url"];
         let after = |at: usize| at.checked_sub(1).is_some_and(|at| TAKES.contains(&self.args[at].as_str()));
@@ -213,7 +201,6 @@ impl Config {
     }
 }
 
-/// Похоже ли значение на ключ. Пути и обычные настройки модели нужны, их прятать нельзя.
 fn private(name: &str, value: &str) -> bool {
     const WORDS: [&str; 7] = ["KEY", "TOKEN", "SECRET", "PASS", "AUTH", "COOKIE", "CREDENTIAL"];
     let name = name.to_uppercase();
@@ -224,7 +211,6 @@ fn private(name: &str, value: &str) -> bool {
     WORDS.iter().any(|word| name.contains(word)) || random
 }
 
-/// Разбирает вставленный кусок: с внешними скобками и без, с комментариями, для любой программы.
 pub fn parse(text: &str) -> Result<BTreeMap<String, Config>> {
     let whole = text;
     let text = clean(text);
@@ -275,7 +261,6 @@ pub fn unfold(value: Value) -> Result<Map<String, Value>> {
     Ok(map)
 }
 
-/// Убирает то, чего в JSON быть не должно, но в инструкциях встречается.
 pub fn clean(text: &str) -> String {
     let lines = text.trim_start_matches('\u{feff}').lines();
     let text: Vec<_> = lines.filter(|line| !line.trim_start().starts_with("```")).collect();
@@ -314,7 +299,6 @@ fn ending(text: &str) -> Option<usize> {
     })
 }
 
-/// Путь Windows часто вставляют с одиночными косыми чертами: "C:\Users\me".
 fn string(quoted: &str) -> String {
     let bytes = quoted.as_bytes();
     let path = bytes.len() > 5 && bytes[2] == b':' && bytes[3] == b'\\' && bytes[4] != b'\\';

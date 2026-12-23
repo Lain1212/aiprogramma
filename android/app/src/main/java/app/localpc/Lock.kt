@@ -26,23 +26,19 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlin.coroutines.resume
 
-/** Запертое больше не открыть: блокировку экрана убирали или ключ пропал. */
 class Lost : Exception()
 
-/** Замок телефона. Подтверждает владельца и запирает секрет ключом, который без владельца не работает. */
 object Lock {
     private const val STORE = "AndroidKeyStore"
     private const val NAME = "away"
     private const val CIPHER = "AES/GCM/NoPadding"
     private const val START = 12
 
-    /** Сколько секунд после отпечатка секрет можно открыть. */
     private const val FRESH = 30
 
     fun exists(context: Context): Boolean =
         context.getSystemService(KeyguardManager::class.java).isDeviceSecure
 
-    /** Отпечаток, лицо или ПИН. `false`, если владелец передумал. */
     suspend fun confirm(screen: ComponentActivity, title: String, about: String): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) prompt(screen, title, about) else unlock(screen, title, about)
 
@@ -84,7 +80,6 @@ object Lock {
         }
     }
 
-    /** Запирает секрет. Сразу после [confirm], иначе ключ не послушается. */
     suspend fun seal(secret: ByteArray): String = withContext(Dispatchers.Default) {
         val cipher = Cipher.getInstance(CIPHER)
         cipher.init(Cipher.ENCRYPT_MODE, key())

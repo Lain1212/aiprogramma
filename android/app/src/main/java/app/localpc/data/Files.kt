@@ -6,13 +6,10 @@ import okio.BufferedSink
 import java.io.IOException
 import java.io.InputStream
 
-/** Откуда берётся файл. Каждая попытка читает его с начала. */
 class Source(val size: Long, val open: () -> InputStream)
 
-/** Файл не читается или не пишется. Причина написана для человека, повторять без него незачем. */
 class Spoiled(message: String) : IOException(message)
 
-/** Тело запроса, которое читается с диска кусками и не собирается в памяти. */
 internal class Pour(private val source: Source, private val moved: (Float) -> Unit) : RequestBody() {
     override fun contentType() = "application/octet-stream".toMediaType()
 
@@ -28,7 +25,6 @@ internal class Pour(private val source: Source, private val moved: (Float) -> Un
 
 private const val CHANGED = "Файл изменился по дороге. Отправьте его ещё раз"
 
-/** Переливает кусками и рассказывает, какая часть уже прошла. */
 internal fun InputStream.pour(size: Long, moved: (Float) -> Unit, write: (ByteArray, Int) -> Unit): Long {
     val piece = ByteArray(64 * 1024)
     var done = 0L
@@ -49,7 +45,6 @@ internal fun InputStream.pour(size: Long, moved: (Float) -> Unit, write: (ByteAr
 
 private const val LONGEST = 100
 
-/** Имя из чужих рук: без папок и невидимых знаков, которыми прячут настоящее окончание. */
 fun tidy(name: String): String {
     val clean = name
         .filterNot { it.isISOControl() || it.category == CharCategory.FORMAT }
@@ -60,7 +55,6 @@ fun tidy(name: String): String {
     return clean.take(dot).take(LONGEST).ifEmpty { "Файл" } + clean.drop(dot)
 }
 
-/** Размер словами: «2,3 МБ». */
 fun weigh(bytes: Long): String {
     if (bytes < 1024) return "$bytes Б"
     var size = bytes / 1024.0
@@ -74,10 +68,8 @@ fun weigh(bytes: Long): String {
     return "$number ${listOf("КБ", "МБ", "ГБ")[unit]}"
 }
 
-/** Умеет ли компьютер принимать и отдавать файлы, запускать и останавливать модель. */
 val Home.modern: Boolean get() = compareVersions(version, "0.5") >= 0
 
-/** Последнее число — мелкие правки, телефон и компьютер от них не расходятся. */
 internal fun compareVersions(a: String, b: String): Int {
     if (a.isEmpty()) return 0
     val (left, right) = listOf(a, b).map { text -> text.split('.').take(2).map { it.toIntOrNull() ?: 0 } }

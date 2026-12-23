@@ -1,4 +1,3 @@
-//! Поломки для проверок: убить или подвесить движок, который запустила эта программа.
 use sysinfo::{Pid, ProcessesToUpdate, System};
 
 fn engine() -> Pid {

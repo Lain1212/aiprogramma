@@ -79,7 +79,6 @@ impl Places {
     }
 }
 
-/// Переписка и настройки приложения, в том числе другой его копии.
 pub fn inner(path: &Path) -> bool {
     let (path, data) = (real(path), crate::paths::data());
     let named = |path: &Path, name: &str| path.file_name().is_some_and(|own| own.eq_ignore_ascii_case(name));
@@ -88,7 +87,6 @@ pub fn inner(path: &Path) -> bool {
     closed(&data) || path.ancestors().find(copy).is_some_and(closed)
 }
 
-/// Профиль собственного браузера.
 pub fn profile(path: &Path) -> bool {
     inside(&real(path), &crate::paths::browser())
 }
@@ -98,14 +96,12 @@ const BROWSERS: [&str; 6] =
 const LOGINS: [&str; 4] =
     ["opera software\\opera", "firefox\\profiles", "cookies.sqlite", "key4.db"];
 
-/// Профили обычных браузеров: в них пароли и входы.
 pub fn logins(path: &Path) -> bool {
     let text = path.to_string_lossy().to_lowercase().replace('/', "\\");
     let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
     has(&LOGINS) || text.contains("\\user data") && has(&BROWSERS)
 }
 
-/// Внутри папки лежат пароли, ключи или входы в сайты.
 pub fn holds_secrets(folder: &Path) -> bool {
     const KEYS: [&str; 6] = [".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker"];
     const LOCAL: [&str; 6] = ["Google/Chrome", "Microsoft/Edge", "Yandex/YandexBrowser", "BraveSoftware", "Vivaldi", "Chromium"];
@@ -118,12 +114,10 @@ pub fn holds_secrets(folder: &Path) -> bool {
     keys.chain(local).chain(roaming).any(|place| inside(&real(&place), folder))
 }
 
-/// В произвольном тексте назван путь в такое место.
 pub fn names(text: &str, place: fn(&Path) -> bool) -> bool {
     super::judge::named(text, crate::paths::root(), false).iter().any(|path| place(path))
 }
 
-/// Пользователь сам назвал папку приложения.
 pub fn invited(messages: &[crate::storage::ChatMessage]) -> bool {
     messages.iter().any(|m| m.role == crate::storage::Role::User && names(&m.content, inner))
 }
@@ -269,7 +263,6 @@ fn press(aim: &Aim) -> Risk {
 
 const CARD: &str = "Вместе с этим уйдут данные карты";
 
-// Пробел в конце — слово целиком, без пробела — только его начало.
 const DEEDS: [(&str, &[&str]); 4] = [
     (
         "Может списать деньги или оформить заказ",
@@ -313,7 +306,6 @@ pub(super) fn words(text: &str) -> String {
     let mut plain = String::from(" ");
     let mut small = false;
     for c in text.chars() {
-        // В названиях классов слова слиты: btnDelete.
         if small && c.is_uppercase() || !c.is_alphanumeric() && !plain.ends_with(' ') {
             plain.push(' ');
         }
@@ -331,7 +323,6 @@ fn deed(text: &str) -> Option<&'static str> {
     DEEDS.iter().find(|(_, all)| has(all)).map(|(why, _)| *why)
 }
 
-/// Короткая подпись, которая начинается с дела: «Удалить чат», а не «Как удалить чат».
 fn order(label: &str, longest: usize) -> Option<&'static str> {
     let text = words(label);
     let count = text.split_whitespace().filter(|word| word.contains(char::is_alphabetic)).count();
@@ -339,12 +330,10 @@ fn order(label: &str, longest: usize) -> Option<&'static str> {
     DEEDS.iter().filter(|_| count <= longest).find(|(_, all)| starts(all)).map(|(why, _)| *why)
 }
 
-/// Чем опасно нажать на это в окне программы. Длинные подписи бывают у писем и чатов в списке.
 pub fn harm(label: &str) -> Option<&'static str> {
     order(label, 4)
 }
 
-/// В Проводнике это сочетание удаляет мимо корзины.
 pub fn erases(key: &str) -> bool {
     let key: String = key.to_lowercase().split_whitespace().collect();
     matches!(key.as_str(), "shift+delete" | "shift+del")

@@ -1,4 +1,3 @@
-//! Движок падает и подвисает, а задача доходит до конца.
 use super::*;
 use crate::{agent::rescue::REVIVED, runtime::trouble};
 
@@ -9,7 +8,6 @@ impl Bench {
         assert!((self.asked)().is_none(), "упавшую модель спрашивать не о чем");
     }
 
-    /// Движок снова готов. Сначала он перечитывает инструкции, потом отвечает.
     fn rise(&mut self) -> Value {
         self.out.send(Event::Ready(Ready { ctx: 16384, vision: true, gpu: true, spills: None, pace: None }));
         self.tick();
@@ -241,7 +239,6 @@ fn real_server_falls_and_the_task_goes_on() {
     until(&mut b, 10, |b| matches!(b.agent.state, State::Waiting));
     until(&mut b, 300, |b| b.agent.idle());
     lap("убит посреди ответа и договорил");
-    // Маленькая модель вызывает и лишнее, поэтому считаем только убитое действие.
     let calls: Vec<_> = b.chat.messages.iter().flat_map(|m| &m.calls).collect();
     for call in &calls {
         println!("{} {}", call.name, crate::text::clip(&call.arguments, 120));
@@ -250,7 +247,6 @@ fn real_server_falls_and_the_task_goes_on() {
     assert_eq!((b.revivals(), told, b.results()[0].0), (2, 1, Outcome::Ok));
     let log = std::fs::read_to_string(b.dir.join("work/журнал.txt")).unwrap();
     let own = calls.iter().filter(|c| c.arguments.contains("журнал")).count();
-    // Лишним вызовом она может и переписать сам журнал.
     let times = log.trim_start_matches('\u{feff}').lines().filter(|line| line.trim() == "раз").count();
     assert!(times <= own && (times > 0 || own > 1), "сделано не один раз: {times} из {own}, {log:?}");
     trouble::freeze();

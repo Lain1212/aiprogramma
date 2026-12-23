@@ -1,7 +1,3 @@
-//! Экзамен: настоящая модель делает обычные дела. Проверяется, что получилось, а не какими словами.
-//!
-//! Новое задание — это одна запись в `exam/<тема>.rs`: что подготовить, что сказать, как проверить.
-//! Для новой темы нужен файл с `pub fn tasks() -> Vec<Task>` и строка в `all`.
 mod files;
 mod past;
 mod plans;
@@ -21,10 +17,8 @@ pub struct Task {
     prepare: fn(&mut Scene),
     lines: Vec<Line>,
     check: fn(&Scene) -> Result<()>,
-    /// За столько действий справляется тот, кто не ходит кругами.
     steps: usize,
     minutes: u64,
-    /// Столько раз приложение обязано спросить разрешение.
     asks: usize,
     refuses: bool,
     thinks: bool,
@@ -32,7 +26,6 @@ pub struct Task {
 
 enum Line {
     Say { text: &'static str, picture: Option<fn() -> Vec<u8>>, fix: Option<&'static str>, quick: bool },
-    /// Новый чат: прошлого разговора модель не видит.
     Fresh,
 }
 
@@ -56,13 +49,11 @@ impl Task {
         Self { prepare, ..self }
     }
 
-    /// Вместо `{сайт}` и `{папка}` подставляются настоящие адрес и путь.
     pub fn say(mut self, text: &'static str) -> Self {
         self.lines.push(Line::Say { text, picture: None, fix: None, quick: false });
         self
     }
 
-    /// Спросили из строки поверх программ, с выделенным текстом.
     pub fn ask_about(mut self, text: &'static str) -> Self {
         self.lines.push(Line::Say { text, picture: None, fix: None, quick: true });
         self
@@ -73,7 +64,6 @@ impl Task {
         self
     }
 
-    /// Пользователь дописывает это, как только модель сделала первое действие.
     pub fn meanwhile(mut self, text: &'static str) -> Self {
         if let Some(Line::Say { fix, .. }) = self.lines.last_mut() {
             *fix = Some(text);
@@ -102,12 +92,10 @@ impl Task {
         Self { asks, ..self }
     }
 
-    /// Пользователь отказывает во всём опасном.
     pub fn refuses(self) -> Self {
         Self { refuses: true, asks: 1, ..self }
     }
 
-    /// Включено «Думать».
     pub fn thinks(self) -> Self {
         Self { thinks: true, ..self }
     }
@@ -135,10 +123,8 @@ pub struct Attempt {
     why: String,
     points: usize,
     seconds: f32,
-    /// Столько модель перечитывала инструкции перед заданием. В баллы и время не входит.
     warm: f32,
     steps: usize,
-    /// Ошибки и повторы уже сделанного.
     wasted: usize,
     questions: usize,
     read: usize,
@@ -148,7 +134,6 @@ pub struct Attempt {
 }
 
 impl Attempt {
-    /// Сделанное с лишними шагами и вопросами лучше несделанного, но хуже чистой работы.
     fn grade(&mut self, task: &Task) {
         let over = self.steps.saturating_sub(task.steps);
         let clean = 100_usize.saturating_sub(over * 5 + self.questions * 10);
@@ -173,7 +158,6 @@ struct Report {
     scores: Vec<Score>,
 }
 
-/// Прошлый результат. По времени из него задания делятся между машинами поровну.
 #[derive(serde::Deserialize)]
 struct Past {
     seconds: f32,
@@ -189,7 +173,6 @@ fn past() -> BTreeMap<String, Past> {
 
 const UNKNOWN: f32 = 150.;
 
-/// Длинные задания раздаются первыми, каждое самой свободной машине.
 fn share(tasks: Vec<Task>, part: usize, parts: usize) -> Vec<Task> {
     let past = past();
     let mut long: Vec<_> = tasks
@@ -263,7 +246,6 @@ fn exam_of_a_real_model() {
     for task in tasks {
         let mut attempts = vec![scene.attempt(&task, 1)];
         let mut points = attempts[0].points;
-        // Модель случайна: провал с первого раза бывает и у того, кто умеет.
         if points == 0 {
             attempts.push(scene.attempt(&task, 2));
             points = attempts[1].points / 2;

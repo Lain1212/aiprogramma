@@ -17,7 +17,6 @@ use egui::{
 };
 use egui_phosphor::regular as icon;
 
-/// Какие сообщения только что появились: они проявляются плавно.
 #[derive(Default)]
 pub(super) struct Arrival {
     chat: String,

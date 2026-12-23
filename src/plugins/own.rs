@@ -1,4 +1,3 @@
-//! Навыки, которым помощника научил сам пользователь. Устроены как плагин, но лежат отдельно от скачанных.
 use super::{FILES, Plugin, SHOWN, Skill, load, matter, scan, text};
 use crate::platform::write_atomic;
 use anyhow::{Context, Result, ensure};
@@ -8,10 +7,8 @@ const ID: &str = "own";
 pub const LONGEST: usize = SHOWN - 2_000;
 pub const ABOUT: usize = 300;
 
-/// То, что в навыке можно поправить.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Recipe {
-    /// Когда навык применять.
     pub about: String,
     pub text: String,
 }
@@ -44,7 +41,6 @@ pub fn recipe(root: &Path, name: &str) -> Result<Recipe> {
     Ok(Recipe { about: matter::tidy(&head.about, ABOUT), text: head.body.trim().to_owned() })
 }
 
-/// Записывает новый навык или заменяет прежний с тем же именем.
 pub fn keep(root: &Path, name: &str, recipe: &Recipe) -> Result<()> {
     ensure!(!recipe.text.trim().is_empty(), "В навыке пусто");
     ensure!(recipe.text.chars().count() <= LONGEST, "Слишком длинный навык. Уложитесь в {LONGEST} знаков");

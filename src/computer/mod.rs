@@ -43,9 +43,7 @@ impl std::error::Error for NotSent {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Approval {
     Ordinary,
-    /// Обычный ввод разрешён заранее: режимом «Сам» или до конца задачи.
     Trusted,
-    /// Пользователь согласился именно на это действие.
     Once,
     Check,
     GrantWindow,
@@ -55,7 +53,6 @@ pub enum Approval {
 pub enum Consent {
     Once,
     OfferWindow,
-    /// Нажать собираются на то, о чём спрашивают в любом режиме: подпись и чем это опасно.
     Harm(String, &'static str),
 }
 
@@ -64,7 +61,6 @@ pub struct Request {
     pub action: DesktopAction,
     pub approval: Approval,
     pub task: String,
-    /// Чем опасно нажать на элемент с такой подписью.
     pub harm: fn(&str) -> Option<&'static str>,
 }
 
@@ -400,7 +396,6 @@ mod tests {
             step(json!({"op":"click","window_id":seen.window,"snapshot_id":seen.snapshot_id,
                 "element_index":index}))
         };
-        // Вперёд выходит другое окно, и помощник об этом не знает. Меню всё равно должно открыться.
         {
             let mut worker = worker.borrow_mut();
             let driver = worker.driver.as_mut().context("нет драйвера")?;

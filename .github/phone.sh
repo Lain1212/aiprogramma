@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Запускает компьютер с подставной моделью и проводит телефон по всему пути.
 set -euo pipefail
 export PHONE_LINK="$PWD/link.txt"
 rm -f "$PHONE_LINK"

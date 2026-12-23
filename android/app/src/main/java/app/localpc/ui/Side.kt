@@ -56,7 +56,6 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
-/** Когда был разговор: заголовок, под которым он лежит в списке. */
 internal fun era(at: Long, today: LocalDate, zone: ZoneId): String {
     val days = ChronoUnit.DAYS.between(Instant.ofEpochMilli(at).atZone(zone).toLocalDate(), today)
     return when {
@@ -90,7 +89,6 @@ fun Side(session: Session, view: View, close: () -> Unit) {
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(horizontal = 10.dp),
     ) {
-        // Открытая панель забирает фокус. Без заголовка он достался бы поиску, и выезжала бы клавиатура.
         Text("LocalPC Agent", Modifier.padding(start = 12.dp, top = 12.dp, bottom = 10.dp).focusable(), style = Type.title)
         Search(search)
         Spacer(Modifier.height(6.dp))

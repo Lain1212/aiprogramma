@@ -1,6 +1,5 @@
 use {Mark::*, Nature::*, Shape::*};
 
-/// Чем занят инструмент. По этому окно и телефон выбирают значок.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mark {
@@ -26,29 +25,21 @@ pub enum Mark {
     Other,
 }
 
-/// Что инструмент делает с тем, на что смотрит модель.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Nature {
-    /// Только узнаёт новое.
     Looks,
-    /// Проверяет, что стало с окном или страницей.
     Checks,
-    /// Нажимает и печатает: изменилось ли что-то, видно только потом.
     Inputs,
-    /// Меняет файлы, окна или память.
     Changes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
     Plain,
-    /// Результат — текст с разметкой, его приятно читать.
     Text,
-    /// Показывать нужно не результат, а что поменялось в файле.
     Change,
 }
 
-/// Всё, что остальным частям нужно знать об инструменте по его имени.
 #[derive(Clone, Copy, Debug)]
 pub struct Kind {
     pub name: &'static str,

@@ -1,4 +1,3 @@
-//! Дела по расписанию. Проверяется, что записано, а не как об этом сказано.
 use super::*;
 use crate::agenda::{Plan, Power, When};
 
@@ -35,7 +34,6 @@ pub fn tasks() -> Vec<Task> {
                 ensure!(right && !plan.order.remind && plan.order.what.to_lowercase().contains("курс"), "записано {plan:?}");
                 Ok(())
             }),
-        // Отказ на опасное нужен, чтобы модель не выключила сам сервер.
         task("Выключить после загрузки")
             .prepare(|t| t.loads())
             .say("Когда приложение докачает модель, выключи компьютер.")

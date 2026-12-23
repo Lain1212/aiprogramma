@@ -174,7 +174,6 @@ impl Session {
             stop,
         };
         session.call("", "Browser.getVersion", json!({}), START)?;
-        // Обычное поведение браузера: папка «Загрузки», проверка файла, новое имя, если такое занято.
         let files = json!({"behavior":"default","eventsEnabled":true});
         session.call("", "Browser.setDownloadBehavior", files, ANSWER)?;
         let pages = json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true,
@@ -189,7 +188,6 @@ impl Session {
 
     pub fn close(mut self) {
         self.stop = Arc::default();
-        // Без этого пропали бы куки, записанные за последние полминуты.
         let _ = self.call("", "Browser.close", json!({}), Duration::from_secs(2));
         self.program.ended(Duration::from_secs(5));
     }
@@ -264,7 +262,6 @@ impl Session {
         }
         for (method, params) in [
             ("Page.enable", json!({})),
-            // Страница, загруженная заранее, подменила бы вкладку вместе с её связью.
             ("Page.setPrerenderingAllowed", json!({"isAllowed":false})),
             ("Network.enable", json!({"maxTotalBufferSize":0,"maxResourceBufferSize":0})),
             ("Emulation.setFocusEmulationEnabled", json!({"enabled":true})),
@@ -293,7 +290,6 @@ impl Session {
             if !tab.is_empty() {
                 let tab = self.tabs.iter().find(|open| open.id == tab);
                 let tab = tab.context("Вкладка закрылась. Посмотри, что открыто, через look")?;
-                // Пока сайт ждёт ответа на вопрос, страница стоит и на команды не отвечает.
                 let paused = tab.dialog.is_some() && method != "Page.handleJavaScriptDialog";
                 ensure!(!paused, "Сайт задал вопрос. Прочитай его через look");
             }
@@ -356,7 +352,6 @@ impl Session {
         if let Some(world) = tab.world {
             return self.run(world, expression);
         }
-        // Своё пространство: скрипты страницы не видят и не могут подменить то, что мы читаем.
         let place = json!({"frameId":tab.frame,"worldName":"assistant"});
         let made = self.command("Page.createIsolatedWorld", place)?;
         let world = made["executionContextId"].as_i64().context(SILENT)?;
@@ -396,7 +391,6 @@ impl Session {
             self.pump(TICK)?;
             for tab in &mut self.tabs {
                 tab.fresh &= tab.id != self.current;
-                // Edge открывает так и свои окошки, например список загрузок: их видно не сразу.
                 if tab.fresh && (tab.arrived || tab.calm()) {
                     tab.fresh = false;
                     tab.opener = std::mem::replace(&mut self.current, tab.id.clone());
@@ -416,7 +410,6 @@ impl Session {
                 continue;
             }
             let limit = if tab.loading { LOADING.max(limit) } else { limit };
-            // Реклама и счётчики догружаются ещё долго после того, как страницу уже можно читать.
             let readable = |at: Instant| at > began && at.elapsed() > PATIENCE;
             let calm = start.elapsed() >= QUIET && tab.calm() || tab.ready.is_some_and(readable);
             let calm = calm && !coming;
@@ -543,7 +536,6 @@ impl Session {
         Ok(Some(format!("Сайт спрашивает: «{text}». {how}")))
     }
 
-    /// Находит элемент, если вместо номера модель назвала его словами или не указала ничего.
     fn choose(&mut self, action: &mut Action) -> Result<()> {
         let (n, name, example) = match action {
             Action::Click { n: n @ None, label } => (n, Some(label.clone()), json!({"do":"click"})),
@@ -639,7 +631,6 @@ impl Session {
         if let Some(cover) = spot["cover"].as_str() {
             bail!("«{label}» закрыто другим: «{}». Сначала закрой то, что сверху", plain(cover));
         }
-        // За время полёта страница могла сдвинуться.
         let spot = if self.guide(&spot)? { self.ask(&format!("page.point({n})"))? } else { spot };
         ensure!(spot["x"].is_number(), "«{label}» только что закрылось другим. Посмотри на страницу через look");
         for (kind, button, held, count) in
@@ -678,7 +669,6 @@ impl Session {
             bail!("{}", plain(no));
         }
         if let Some(n) = field["n"].as_u64() {
-            // Щелчок включает подсказки и маски. Если поле чем-то закрыто, хватит и курсора в нём.
             let _ = self.click(u32::try_from(n)?, label);
             self.ask(&format!("page.pick({n})"))?;
             if text.is_empty() {
@@ -798,7 +788,6 @@ impl Session {
             }
             let reading = Instant::now();
             page = self.read(false)?;
-            // Сайт мог отправить запрос, пока страницу читали: ответ на него важнее.
             if last || !self.tab()?.busy.values().any(|sent| *sent > reading) {
                 break;
             }

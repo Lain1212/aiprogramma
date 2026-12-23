@@ -1,4 +1,3 @@
-//! Разговор с одним сервером. Новый протокол обходится без знакомства, старый начинается с `initialize`.
 use super::{
     config::Config,
     http::{Web, marked, marks},
@@ -14,9 +13,7 @@ use std::{
 
 const MODERN: &str = "2026-07-28";
 const LEGACY: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-/// Первый запуск через npx или uvx сначала скачивает сам сервер.
 const START: Duration = Duration::from_secs(180);
-/// Старый сервер может молчать на незнакомый вопрос, тогда спрашиваем по-старому.
 const PROBE: Duration = Duration::from_secs(5);
 const LIST: Duration = Duration::from_secs(30);
 const CALL: Duration = Duration::from_secs(300);
@@ -46,7 +43,6 @@ fn in_time(limit: Duration) -> Instant {
 }
 
 impl Client {
-    /// `known` — протокол, на котором этот сервер говорил в прошлый раз.
     pub fn connect(
         config: &Config,
         known: Option<Era>,
@@ -59,7 +55,6 @@ impl Client {
         let mut client = Self::open(config, changed.clone())?;
         let mut met = client.greet(known, until, cancel);
         if own && known.is_none() && matches!(met, Err(Fault::Lost(_))) {
-            // Некоторые старые серверы закрываются от незнакомого вопроса.
             client = Self::open(config, changed)?;
             met = client.greet(Some(Era::Legacy), until, cancel);
         }
@@ -84,7 +79,6 @@ impl Client {
     fn greet(&mut self, known: Option<Era>, until: Instant, cancel: &AtomicBool) -> Result<(), Fault> {
         if known == Some(Era::Legacy) {
             return match self.introduce(None, until, cancel) {
-                // Сервер могли обновить, и по-старому он больше не понимает.
                 Err(Fault::Refused { .. } | Fault::Status(..)) => self.greet(None, until, cancel),
                 other => other,
             };
@@ -109,7 +103,6 @@ impl Client {
         self.introduce(probe, until, cancel)
     }
 
-    /// `probe` — номер первого вопроса, если ответа на него ещё не было.
     fn introduce(&mut self, probe: Option<u64>, until: Instant, cancel: &AtomicBool) -> Result<(), Fault> {
         self.speak(Era::Legacy, "");
         let id = self.next();
@@ -125,7 +118,6 @@ impl Client {
                 if reply["id"] == id {
                     reply
                 } else if settled(Ok(reply))? {
-                    // Новый сервер просто долго запускался.
                     self.speak(Era::Modern, MODERN);
                     return Ok(());
                 } else {
@@ -160,7 +152,6 @@ impl Client {
         self.last
     }
 
-    /// В новом протоколе каждый запрос сам рассказывает, кто его послал.
     fn dress(&self, mut params: Value) -> Value {
         if self.era == Era::Modern {
             params["_meta"] = json!({
@@ -200,7 +191,6 @@ impl Client {
             Link::Web(web) => web.ask(&message, &[], until, cancel),
         };
         if matches!(reply, Err(Fault::Stopped | Fault::Late)) && !(modern && matches!(self.link, Link::Web(_))) {
-            // По HTTP новому серверу хватает закрытого соединения.
             self.tell("notifications/cancelled", json!({"requestId":id,"reason":"Cancelled by the user"}));
         }
         let result = wire::outcome(reply?)?;
@@ -213,7 +203,6 @@ impl Client {
         }
     }
 
-    /// То же, но забытую сервером сессию начинает заново.
     fn ask_again(
         &mut self,
         method: &str,
@@ -283,7 +272,6 @@ impl Client {
     }
 }
 
-/// Новый ли это сервер, судя по ответу на первый вопрос. Ложь значит, что говорить надо по-старому.
 fn settled(found: Result<Value, Fault>) -> Result<bool, Fault> {
     let has = |list: &Value, version: &str| {
         list.as_array().is_some_and(|all| all.iter().any(|known| known == version))
@@ -307,7 +295,6 @@ fn heading(method: &str) -> Vec<(String, String)> {
     vec![("mcp-method".to_owned(), method.to_owned())]
 }
 
-/// Причина словами: их прочтут и пользователь, и модель.
 pub fn explain(fault: &Fault) -> String {
     let said = |text: &str| if text.is_empty() { String::new() } else { format!(": {text}") };
     match fault {
@@ -326,7 +313,6 @@ pub fn explain(fault: &Fault) -> String {
     }
 }
 
-/// Нужно ли после такой ошибки запускать сервер заново.
 pub fn broken(fault: &Fault) -> bool {
     matches!(fault, Fault::Lost(_) | Fault::Late)
 }

@@ -1,4 +1,3 @@
-//! Расписание в деле: вовремя начать, напомнить, выключить компьютер.
 use super::{Hub, Kind};
 use crate::{
     agenda::{Due, End, How, Order, Plan, Power, When, said},
@@ -11,21 +10,17 @@ use anyhow::Result;
 use chrono::{Local, Utc};
 use std::time::{Duration, Instant};
 
-/// Столько времени есть, чтобы передумать.
 const WARN: Duration = Duration::from_secs(60);
 pub const SNOOZE: u32 = 10;
 
-/// Напоминание, которое висит на экране, пока его не закроют.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
     pub title: String,
     pub text: String,
-    /// Можно попросить напомнить ещё раз.
     pub again: bool,
     chat: String,
 }
 
-/// Компьютер вот-вот выключится или уснёт.
 #[derive(Clone, Copy, Debug)]
 pub struct Leaving {
     pub power: Power,
@@ -36,7 +31,6 @@ pub struct Leaving {
 pub struct Plans {
     pub cards: Vec<Card>,
     pub leaving: Option<Leaving>,
-    /// Напоминания, которые ещё не записаны в свои чаты: там идёт работа.
     notes: Vec<(String, String)>,
 }
 
@@ -49,7 +43,6 @@ fn how(agent: &Agent, answer: Option<&ChatMessage>) -> How {
 }
 
 impl Hub {
-    /// Делает то, чему пришло время. Возвращает, когда заглянуть снова.
     pub(super) fn keep_time(&mut self) -> Option<Duration> {
         let quiet = |kind| matches!(kind, Kind::Door | Kind::Power | Kind::Paste);
         self.desk.agent.agenda.loading = self.jobs.find(|kind| !quiet(kind)).is_some();
@@ -96,7 +89,6 @@ impl Hub {
             return self.desk.start(&project.unwrap_or_default(), message);
         }
         if check {
-            // Прошлая проверка уже ничего не значит, а чат рос бы без конца.
             self.desk.restart(&plan.chat, message)?;
         } else {
             self.desk.send(&plan.chat, message)?;
@@ -104,7 +96,6 @@ impl Hub {
         Ok(plan.chat.clone())
     }
 
-    /// Помощник закончил дело из расписания.
     fn wind_up(&mut self) {
         let Some(chat) = self.desk.agent.agenda.running().map(|plan| plan.chat.clone()) else { return };
         if !self.desk.agent.idle() {
@@ -118,7 +109,6 @@ impl Hub {
             let title = "Больше не проверяю. Включить снова можно в расписании";
             self.show_card(title.into(), plan.order.what, plan.from, false);
         } else if !done && matches!(plan.order.when, When::Check(_)) {
-            // Рассказывать о каждой пустой проверке незачем.
             self.told = true;
         }
         if let Some(power) = then {
@@ -182,7 +172,6 @@ impl Hub {
         self.front.ask(Wish::Window);
     }
 
-    /// Передумали выключать компьютер.
     pub fn stay(&mut self) {
         self.plans.leaving = None;
     }

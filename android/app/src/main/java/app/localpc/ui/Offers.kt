@@ -25,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import app.localpc.Session
 import app.localpc.data.Offer
 
-/** Что можно сделать с законченной задачей. */
 @Composable
 internal fun Offered(offer: Offer, session: Session, free: Boolean) {
     var asking by rememberSaveable(offer.task) { mutableStateOf(false) }

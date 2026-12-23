@@ -48,7 +48,6 @@ pub enum Event {
     Ready(Ready),
     Delta(Delta),
     Done(Result<Reply, Failure>),
-    /// Движок упал и поднимается заново. Всё, о чём его спрашивали, нужно спросить ещё раз.
     Fell,
     Exited(String),
 }
@@ -95,7 +94,6 @@ struct Request {
 
 pub struct Session {
     tx: Sender<Request>,
-    /// Который раз поднят движок. Вопросы к прошлому запуску новому не нужны.
     run: usize,
     stop: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
@@ -160,7 +158,6 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         self.cancel();
-        // Без ожидания: большая модель выгружается долго, а процесс закроет объект задания Windows.
         if let Some(worker) = self.worker.take()
             && cfg!(test)
         {
@@ -292,13 +289,11 @@ fn arguments(
         set("--ctx-checkpoints", if tight { "4" } else { "12" }.into());
     }
     if keep && has("--slot-save-path") {
-        // Относительно папки движка: пути с кириллицей понимают не все сборки.
         set("--slot-save-path", notes::DIR.into());
     }
     if has("--no-warmup") {
         set("--no-warmup", String::new());
     }
-    // Ниже этого уровня llama.cpp не пишет, сколько памяти модель заняла на видеокарте.
     if has("--log-verbosity") {
         set("--log-verbosity", "4".into());
     }
@@ -348,7 +343,6 @@ fn on_card(log: &str) -> Option<u8> {
             }
         }
     }
-    // llama.cpp примеряет раскладку несколько раз, верна последняя. Черновая модель не в счёт.
     let largest = loads.iter().map(|l| l.3).fold(0., f64::max);
     let (done, all, card, total) =
         loads.into_iter().rev().find(|l| l.3 > 0. && l.3 >= largest * 0.9)?;
@@ -374,7 +368,6 @@ enum Cause {
     Unknown,
 }
 
-// Только после завершения: у живого llama.cpp те же слова есть в обычных предупреждениях.
 fn cause(log: &str) -> Cause {
     let t = log.to_lowercase();
     let any = |words: &[&str]| words.iter().any(|w| t.contains(w));
@@ -633,7 +626,6 @@ async fn supervise(
             return Ok(());
         }
         let (log, offset) = (server.log.clone(), server.offset);
-        // Подвисший процесс сам не закончится, а память нужна новому.
         drop(server);
         last = cause(&tail(&log, offset));
         let next = falls.next(last, index + 1 == plans.len());
@@ -662,7 +654,6 @@ struct Desk<'a> {
     timing: Option<(&'a str, Way)>,
 }
 
-/// Откуда приходят вопросы и куда уходят ответы.
 struct Line<'a> {
     rx: &'a Receiver<Request>,
     run: usize,
@@ -676,7 +667,6 @@ enum End {
     Fell,
 }
 
-// После этих ошибок llama-server жив, но считать уже не может: обычно не хватило памяти.
 fn broken(error: &str) -> bool {
     ["Compute error", "failed to process mtmd chunk"].iter().any(|text| error.contains(text))
 }
@@ -922,7 +912,6 @@ mod tests {
         trouble::kill();
         let fell = Instant::now();
         while !matches!(wait(&rx), Event::Fell) {}
-        // Спросили, ещё не зная о падении.
         session.ask(body("Отвечай кратко.", "Столица Франции? Одно слово.")).unwrap();
         session.fell();
         let after = loop {

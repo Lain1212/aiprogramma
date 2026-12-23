@@ -79,17 +79,13 @@ fn without_own(text: &str) -> String {
     if kept.len() == text.lines().count() { text.to_owned() } else { kept.join("\n") }
 }
 
-/// Как выполнить команду.
 #[derive(Clone, Debug, Default)]
 pub struct How {
-    /// Урезать права и разрешить запись только в эти папки.
     pub cage: Option<Vec<PathBuf>>,
     pub opens: Opens,
-    /// Пользователь сам попросил посмотреть папку приложения.
     pub own: bool,
 }
 
-/// Команда с обычными правами или в клетке.
 enum Running {
     Plain(platform::Process),
     Caged(cage::Process),
@@ -119,8 +115,6 @@ impl Running {
     }
 }
 
-/// Команда и так выполняется в PowerShell. Если завернуть её ещё раз, `powershell -Command "…"`, внешний
-/// подставит вместо `$_` пустоту. Возвращает то, что внутри, если кроме обёртки ничего нет.
 pub fn bare(command: &str) -> Option<String> {
     let (program, mut rest) = command.trim().split_once(char::is_whitespace)?;
     if !["powershell", "powershell.exe"].contains(&program.to_lowercase().as_str()) {
@@ -144,7 +138,6 @@ pub fn bare(command: &str) -> Option<String> {
         match (c, next) {
             ('`', Some('"' | '$' | '`')) | ('\\', Some('"')) if quote == '"' => script.extend(chars.next()),
             _ if c == quote => {
-                // Кавычка внутри бывает только удвоенной. Одиночная — это конец строки, дальше что-то ещё.
                 chars.next_if_eq(&quote)?;
                 script.push(quote);
             }
@@ -167,7 +160,6 @@ pub fn run(script: &str, dir: &Path, seconds: u64, cancel: &AtomicBool, how: &Ho
     let mut cmd = platform::shell(script);
     cmd.current_dir(dir);
     let before = folders(dir);
-    // Клетка открыта, пока команда работает, поэтому объявлена раньше.
     let cage = how.cage.as_deref().map(cage::enter).transpose();
     let started = match &cage {
         Ok(None) => Running::plain(&mut cmd),
@@ -218,7 +210,6 @@ pub fn run(script: &str, dir: &Path, seconds: u64, cancel: &AtomicBool, how: &Ho
         thread::sleep(Duration::from_millis(20));
     };
     if status.is_some() {
-        // Открытые командой программы продолжают работать и могут держать вывод. Из клетки не остаётся ничего.
         if let Running::Plain(process) = &mut process {
             process.release();
         }
@@ -247,7 +238,6 @@ pub fn run(script: &str, dir: &Path, seconds: u64, cancel: &AtomicBool, how: &Ho
         _ => "",
     };
     let settled = ok && (text.is_empty() || !note.is_empty());
-    // Windows печатает только папку, внутри которой создана новая, и модель путает их пути.
     let made: String = folders(dir)
         .iter()
         .filter(|name| !before.contains(*name))

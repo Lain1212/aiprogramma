@@ -1,4 +1,3 @@
-//! Загрузки: модели, зрение, голос, плагины, новая версия. Могут идти сразу несколько.
 use super::{Hub, Place};
 use crate::{
     catalog,
@@ -13,17 +12,13 @@ use std::{path::PathBuf, sync::atomic::AtomicBool};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// Какая модель и какой вариант: обычный или без цензуры.
     Model(usize, usize),
     Vision,
     Voice,
     Update,
     Plugin(Option<usize>),
-    /// Разрешение в брандмауэре.
     Door,
-    /// Выключение или сон компьютера.
     Power,
-    /// Ответ вставляется в чужую программу.
     Paste,
 }
 

@@ -1,5 +1,3 @@
-//! Что из чужих инструментов видит модель. Немного — напрямую, много — через поиск:
-//! маленькая модель тонет в десятках описаний, а каждое стоит токенов.
 use super::{
     book::Known,
     schema::{signature, simplify, tidy},
@@ -9,7 +7,6 @@ use std::collections::{BTreeSet, HashSet};
 
 pub const FIND: &str = "find_tools";
 pub const USE: &str = "use_tool";
-/// Около полутора тысяч токенов: столько же занимают все инструменты для окон.
 const ROOM: usize = 6_000;
 const FEW: usize = 12;
 const NAME: usize = 64;
@@ -17,19 +14,15 @@ const ABOUT: usize = 300;
 const FOUND: usize = 5;
 const LISTED: usize = 60;
 
-/// Инструмент сервера, каким его видит модель.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Foreign {
-    /// Имя для модели: `сервер__инструмент`.
     pub name: String,
     pub server: String,
     pub tool: String,
     pub title: String,
     pub about: String,
     pub schema: Value,
-    /// Сервер обещает, что ничего не меняет. Разрешению это не замена.
     pub reads: bool,
-    /// Сервер предупреждает, что может удалить или испортить.
     pub destroys: bool,
 }
 
@@ -118,7 +111,6 @@ impl Offer {
         ]
     }
 
-    /// Без этой строки модель не вспоминает о подключённых программах и лезет в консоль.
     pub fn told(&self) -> Option<String> {
         if self.tools.is_empty() {
             return None;
@@ -150,7 +142,6 @@ impl Offer {
     }
 }
 
-/// Окончание слова мешает искать: creating и create — об одном.
 fn stem(word: &str) -> String {
     let size = word.chars().count();
     let kept = match size {

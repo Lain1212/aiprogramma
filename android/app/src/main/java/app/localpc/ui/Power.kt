@@ -40,7 +40,6 @@ val Mode.label: String
         Mode.Auto -> "Сам"
     }
 
-/** Готова ли модель, в двух словах. */
 internal fun brief(home: Home): String = when (home.engine.state) {
     Power.Off -> if (home.models.any { it.chosen }) "Модель выключена" else "Модель не выбрана"
     Power.Loading -> home.engine.text.ifEmpty { "Модель загружается" }
@@ -48,7 +47,6 @@ internal fun brief(home: Home): String = when (home.engine.state) {
     Power.Failed -> "Модель не запустилась"
 }
 
-/** Расписание выключает компьютер. Минуту это ещё можно отменить. */
 @Composable
 internal fun LeavingCard(session: Session, view: View) {
     val leaving = view.home?.leaving?.takeIf { view.online } ?: return
@@ -78,7 +76,6 @@ private fun Light(home: Home?, size: Dp = 7.dp) {
     Box(Modifier.size(size).clip(CircleShape).background(color))
 }
 
-/** Вторая строка сверху: одного взгляда хватает, чтобы понять, готова ли модель. */
 @Composable
 fun Readiness(view: View, open: () -> Unit) {
     val home = view.home ?: return
@@ -98,7 +95,6 @@ fun Readiness(view: View, open: () -> Unit) {
     }
 }
 
-/** Модель и режим под полем ввода. */
 @Composable
 fun Brainpower(view: View, open: () -> Unit) {
     val model = view.home?.models?.find { it.chosen }
@@ -120,7 +116,6 @@ fun Brainpower(view: View, open: () -> Unit) {
     }
 }
 
-/** Дело, ради которого придётся прервать помощника. */
 private class Break(val title: String, val text: String, val yes: String, val act: () -> Unit)
 
 @Composable
@@ -170,7 +165,6 @@ fun Powers(session: Session, view: View) {
     doubt?.let { Dialog(it.title, it.text, it.yes, it.act, danger = true) { doubt = null } }
 }
 
-/** Что с выбранной моделью и одна кнопка: запустить или остановить. */
 @Composable
 private fun Switchboard(session: Session, view: View, home: Home, stop: () -> Unit) {
     val state = home.engine.state

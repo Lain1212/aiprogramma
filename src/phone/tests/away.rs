@@ -1,4 +1,3 @@
-//! Дорога не из дома. Оба конца на этом компьютере, поэтому чужие серверы не нужны.
 use super::*;
 use crate::phone::away::{ALPN, STRANGER, host};
 use iroh::{
@@ -8,7 +7,6 @@ use iroh::{
 use std::net::SocketAddr;
 use tokio::{io, net::TcpListener, runtime::Handle, time::timeout};
 
-/// Крутит сеть, пока проверка занята своим.
 fn world() -> Handle {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let handle = runtime.handle().clone();
@@ -24,12 +22,10 @@ async fn end() -> Endpoint {
     builder.bind_addr("127.0.0.1:0").unwrap().bind().await.unwrap()
 }
 
-/// Чем кончилась связь.
 async fn over(line: &Connection) -> String {
     timeout(Duration::from_secs(10), line.closed()).await.expect("связь осталась").to_string()
 }
 
-/// То же, что делает телефон: местный вход, а за ним дорога до компьютера.
 async fn entrance(line: Connection) -> SocketAddr {
     let door = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = door.local_addr().unwrap();
@@ -121,7 +117,6 @@ fn the_door_opens_only_when_asked_and_says_what_is_wrong() {
     assert_eq!((secret.len(), std::fs::read(&key).unwrap()), (32, secret));
 }
 
-/// С настоящим ретранслятором: телефон знает только то, что ему сказали дома.
 #[test]
 #[ignore = "Нужен интернет"]
 fn live_away() {

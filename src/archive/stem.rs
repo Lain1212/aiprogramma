@@ -1,7 +1,3 @@
-//! Слова для поиска: без окончаний, без регистра и без тех, что есть в любом разговоре.
-//!
-//! Русские окончания отрезаются по правилам Snowball: http://snowball.tartarus.org/algorithms/russian/stemmer.html
-
 const VOWELS: &str = "аеиоуыэюя";
 const IDLE: &str = "а без бы был была были было быть в вам вас ваш во вот все всё вы где да для до его ее если есть еще \
     же за и из или им их к как ко когда кто ли мне мной можно мой мы на над надо нам нас наш не него нее нет ни них но \
@@ -18,7 +14,6 @@ const VERB_A: &str = "ла на ете йте ли й л ем н ло но ет 
 const VERB: &str = "ила ыла ена ейте уйте ите или ыли ей уй ил ыл им ым ен ило ыло ено ят ует уют ит ыт ены ить ыть ишь ую ю";
 const NOUN: &str = "а ев ов ие ье е иями ями ами еи ии и ией ей ой ий й иям ям ием ем ам ом о у ах иях ях ы ь ию ью ю ия ья я";
 
-/// Слово текста: где оно начинается и какое.
 pub fn tokens(text: &[char]) -> Vec<(usize, String)> {
     let mut found: Vec<(usize, String)> = Vec::new();
     let mut inside = false;
@@ -35,7 +30,6 @@ pub fn tokens(text: &[char]) -> Vec<(usize, String)> {
     found
 }
 
-/// Основа слова. `None` — искать по такому слову бесполезно.
 pub fn stem(word: &str) -> Option<&str> {
     let long = word.chars().nth(1).is_some() || word.contains(|c: char| c.is_numeric());
     if !long || IDLE.split_whitespace().any(|idle| idle == word) {
@@ -56,7 +50,6 @@ fn vowel(c: char) -> bool {
     VOWELS.contains(c)
 }
 
-/// Отрезает самое длинное из окончаний. Те, что в `shy`, бывают только после «а» и «я».
 fn cut<'a>(word: &'a str, from: usize, shy: &str, free: &str) -> Option<&'a str> {
     let tail = word.get(from..)?;
     let before = |end: &str| tail.strip_suffix(end);

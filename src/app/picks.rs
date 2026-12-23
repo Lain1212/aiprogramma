@@ -1,4 +1,3 @@
-//! Окна Windows, в которых выбирают файл или папку. Пока такое окно открыто, чат не замирает.
 use super::App;
 use crate::hub::Hub;
 use anyhow::Result;
@@ -22,7 +21,6 @@ impl App {
         pick: Pick,
         work: impl FnOnce() -> Result<Option<PathBuf>> + Send + 'static,
     ) {
-        // Второе окно выбора поверх первого только запутает.
         if self.picks.find(|_| true).is_none() {
             self.picks.start(pick, move |_, _| work());
         }

@@ -1,4 +1,3 @@
-//! Убирает из текста личное: пароли, ключи, почту, телефоны, номера карт и имя папки пользователя.
 use std::path::Path;
 
 pub const HIDDEN: &str = "‹скрыто›";
@@ -12,7 +11,6 @@ pub fn clean(text: &str) -> String {
     numbers(&words(&homeless(text, &crate::paths::home())))
 }
 
-/// Вместо личной папки пишет `~`.
 fn homeless(text: &str, home: &Path) -> String {
     let home = home.to_string_lossy();
     let forms = [home.to_string(), home.replace('\\', "\\\\"), home.replace('\\', "/")];
@@ -34,7 +32,6 @@ fn homeless(text: &str, home: &Path) -> String {
     out
 }
 
-/// Сколько байт занимает `what` в начале текста, если большие и маленькие буквы не различать.
 fn start(text: &str, what: &str) -> Option<usize> {
     let mut rest = text.chars();
     for c in what.chars() {
@@ -52,7 +49,6 @@ fn inner(c: char) -> bool {
 
 fn words(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    // Прошлое слово называет секрет, и дальше точно идёт он сам.
     let (mut key, mut firm) = (false, false);
     let mut rest = text;
     while let Some(first) = rest.chars().next() {
@@ -103,7 +99,6 @@ fn mail(word: &str) -> bool {
     })
 }
 
-/// Прячет телефоны, карты и счета: длинные номера, разбитые пробелами, скобками и дефисами.
 fn numbers(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;

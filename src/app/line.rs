@@ -1,4 +1,3 @@
-//! Окошко строки поверх любой программы.
 use super::{markdown, steps::ask, theme, thread::Act};
 use crate::{
     desk::story,
@@ -18,13 +17,10 @@ const GAP: f32 = 8.;
 const EDGE: i8 = 14;
 const READY: [&str; 5] = ["Переведи", "Исправь ошибки", "Сократи", "Объясни", "Ответь на это"];
 
-/// То, что окошко помнит между кадрами.
 #[derive(Default)]
 pub(super) struct Strip {
-    /// Сколько кадров оно уже на экране.
     frames: u32,
     height: f32,
-    /// На него уже смотрели: если теперь смотрят в другое место, пора уйти.
     looked: bool,
 }
 
@@ -76,7 +72,6 @@ impl Strip {
             Then::Expand => hub.expand_line(),
             Then::Stop => hub.stop_line(),
             Then::Close => hub.close_line(),
-            // Пока ничего не спросили, строка не мешает: щёлкнули мимо, и её нет.
             Then::Nothing if left && hub.line.as_ref().is_some_and(|line| line.chat.is_none()) => {
                 hub.close_line();
             }
@@ -87,8 +82,6 @@ impl Strip {
         }
     }
 
-    /// Ставит окошко в верхнюю треть того экрана, где работает человек. Размер точки известен
-    /// только после появления, а на другом экране он может быть другим.
     fn place(&mut self, line: &Line, ctx: &Context) {
         self.frames += 1;
         if self.frames > 3 {
@@ -219,7 +212,6 @@ fn body(ui: &mut Ui, hub: &Hub, then: &mut Then) {
     }
 }
 
-/// Показывает строку, когда большого окна нет, и возвращается, когда её убрали.
 pub fn open_line(hub: &Shared, bell: &Bell, front: &Front) -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: builder(),

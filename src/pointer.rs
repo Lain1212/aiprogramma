@@ -1,5 +1,3 @@
-//! Указатель помощника. Программы и сайты нажимаются в фоне, настоящая мышь остаётся у пользователя,
-//! а этот указатель показывает, куда помощник идёт, что нажимает и что он думает.
 mod draw;
 #[cfg(windows)]
 mod window;
@@ -26,7 +24,6 @@ enum Order {
     Rest,
 }
 
-/// Начало задачи. Окно, с которым помощник станет работать, один раз выйдет вперёд.
 pub fn begin(allowed: bool) {
     ALLOWED.store(allowed, Ordering::Release);
     FRESH.store(allowed, Ordering::Release);
@@ -41,7 +38,6 @@ fn send(order: Order) -> bool {
     line.as_ref().is_some_and(|line| line.send(order).is_ok())
 }
 
-/// Волна от нажатия.
 pub fn tap() {
     send(Order::Tap);
 }
@@ -50,13 +46,11 @@ pub fn think(on: bool) {
     send(Order::Think(on));
 }
 
-/// Конец задачи: указатель растворяется.
 pub fn rest() {
     FRESH.store(false, Ordering::Release);
     send(Order::Rest);
 }
 
-/// Убирает указатель, пока снимается экран: модели он только мешает.
 pub fn aside<T>(work: impl FnOnce() -> T) -> T {
     let hide = |hidden| {
         let (done, wait) = mpsc::channel();
@@ -70,14 +64,12 @@ pub fn aside<T>(work: impl FnOnce() -> T) -> T {
     result
 }
 
-/// Ведёт указатель к точке экрана и ждёт, пока он долетит.
 pub fn glide(to: (i32, i32), over: isize) {
     if let Some(wait) = follow(to, over) {
         let _ = wait.recv_timeout(LONGEST);
     }
 }
 
-/// То же, но без ожидания.
 pub fn follow(to: (i32, i32), over: isize) -> Option<mpsc::Receiver<()>> {
     if !wanted() {
         return None;
@@ -104,7 +96,6 @@ pub fn follow(to: (i32, i32), over: isize) -> Option<mpsc::Receiver<()>> {
     }
 }
 
-/// Выводит окно вперёд при первом действии задачи, если сейчас впереди само приложение.
 pub fn present(window: isize) {
     if wanted() && FRESH.swap(false, Ordering::AcqRel) {
         #[cfg(windows)]
@@ -114,7 +105,6 @@ pub fn present(window: isize) {
     }
 }
 
-/// Окно программы и место на экране, где начинается страница.
 #[cfg(windows)]
 pub use window::page;
 #[cfg(not(windows))]
@@ -122,7 +112,6 @@ pub fn page(_: u32) -> Option<(isize, (i32, i32))> {
     None
 }
 
-/// Снимает экран в файл и считает на нём точки цвета указателя.
 #[cfg(test)]
 pub fn screen(name: &str) -> usize {
     let path = std::env::current_dir().unwrap().join(format!("screen-{name}.png"));
@@ -132,7 +121,6 @@ pub fn screen(name: &str) -> usize {
          [Drawing.Graphics]::FromImage($p).CopyFromScreen(0,0,0,0,$p.Size);$p.Save('{}')",
         path.display()
     );
-    // Видимая консоль закрыла бы указатель.
     let quiet = crate::platform::Process::spawn(&mut crate::platform::shell(&script));
     assert!(quiet.unwrap().child.wait().unwrap().success());
     let picture = image::open(path).unwrap().to_rgb8();
@@ -140,7 +128,6 @@ pub fn screen(name: &str) -> usize {
     picture.pixels().filter(violet).count()
 }
 
-/// Полёт от точки к точке по лёгкой дуге.
 struct Flight {
     from: Point,
     bend: Point,

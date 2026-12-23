@@ -22,14 +22,12 @@ private const val UNREADABLE = "Файл не читается. Выберите
 private const val FULL = "На телефоне не хватает места"
 private const val SPARE = 100_000_000L
 
-/** Файлы телефона: те, что выбрали или прислали, и те, что пришли с компьютера. */
 class Shelf(private val context: Context) {
     private val files = context.contentResolver
     private val types = MimeTypeMap.getSingleton()
     private val copies get() = File(context.cacheDir, "copies")
 
     init {
-        // Остались, если приложение закрыли посреди отправки.
         copies.deleteRecursively()
     }
 
@@ -54,7 +52,6 @@ class Shelf(private val context: Context) {
         Label(if ('.' in clean || end == null) clean else "$clean.$end", size?.takeIf { it > 0 })
     }
 
-    /** Даёт [use] файл с точным размером: без него компьютер не поймёт, что файл дошёл целиком. */
     suspend fun <T> open(uri: Uri, use: suspend (Source) -> T): T {
         val size = withContext(Dispatchers.IO) {
             guarded { files.openAssetFileDescriptor(uri, "r")?.use { it.length } } ?: 0
@@ -94,7 +91,6 @@ class Shelf(private val context: Context) {
         if (room < bytes + SPARE) throw Spoiled(FULL)
     }
 
-    /** Кладёт файл в [place], а без него в «Загрузки». Недописанный файл не остаётся. */
     fun keep(name: String, place: Uri?, size: Long, moved: (Float) -> Unit, body: InputStream): Uri {
         if (place != null) {
             write(place, size, moved, body)
@@ -117,7 +113,6 @@ class Shelf(private val context: Context) {
     private fun entry(name: String) = ContentValues().apply {
         put(MediaStore.Downloads.DISPLAY_NAME, name)
         put(MediaStore.Downloads.MIME_TYPE, kind(name))
-        // Пока файл не дописан, другие приложения его не видят.
         put(MediaStore.Downloads.IS_PENDING, 1)
     }
 
@@ -148,7 +143,6 @@ class Shelf(private val context: Context) {
         types.getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
 }
 
-/** За чужим адресом стоит чужой код, и упасть он может как угодно. */
 private inline fun <T> guarded(work: () -> T?): T? = try {
     work()
 } catch (_: Exception) {

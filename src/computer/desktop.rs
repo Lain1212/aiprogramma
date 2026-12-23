@@ -233,7 +233,6 @@ impl DesktopAction {
         Ok(())
     }
 
-    // LibreOffice теряет символы, введённые в фоне.
     pub fn prefer_foreground_for_calc(&mut self) {
         match self {
             Self::TypeText {
@@ -293,7 +292,6 @@ impl DesktopAction {
         !self.read_only() && !matches!(self, Self::Launch { .. } | Self::Focus { .. })
     }
 
-    /// Нужно ли на это согласие.
     pub fn restricted(&self) -> bool {
         self.needs_confirmation() || self.advanced()
     }
@@ -461,7 +459,6 @@ trait Rpc {
     fn wait(&mut self, ms: u64) {
         thread::sleep(Duration::from_millis(ms));
     }
-    /// Впереди ли окно прямо сейчас. Помнить это нельзя: его закрывают собой и человек, и другие программы.
     fn front(&self, window: u64) -> bool;
 }
 
@@ -481,11 +478,9 @@ pub struct Desktop {
     uncertain_input: Option<String>,
     unheard: Option<(u64, Value)>,
     known: Option<(u64, BTreeMap<u64, String>)>,
-    /// Номера элементов в окнах, где помощник уже был: он вернётся и вспомнит их.
     numbers: HashMap<(u64, u64), Numbers>,
 }
 
-/// Столько окон помнится сразу.
 const WINDOWS: usize = 16;
 
 impl Desktop {
@@ -499,7 +494,6 @@ impl Desktop {
         })
     }
 
-    /// Подпись на том, что собираются нажать.
     pub(super) fn label(&self, action: &DesktopAction) -> Option<&str> {
         let DesktopAction::Click { window_id, button: None | Some(Button::Left), .. } = action else { return None };
         input::label(self.last.as_ref().filter(|last| last.window.id == *window_id)?, action)
@@ -791,7 +785,6 @@ impl Desktop {
                 driver.wait(200);
             }
             let current = windows(driver)?;
-            // Приложения из магазина перезапускаются в другом процессе.
             if let Some(window) = current
                 .iter()
                 .filter(|w| {
@@ -804,7 +797,6 @@ impl Desktop {
                 })
                 .max_by_key(|w| (!before.iter().any(|old| old.id == w.id), w.z))
             {
-                // После запуска драйвер возвращает вперёд прежнее окно.
                 let _ = window.focus(driver);
                 return self.window_observation(driver, window.clone());
             }

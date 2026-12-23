@@ -28,8 +28,6 @@ struct Found {
     text: String,
 }
 
-// Cloudflare закрывает эти сервисы для целых стран и сетей VPN. Чтобы не ждать отказа каждый раз,
-// закрытый сервис десять минут не спрашиваем.
 static CLOSED: Mutex<Vec<(&str, Instant)>> = Mutex::new(Vec::new());
 const REFUSED: &str = "Поиск не пускает этот компьютер. Так бывает из-за страны или VPN";
 

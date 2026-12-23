@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Ключ от компьютера не уезжает ни в облако, ни на другой телефон. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="root" />

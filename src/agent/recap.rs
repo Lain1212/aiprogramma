@@ -1,4 +1,3 @@
-//! Что остаётся от задачи, когда подробности не помещаются: сделанное, неудачи, выписка и план.
 use super::{context::task, kinds};
 use crate::storage::{Aside, ChatMessage, Outcome, Role, Window};
 use anyhow::{Context, Result, ensure};
@@ -6,7 +5,6 @@ use serde_json::Value;
 
 const FAILURES: usize = 8;
 
-/// Пункты длинной задачи, как их записала сама модель.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
     pub done: Vec<String>,
@@ -41,7 +39,6 @@ impl Plan {
         format!("План: сделано {} из {}", self.done.len(), self.count())
     }
 
-    /// Короткий пересказ для модели.
     pub fn told(&self) -> String {
         let list = |items: &[String], longest| crate::text::clip(&items.join("; "), longest);
         let mut text = String::new();
@@ -68,12 +65,10 @@ fn last_plan(messages: &[ChatMessage]) -> Option<Plan> {
     calls.filter(|call| call.name == kinds::PLAN).find_map(|call| Plan::read(&call.arguments).ok())
 }
 
-/// Последний план текущей задачи.
 pub fn plan(messages: &[ChatMessage]) -> Option<Plan> {
     last_plan(work(messages))
 }
 
-/// Сколько действий сделано по текущей задаче. План сам по себе не действие.
 pub fn acts(messages: &[ChatMessage]) -> usize {
     let work = work(messages);
     let plans = work.iter().flat_map(|m| &m.calls).filter(|call| call.name == kinds::PLAN).count();
@@ -108,13 +103,11 @@ pub fn steps<'a>(
     lines
 }
 
-/// Что пробовали и почему не вышло. Одинаковые попытки сходятся в одну строку.
 pub fn failures(messages: &[ChatMessage], keep: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for message in messages {
         let Some(result) = &message.tool else { continue };
         let fine = result.outcome == Outcome::Ok;
-        // Пропущенные вслед за неудачей шаги никто не пробовал.
         if fine && message.aside.is_none() || message.content.starts_with("Не выполнялось") {
             continue;
         }
@@ -128,8 +121,6 @@ pub fn failures(messages: &[ChatMessage], keep: usize) -> Vec<String> {
     lines
 }
 
-/// Итог той части задачи, которую модель уже не видит. Меняется только вместе с окном: иначе
-/// модель перечитывала бы всю переписку.
 pub fn recap(messages: &[ChatMessage], window: &Window, room: usize) -> String {
     let current = task(messages);
     let hidden = &messages[current..window.steps.clamp(current, messages.len())];

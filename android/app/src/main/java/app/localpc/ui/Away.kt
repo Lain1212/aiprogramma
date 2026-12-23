@@ -28,7 +28,6 @@ import app.localpc.Lock
 import app.localpc.Session
 import app.localpc.View
 
-/** Всё о дороге не из дома, что видно над чатом: предложение, согласие и пометка, что связь идёт через интернет. */
 @Composable
 fun AwayStrip(session: Session, view: View) {
     val passage by session.outside.passage.collectAsStateWithLifecycle()
@@ -75,7 +74,6 @@ private fun Proposal(opening: Boolean, go: () -> Unit) {
     }
 }
 
-/** Что человек должен знать, прежде чем согласиться. */
 @Composable
 private fun Consent(session: Session, gone: () -> Unit) {
     val context = LocalContext.current
@@ -126,7 +124,6 @@ private fun Consent(session: Session, gone: () -> Unit) {
     }
 }
 
-/** Строка в настройках телефона. */
 @Composable
 fun AwaySetting(session: Session, view: View) {
     var explaining by rememberSaveable { mutableStateOf(false) }

@@ -1,4 +1,3 @@
-//! Ровно столько HTTP, сколько нужно телефону.
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::HashMap,
@@ -13,13 +12,10 @@ pub struct Request {
     pub path: String,
     pub query: HashMap<String, String>,
     pub key: String,
-    /// Сколько байт в теле. Само тело ещё не прочитано.
     pub size: u64,
-    /// Телефон не пошлёт тело, пока не услышит [`go_on`].
     pub polite: bool,
 }
 
-/// Читает запрос без тела. `None` — телефон закрыл соединение между запросами.
 pub fn read(stream: &mut impl Read, rest: &mut Vec<u8>) -> Result<Option<Request>> {
     let mut piece = [0; 8192];
     let (request, start) = loop {
@@ -51,7 +47,6 @@ pub fn body(stream: &mut impl Read, rest: &mut Vec<u8>, size: u64, limit: u64) -
     Ok(body)
 }
 
-/// Переливает тело запроса, не собирая его в памяти.
 pub fn pour(
     stream: &mut impl Read,
     rest: &mut Vec<u8>,
@@ -116,7 +111,6 @@ pub fn send(
     Ok(stream.flush()?)
 }
 
-/// Ответ, который продолжается, пока телефон слушает.
 pub struct Stream<'a, W: Write>(&'a mut W);
 
 impl<'a, W: Write> Stream<'a, W> {

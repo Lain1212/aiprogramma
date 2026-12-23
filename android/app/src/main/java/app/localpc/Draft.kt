@@ -26,7 +26,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-/** Фото или файл, который приложат к сообщению. Фото помощник увидит, файл ляжет в «Загрузки». */
 @Stable
 class Cargo(val uri: Uri?, photo: Boolean, var bytes: ByteArray? = null) {
     val id: String = UUID.randomUUID().toString()
@@ -38,7 +37,6 @@ class Cargo(val uri: Uri?, photo: Boolean, var bytes: ByteArray? = null) {
     internal var look: Job? = null
 }
 
-/** Сообщение, которое ещё не отправлено. */
 @Stable
 class Draft(
     private val session: Session,
@@ -52,20 +50,15 @@ class Draft(
     val text = TextFieldState()
     val cargo = mutableStateListOf<Cargo>()
 
-    /** Отправленное сообщение, которое исправляют. */
     var editing by mutableStateOf<Edit?>(null)
 
-    /** «Отправить» уже нажали, а фото и файлы ещё в пути. */
     var leaving by mutableStateOf(false)
         private set
 
-    /** Положить на компьютер и сами файлы фотографий. */
     var whole by mutableStateOf(false)
 
-    /** Пришло из другого приложения через «Поделиться». */
     var shared by mutableStateOf(false)
 
-    /** Поле ввода ждёт курсора. */
     var calling by mutableStateOf(false)
 
     val empty get() = text.text.isBlank() && cargo.isEmpty()
@@ -92,7 +85,6 @@ class Draft(
         shared = false
     }
 
-    /** Присланное другим приложением ждёт кнопки «Отправить» и до неё никуда не уходит. */
     fun welcome(gift: Shared) {
         if (editing != null) clear()
         session.fresh()
@@ -102,7 +94,6 @@ class Draft(
         gift.lost?.let(session::say)
         scope.launch {
             val pictures = gift.files.filter { shelf.image(it) }
-            // Столько картинок помощник за раз не разглядит. Скорее всего, их просто переносят.
             val photos = if (pictures.size <= PICTURES) pictures else emptyList()
             attach(photos, photo = true, wait = true)
             attach(gift.files - photos.toSet(), photo = false, wait = true)
@@ -137,11 +128,9 @@ class Draft(
         if (!item.photo) return
         val bytes = item.bytes ?: item.uri?.let { context.shrink(it) }
         item.bytes = bytes
-        // С такой картинкой телефон не справился, но файлом она дойдёт.
         if (bytes == null) item.photo = false else item.preview = small(bytes)
     }
 
-    /** Отправляет на компьютер. Повторный вызов начинает сначала. */
     fun carry(item: Cargo) {
         val before = item.trip as? Trip.There
         carrier.start(item, { item.trip = it }) {
@@ -173,7 +162,6 @@ class Draft(
         return Trip.There(image, file, SystemClock.elapsedRealtime())
     }
 
-    /** Уже лежит на компьютере, и компьютер об этом ещё помнит. */
     private fun arrived(item: Cargo): Boolean {
         val there = item.trip as? Trip.There ?: return false
         val missing = item.photo && whole && item.uri != null && there.file == null
@@ -181,7 +169,6 @@ class Draft(
     }
 
     fun drop(item: Cargo) {
-        // Человек передумал: отправлять остальное без его слова рано.
         leaving = false
         item.look?.cancel()
         carrier.cancel(item)
@@ -201,12 +188,10 @@ class Draft(
         depart()
     }
 
-    /** «Отправить» нажали, но пока файлы шли, передумали. */
     fun hold() {
         leaving = false
     }
 
-    /** Отправляет сообщение, как только всё приложенное дошло. */
     private fun depart() {
         if (cargo.any { it.trip is Trip.Failed }) leaving = false
         if (!leaving) return
@@ -223,13 +208,11 @@ class Draft(
                 shared = false
                 whole = false
             } else if (trouble is Refused && session.view.value.home?.chats?.any { it.busy } != true) {
-                // Компьютер мог перезапуститься и забыть присланное. В следующий раз всё уйдёт заново.
                 gone.forEach { it.trip = Trip.Waiting }
             }
         }
     }
 
-    /** Компьютер теперь другой: номера прежнего ему ничего не скажут. */
     fun astray() {
         leaving = false
         for (item in cargo) {
@@ -243,7 +226,6 @@ class Draft(
         const val FILES = 20
         const val OLD = "Компьютер ещё не умеет принимать файлы. Обновите на нём LocalPC Agent"
 
-        /** Компьютер хранит неотправленное час. */
         private const val KEPT = 50 * 60_000L
     }
 }

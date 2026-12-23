@@ -21,7 +21,6 @@ const LEAST_THOUGHTS: usize = 150;
 pub(super) const LEAST_STEP: usize = 60;
 const SLOW_PACE: f32 = 8.;
 
-/// Разговор с моделью: что ей отправить и что делать с ответом.
 impl Agent {
     pub(super) fn append(&mut self, chat: &mut ChatThread, delta: Delta) {
         let Some(delta) = self.overheard(delta) else { return };
@@ -59,7 +58,6 @@ impl Agent {
         let carries = self.carries(chat);
         let mut body = self.request(chat, env, &ready);
         if carries {
-            // Начатый ответ уходит последним, и сервер пишет его дальше.
             body["chat_template_kwargs"] = json!({"enable_thinking": false});
         } else {
             chat.push(ChatMessage::new(Role::Assistant, ""));
@@ -87,7 +85,6 @@ impl Agent {
         }
     }
 
-    /// Все инструменты разговора. Список один на все вопросы модели: от другого она перечитывала бы разговор заново.
     pub(super) fn kit(&self, env: &Env) -> Vec<Value> {
         let mut tools = tools::schemas(&Access::of(env.settings), env.listed);
         if env.settings.mode != Mode::Chat {
@@ -129,7 +126,6 @@ impl Agent {
         body
     }
 
-    /// Сколько токенов раздумий не заставят ждать. Медленный компьютер думает короче, а не дольше.
     pub(super) fn bearable(&self, depth: Level, ready: &Ready) -> Option<usize> {
         let slow = !ready.gpu || ready.spills.is_some();
         let pace = Some(self.speed).filter(|speed| *speed > 0.).or(ready.pace);
@@ -162,13 +158,11 @@ impl Agent {
         self.compose(chat, limit, env, ready, system, tools)
     }
 
-    /// Сколько знаков переписки поместится вместе с инструкциями и ответом.
     pub(super) fn room(&self, ready: &Ready, system: &str, tools: &[Value]) -> usize {
         let room = ((ready.ctx - reserve(ready)) as f32 * self.ratio) as usize;
         room.saturating_sub(fixed(system, tools)).max(1500)
     }
 
-    /// Запрос с той частью переписки, что видна в окне.
     pub(super) fn compose(
         &mut self,
         chat: &ChatThread,

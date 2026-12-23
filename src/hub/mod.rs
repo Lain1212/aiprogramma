@@ -1,5 +1,3 @@
-//! Помощник целиком: чаты, модель, голос, телефон и загрузки. Живёт в своём потоке и не зависит от
-//! окна: окно только показывает его и передаёт просьбы.
 mod bell;
 mod line;
 mod link;
@@ -44,13 +42,11 @@ use std::{
     time::Duration,
 };
 
-/// Как часто проверять модель, даже если ничего не происходит: её пора выключить или сохранить чат.
 const OFTEN: Duration = Duration::from_secs(2);
 const SELDOM: Duration = Duration::from_secs(60);
 
 pub type Shared = Arc<Mutex<Hub>>;
 
-/// То, что пользователь пишет, но ещё не отправил.
 #[derive(Default)]
 pub struct Draft {
     pub text: String,
@@ -60,11 +56,9 @@ pub struct Draft {
 
 pub struct Editing {
     pub index: usize,
-    /// Что было в поле до того, как взялись менять старое сообщение.
     before: String,
 }
 
-/// Куда окну стоит перейти.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     Chat,
@@ -79,7 +73,6 @@ pub enum Sent {
     No,
 }
 
-/// Что сказать пользователю, который смотрит в другую сторону.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Told {
     pub title: &'static str,
@@ -98,23 +91,17 @@ pub struct Hub {
     pub talk: Talk,
     pub jobs: Jobs<Kind>,
     pub plans: Plans,
-    /// Строка поверх чужой программы, пока она на экране.
     pub line: Option<Line>,
     pub plugins: Vec<Plugin>,
     pub update: update::Check,
-    /// Скачанная новая версия, которую осталось запустить.
     pub fresh: Option<PathBuf>,
     pub notice: Option<String>,
     pub place: Option<Place>,
-    /// Пусто, только если не удалось создать ключ этого компьютера.
     pub phone: Option<Phone>,
-    /// Пока тянут ползунок, настройки не сохраняются.
     pub dragging: bool,
     saved: AppSettings,
     summon: Option<Hotkey>,
-    /// Нажатия клавиш строки и то, что было выделено в этот момент.
     calls: (Sender<Grabbed>, Receiver<Grabbed>),
-    /// Модель, которую просили скачать последней: её и включать.
     wanted: Option<Kind>,
     told: bool,
     awake: bool,
@@ -126,7 +113,6 @@ pub fn lock(hub: &Shared) -> MutexGuard<'_, Hub> {
     hub.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Без помощника окно было бы пустой картинкой, поэтому его поломка закрывает программу целиком.
 struct Fuse;
 
 impl Drop for Fuse {
@@ -137,7 +123,6 @@ impl Drop for Fuse {
     }
 }
 
-/// Запускает помощника. Поток закончится, когда позвонят `Bell::finish`.
 pub fn work(hub: Shared, quiet: bool) -> std::io::Result<JoinHandle<()>> {
     let (bell, front) = {
         let hub = lock(&hub);
@@ -206,7 +191,6 @@ impl Hub {
         Ok(hub)
     }
 
-    /// Занимает клавиши, сеть и микрофон, если они нужны по настройкам.
     fn begin(&mut self, quiet: bool) {
         self.listen();
         self.tune_voice();
@@ -222,7 +206,6 @@ impl Hub {
         self.front.repaint();
     }
 
-    /// Смотрит, что нового, и делает следующий шаг.
     pub fn turn(&mut self) -> Turn {
         self.collect();
         self.serve_phone();
@@ -246,7 +229,6 @@ impl Hub {
         Turn { changed, told: self.tell(), rest }
     }
 
-    /// Компьютер не засыпает, пока есть чего ждать: задачу, телефон, загрузку или событие.
     fn keep_awake(&mut self) {
         let waits = self.desk.agent.agenda.waits() || self.jobs.find(|_| true).is_some();
         let awake = waits || self.desk.settings.phone || !self.desk.agent.idle();
@@ -262,7 +244,6 @@ impl Hub {
         self.desk.agent.host.stop();
     }
 
-    /// Изменившиеся настройки начинают действовать и ложатся на диск.
     fn apply(&mut self) -> bool {
         if self.dragging || self.desk.settings == self.saved {
             return false;
@@ -312,7 +293,6 @@ impl Hub {
         }
     }
 
-    /// Помощник закончил или ждёт ответа: об этом нужно сказать один раз.
     fn tell(&mut self) -> Option<Told> {
         let asks = matches!(self.desk.agent.state, State::Asking(_));
         let waits = asks || self.desk.agent.idle();
@@ -334,7 +314,6 @@ impl Hub {
         Some(Told { title: "Готово", text: text::clip(&line, 200) })
     }
 
-    /// Окно закрыли, а программа осталась. Один раз объясняет, где она.
     pub fn stayed(&mut self) {
         if !std::mem::replace(&mut self.desk.settings.stay_told, true) {
             self.front.tell(
@@ -346,7 +325,6 @@ impl Hub {
         self.bell.nudge();
     }
 
-    /// Выбрали в меню значка у часов.
     pub fn chosen(&mut self, choice: Choice) {
         match choice {
             Choice::New => {
@@ -380,7 +358,6 @@ impl Hub {
         self.share_plugins();
     }
 
-    /// Навыки и серверы включённых плагинов достаются помощнику.
     pub fn share_plugins(&mut self) {
         self.desk.connect(&self.plugins);
         self.desk.agent.servers.offered(plugins::servers(&self.plugins, &paths::plugins()));
@@ -394,7 +371,6 @@ impl Hub {
         self.desk.choose_model(path);
     }
 
-    /// Замолчать и вернуть в поле ввода то, что ещё не отправлено помощнику.
     pub fn settle(&mut self) {
         self.talk.quiet();
         self.unqueue();
@@ -462,7 +438,6 @@ impl Hub {
         }
     }
 
-    /// Открывает чат, а прежний возвращает в список.
     pub fn open_chat(&mut self, chat: ChatThread) {
         self.cancel_edit();
         let before = std::mem::replace(&mut self.desk.current, chat);
@@ -483,7 +458,6 @@ impl Hub {
         self.report(|hub| hub.desk.store.save_projects(&hub.desk.projects));
     }
 
-    /// Теперь файлы открытого проекта лежат здесь.
     pub fn place_project(&mut self, folder: &Path) {
         let id = &self.desk.current.project;
         if let Some(project) = self.desk.projects.iter_mut().find(|project| project.id == *id) {

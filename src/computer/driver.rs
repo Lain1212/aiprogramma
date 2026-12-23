@@ -72,12 +72,10 @@ impl Driver {
         ensure!(exe.is_absolute(), "Нужен абсолютный путь к CUA Driver");
         let bin = exe.parent().context("Нет папки CUA Driver")?;
         let home = bin.parent().unwrap_or(bin).join("QwenState");
-        // Программы наследуют текущую папку: в неё попадёт файл, сохранённый по короткому имени.
         let desktop = crate::paths::desktop();
         let start = if desktop.is_dir() { desktop.as_path() } else { bin };
         let job = new_job()?;
         let mut child = Command::new(exe)
-            // Свой указатель драйвера двоился бы с указателем помощника.
             .args(["mcp", "--direct", "--no-overlay"])
             .current_dir(start)
             .env("HOME", &home)
@@ -97,7 +95,6 @@ impl Driver {
             .stderr(Stdio::null())
             .spawn()
             .context("Не удалось запустить Qwen CUA Driver")?;
-        // SAFETY: both owned handles are live for the duration of this call.
         if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
             let err = std::io::Error::last_os_error();
             let _ = child.kill();
@@ -163,7 +160,6 @@ impl Driver {
     }
 
     pub fn front(window: u64) -> bool {
-        // SAFETY: функция только спрашивает систему.
         let front = unsafe { GetForegroundWindow() };
         front as u64 == window
     }
@@ -182,7 +178,6 @@ impl Driver {
             "Инструмент Qwen CUA недоступен: {name}"
         );
         ensure!(args.is_object(), "Ожидался объект аргументов CUA");
-        // Если приложение упадёт посреди нажатия, драйвер должен успеть отпустить клавишу.
         let gesture = matches!(
             name,
             "click" | "right_click" | "double_click" | "drag" | "press_key" | "hotkey"
@@ -251,7 +246,6 @@ impl Driver {
         if self.tx.take().is_none() {
             return;
         }
-        // Закрытый канал велит драйверу отпустить клавиши. Перетаскивание длится до 800 мс.
         let grace = if self.dragging { 1800 } else { 450 };
         let deadline = Instant::now() + Duration::from_millis(grace);
         while Instant::now() < deadline {
@@ -272,7 +266,6 @@ impl Drop for Driver {
 }
 
 fn new_job() -> Result<OwnedHandle> {
-    // SAFETY: unnamed, non-inheritable Windows job with one owning handle.
     let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
     if raw.is_null() {
         return Err(std::io::Error::last_os_error().into());
@@ -283,13 +276,11 @@ fn new_job() -> Result<OwnedHandle> {
 }
 
 fn set_limits(job: &OwnedHandle, kill_on_exit: bool) -> Result<()> {
-    // Программы, открытые драйвером, не должны закрываться вместе с ним.
     let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
     if kill_on_exit {
         info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     }
-    // SAFETY: job is owned, info and its exact buffer length match the class.
     if unsafe {
         SetInformationJobObject(
             job.as_raw_handle(),

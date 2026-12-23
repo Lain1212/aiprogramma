@@ -44,14 +44,12 @@ import app.localpc.View
 import app.localpc.data.Goal
 import app.localpc.data.Point
 
-/** Сколько уже сделано. Что происходит прямо сейчас, пишет лента. */
 internal fun progress(goal: Goal): String = listOfNotNull(
     "Не закончена".takeIf { goal.paused },
     "${goal.plan.count { it.done }} из ${goal.plan.size}".takeIf { goal.plan.isNotEmpty() },
     "Шагов: ${goal.steps}".takeIf { goal.steps > 0 && !(goal.paused && goal.plan.isNotEmpty()) },
 ).joinToString(" · ")
 
-/** К чему идёт помощник. Если работа прервалась, отсюда её можно продолжить. */
 @Composable
 internal fun GoalCard(session: Session, view: View) {
     AnimatedContent(view.thread?.head?.goal, contentKey = { it != null }, label = "goal") { goal ->
@@ -64,7 +62,6 @@ private fun Aim(goal: Goal, chat: String, free: Boolean, resume: () -> Unit) {
     var open by rememberSaveable(chat) { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
     val (density, ime) = LocalDensity.current to WindowInsets.ime
-    // Рядом с клавиатурой плану нет места.
     val typing by remember(density, ime) { derivedStateOf { ime.getBottom(density) > 0 } }
     val unfolded = open && !typing
     Column(

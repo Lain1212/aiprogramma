@@ -14,20 +14,16 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Что сейчас с файлом, который едет на компьютер или с него. */
 sealed interface Trip {
-    /** Ещё не тронулся. */
     data object Waiting : Trip
 
     data class Going(val part: Float) : Trip
 
-    /** Дошёл. На компьютер он приходит под номером. */
     data class There(val image: String? = null, val file: String? = null, val at: Long = 0) : Trip
 
     data class Failed(val why: String) : Trip
 }
 
-/** Возит файлы, только пока приложение на экране. Остановленное продолжится, когда оно вернётся. */
 class Carrier(private val session: Session, private val scope: CoroutineScope) {
     private class Load(val turn: (Trip) -> Unit, val work: suspend () -> Unit, var job: Job? = null)
 
@@ -37,7 +33,6 @@ class Carrier(private val session: Session, private val scope: CoroutineScope) {
     var moving by mutableStateOf(false)
         private set
 
-    /** [turn] узнаёт, что файл тронулся или остановился на паузу. */
     fun start(key: Any, turn: (Trip) -> Unit, work: suspend () -> Unit) {
         cancel(key)
         val load = Load(turn, work)
@@ -78,7 +73,6 @@ class Carrier(private val session: Session, private val scope: CoroutineScope) {
         for ((key, load) in loads.toMap()) run(key, load)
     }
 
-    /** Короткий обрыв связи передачу не отменяет. */
     suspend fun <T> steady(work: suspend (Line) -> T): T {
         for (pause in listOf(1_000L, 5_000L)) {
             try {

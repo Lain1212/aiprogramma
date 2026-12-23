@@ -1,4 +1,3 @@
-//! Что команда сделает: дерево обходится так, как его выполнял бы PowerShell, но ничего не выполняется.
 use super::{
     cmdlets::{self, Cmdlet, Param, Role},
     tree::{Kind, Node},
@@ -15,18 +14,13 @@ const DEEP: usize = 8;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Deed {
     Look { place: Place, content: bool },
-    /// Второе поле — начало рассказа: «Скопирует a.txt в».
     Change(Place, String),
     Erase(Place),
-    /// `dir` — папка запуска, если известна.
     Run { name: String, args: Vec<String>, looks: bool, dir: Option<PathBuf> },
-    /// Окно с обычными правами: программа, файл или папка.
     Open { what: String, args: Vec<String> },
     Site(String),
     Fetch { url: String, sends: bool },
-    /// Понятная опасность: чем грозит и что именно сделает.
     Harm(&'static str, String),
-    /// Понятно, но с урезанными правами не работает.
     Outside(&'static str),
     Unclear(&'static str),
     Hidden(&'static str),
@@ -43,19 +37,16 @@ pub const NAMED: &str = "Непонятно, что сделает: имя вы�
 pub const TANGLED: &str = "Непонятно, что сделает: команда слишком запутанная";
 pub const STEERS: &str = "Управляет другими программами";
 
-/// Известное о переменных и текущей папке в одном месте команды.
 #[derive(Clone, Default)]
 struct Scope {
     vars: HashMap<String, Value>,
     dir: Option<PathBuf>,
-    /// Код выполнится неизвестно когда, прежние значения не в счёт.
     blind: bool,
 }
 
 pub struct Facts<'a> {
     pub deeds: Vec<Deed>,
     pub(super) start: PathBuf,
-    /// Файлы, скачанные этой же командой.
     pub(super) fetched: Vec<PathBuf>,
     parse: &'a mut dyn FnMut(&str) -> Option<Node>,
     scope: Scope,
@@ -74,11 +65,9 @@ struct Arg<'n> {
     value: Option<&'n Node>,
 }
 
-/// Значения параметров одной команды.
 #[derive(Default)]
 pub(super) struct Bound {
     values: HashMap<&'static str, Value>,
-    /// Что вернули блоки кода, переданные команде.
     pub blocks: Value,
 }
 
@@ -138,12 +127,10 @@ impl<'a> Facts<'a> {
         place(text, self.dir(), literal)
     }
 
-    /// Путь для методов .NET: они считают его от папки запуска, а не от текущей.
     pub(super) fn net(&self, text: &str) -> Place {
         place(text, Some(&self.start), true)
     }
 
-    /// Текст, который PowerShell выполнит как код.
     pub(super) fn source(&mut self, code: &Value) -> Value {
         if code.has(WEB) {
             self.internet();
@@ -170,7 +157,6 @@ impl<'a> Facts<'a> {
         value
     }
 
-    /// Отдельный процесс PowerShell: своих переменных у него ещё нет.
     pub(super) fn elsewhere(&mut self, text: &str) {
         let fresh = Scope { dir: self.scope.dir.clone(), ..Scope::default() };
         let scope = std::mem::replace(&mut self.scope, fresh);
@@ -272,18 +258,14 @@ impl<'a> Facts<'a> {
         all
     }
 
-    /// Значение первого потомка: того, у кого берут свойство или вызывают метод.
     pub(super) fn owner(&mut self, node: &Node) -> Value {
         node.kids.first().map(|kid| self.eval(kid)).unwrap_or_default()
     }
 
-    /// Значение параметра, если его не передали.
     fn default(&mut self, given: &Node) -> Value {
         let value = given.kids.iter().find(|kid| !kid.is(Kind::Type) && !kid.is(Kind::Group));
         value.map(|kid| self.eval(kid)).unwrap_or_default()
     }
-
-    // Переменные
 
     pub(super) fn get(&mut self, name: &str) -> Value {
         let name = plain(name);
@@ -384,8 +366,6 @@ impl<'a> Facts<'a> {
         Value::default()
     }
 
-    // Порядок выполнения
-
     fn code(&mut self, node: &Node) -> Value {
         if let Some(item) = self.live.take() {
             self.items.push(item.clone());
@@ -403,7 +383,6 @@ impl<'a> Facts<'a> {
         Value::hole(CODE)
     }
 
-    /// Тело, которое может выполниться ноль или много раз.
     fn repeat(&mut self, body: &[Node], each: impl FnOnce(&mut Self)) -> Value {
         let mut names: HashMap<String, bool> = self.shared.iter().map(|name| (name.clone(), false)).collect();
         for node in body {
@@ -413,7 +392,6 @@ impl<'a> Facts<'a> {
         }
         let start = self.scope.clone();
         for (name, number) in names.into_iter().filter(|(name, _)| !name.contains(':')) {
-            // Счётчик остаётся числом, если им и был.
             let old = self.scope.vars.get(&name);
             let number = number && old.is_none_or(|old| old.items.iter().all(|item| leaf(item)));
             self.scope.vars.insert(name, Value::hole(if number { NAME } else { ANY }));
@@ -476,8 +454,6 @@ impl<'a> Facts<'a> {
         value
     }
 
-    // Команды
-
     fn redirects(&mut self, kids: &[Node]) {
         for kid in kids.iter().filter(|kid| kid.is(Kind::Write) || kid.is(Kind::Append)) {
             let to = self.all(&kid.kids);
@@ -485,7 +461,6 @@ impl<'a> Facts<'a> {
         }
     }
 
-    /// Отмечает действие с каждым путём из значения.
     pub(super) fn touch(&mut self, paths: &Value, literal: bool, role: Role) {
         for item in &paths.items {
             let place = self.place(item, literal);
@@ -529,7 +504,6 @@ impl<'a> Facts<'a> {
         Value::hole(name.unknown())
     }
 
-    /// Код в скобках внутри выполнится прямо сейчас, а `$_` в нём — `item`.
     fn at_once<T>(&mut self, item: Value, f: impl FnOnce(&mut Self) -> T) -> T {
         let live = self.live.replace(item);
         let value = f(self);
@@ -649,7 +623,6 @@ impl<'a> Facts<'a> {
         result
     }
 
-    /// Параметры функции с их значениями.
     fn given(&mut self, body: &Node, args: &[Arg], piped: bool) -> HashMap<String, Value> {
         let mut left = Vec::new();
         givens(body, &mut left);
@@ -703,7 +676,6 @@ impl<'a> Facts<'a> {
             self.note(Deed::Unclear("необычный способ запуска команды"));
         }
         let paths: Vec<_> = cmdlet.params.iter().filter(|param| !matches!(param.role, Role::Data | Role::Odd)).collect();
-        // Путь, который пришёл по конвейеру. Если команда берёт и текст, то неизвестное пришло как текст.
         let texts = cmdlet.params.iter().any(|param| param.piped && param.name == "InputObject");
         let text = |input: &Value| texts && input.items.iter().all(|item| [ANY, WEB].iter().any(|hole| *item == hole.to_string()));
         if let (Some(input), Some(first)) = (&input, paths.iter().find(|param| param.piped))
@@ -770,7 +742,6 @@ impl<'a> Facts<'a> {
         clear.then_some(bound)
     }
 
-    /// Переходит в другую папку.
     pub(super) fn go(&mut self, to: Option<&Value>, literal: bool) {
         let Some(to) = to else { return };
         self.scope.dir = match to.known().map(|text| self.place(text, literal)) {
@@ -786,8 +757,6 @@ impl<'a> Facts<'a> {
     pub(super) fn pop(&mut self) {
         self.scope.dir = self.stack.pop().flatten();
     }
-
-    // Выражения
 
     fn binary(&mut self, node: &Node) -> Value {
         let [left, right] = node.kids.as_slice() else { return Value::hole(ANY) };
@@ -827,7 +796,6 @@ impl<'a> Facts<'a> {
             }
             "Isplit" | "Csplit" => Value { list: true, ..bit(&a) },
             "As" => a,
-            // Сравнение со списком отбирает из него подходящее.
             _ if a.list => a,
             _ => Value::hole(NAME),
         }
@@ -891,7 +859,6 @@ const AUTOMATIC: [&str; 18] = [
     "pshome", "profile", "pscmdlet", "stacktrace", "event", "eventargs", "sender", "$", "^",
 ];
 
-/// Имя переменной без указания области.
 fn plain(name: &str) -> String {
     let name = name.to_lowercase();
     match name.split_once(':') {
@@ -900,14 +867,12 @@ fn plain(name: &str) -> String {
     }
 }
 
-/// Имя переменной, которую видно и за пределами функции.
 fn outer(name: &str) -> Option<String> {
     let lower = name.to_lowercase();
     let shared = ["global:", "script:", "env:"].iter().any(|area| lower.starts_with(area));
     shared.then(|| plain(name))
 }
 
-/// Все переменные, которым внутри что-то присваивают. Второе поле — это только счёт.
 fn assigned(node: &Node, found: &mut dyn FnMut(&str, bool)) {
     let vars = |kids: &[Node], found: &mut dyn FnMut(&str, bool), number| {
         kids.iter().filter(|kid| kid.is(Kind::Var)).for_each(|var| found(&var.text, number));
@@ -928,7 +893,6 @@ fn assigned(node: &Node, found: &mut dyn FnMut(&str, bool)) {
         }
         Kind::Each => found(&node.text, false),
         Kind::Un if node.text.contains("PlusPlus") || node.text.contains("MinusMinus") => vars(&node.kids, found, true),
-        // Список пополняют методом.
         Kind::Call if node.text.to_lowercase().starts_with("add") => vars(&node.kids[..1], found, false),
         _ => (),
     }
@@ -943,7 +907,6 @@ fn counts(node: &Node) -> bool {
     }
 }
 
-/// Внутри меняют текущую папку.
 fn walks(node: &Node) -> bool {
     let head = node.kids.first().filter(|_| node.is(Kind::Cmd));
     let moves = |head: &Node| {
@@ -976,7 +939,6 @@ fn plus(a: &Value, b: &Value) -> Value {
     }
 }
 
-/// Часть значения: символ, кусок, свойство. Из имени без косой черты выйдет такое же имя.
 pub(super) fn bit(value: &Value) -> Value {
     let small = !value.items.is_empty() && value.items.iter().all(|item| leaf(item));
     Value::hole(if small { NAME } else { value.unknown() })
@@ -1000,7 +962,6 @@ pub(super) fn member(owner: &Value, name: &str) -> Value {
     }
 }
 
-/// Имя без расширения.
 pub(super) fn stem(name: &str) -> String {
     match name.rfind('.') {
         Some(at) if at > 0 && !holed(name) => name[..at].to_owned(),
@@ -1008,7 +969,6 @@ pub(super) fn stem(name: &str) -> String {
     }
 }
 
-/// Подставляет значения в строку с местами вида {0}.
 pub(super) fn fill(format: &str, values: &[Value]) -> Value {
     let mut out = Value::one("");
     let mut chars = format.chars().peekable();
@@ -1032,12 +992,10 @@ pub(super) fn fill(format: &str, values: &[Value]) -> Value {
     out.map(|a| format!("{a}{text}"))
 }
 
-/// То, что лежит в папке, или сам файл, если путь ведёт к нему.
 pub(super) fn inside(place: &Place) -> String {
     match place {
         Place::File(spot) if spot.mask.is_empty() && spot.path.is_file() => spot.text(),
         Place::File(spot) => below(&spot.path.to_string_lossy(), &BELOW.to_string()),
-        // Неизвестно где, но это файлы, а не текст.
         Place::Unknown => below(&ANY.to_string(), &BELOW.to_string()),
         _ => ANY.into(),
     }

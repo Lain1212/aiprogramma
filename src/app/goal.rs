@@ -7,7 +7,6 @@ use egui::{Margin, RichText, Ui, WidgetText};
 use egui_phosphor::regular as icon;
 
 impl App {
-    /// Строка над полем ввода: к чему идёт помощник и сколько уже сделано.
     pub(super) fn goal(&mut self, hub: &mut Hub, ui: &mut Ui) {
         let Some(goal) = story::goal(&hub.desk, &hub.desk.current) else { return };
         let id = hub.desk.current.id.clone();
@@ -46,7 +45,6 @@ fn shown(ui: &mut Ui, goal: &Goal) {
         });
         theme::caption(ui, progress);
     };
-    // Пока плана нет, раскрывать почти нечего. Появится план, и он откроется сам.
     let planned = !goal.points.is_empty();
     let name = if planned { "plan" } else { "goal" };
     theme::unfold(ui, name, planned, header, |ui| {

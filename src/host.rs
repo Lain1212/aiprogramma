@@ -21,12 +21,10 @@ pub enum Signal {
     Ready,
     Delta(Delta),
     Done(Result<Reply, Failure>),
-    /// Движок упал и поднимается сам, потом придёт `Ready`.
     Fell,
     Down(String),
 }
 
-/// Зерно случайности для экзамена и всё, что ответила модель.
 #[cfg(test)]
 #[derive(Default)]
 pub struct Probe {
@@ -179,7 +177,6 @@ impl Host {
         }
     }
 
-    /// Движок ничего не читает и не пишет.
     #[cfg(test)]
     pub fn settled(&self) -> bool {
         self.stale == 0 && !self.busy

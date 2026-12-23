@@ -17,7 +17,6 @@ import app.localpc.data.Verdict
 import app.localpc.data.words
 import app.localpc.ui.plain
 
-/** Уведомления: работа идёт, нужен ответ, готово. */
 object Notices {
     const val WORKING = 1
     private const val NEWS = 2
@@ -115,7 +114,6 @@ object Notices {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Action.Builder(0, title, action)
-            // С заблокированного телефона компьютером не управляют.
             .setAuthenticationRequired(true)
             .build()
     }

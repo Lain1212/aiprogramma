@@ -12,7 +12,6 @@ use reqwest::blocking::{Client, Response};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 
-/// То же, что делает приложение на телефоне.
 #[derive(Clone)]
 struct Remote {
     http: Client,
@@ -46,7 +45,6 @@ impl Remote {
     }
 }
 
-/// Всё, что сказал компьютер, есть в описании протокола.
 fn described(said: &Value, known: &Value) -> bool {
     match (said, known) {
         (Value::Object(said), Value::Object(known)) => said
@@ -55,7 +53,6 @@ fn described(said: &Value, known: &Value) -> bool {
         (Value::Array(said), Value::Array(known)) => {
             said.len() == known.len() && said.iter().zip(known).all(|(a, b)| described(a, b))
         }
-        // Дробные числа после чтения отличаются последним знаком.
         (Value::Number(_), Value::Number(_)) => true,
         _ => said == known,
     }
@@ -76,7 +73,6 @@ impl Live {
         Some(said)
     }
 
-    /// Ждёт строку, которая подходит.
     fn until(&mut self, fits: impl Fn(&Value) -> bool) -> Value {
         let mut seen = Vec::new();
         for _ in 0..40 {
@@ -97,7 +93,6 @@ struct Room {
     dir: PathBuf,
     downloads: PathBuf,
     around: Around,
-    /// О чём телефон попросил само приложение.
     wishes: Wishes,
 }
 
@@ -140,7 +135,6 @@ impl Room {
         (room, remote)
     }
 
-    /// Пока телефон занят делом, компьютер работает как обычно.
     fn during<T: Send>(&mut self, work: impl FnOnce() -> T + Send) -> T {
         thread_scope(|| {
             let wishes = self.phone.serve(&mut self.bench.desk);
@@ -441,7 +435,6 @@ fn a_shutdown_is_called_off_from_the_sofa() {
     assert_eq!(room.wishes, Wishes { stay: true, voice: false });
 }
 
-/// Компьютер с подставной моделью. К нему подключается настоящий телефон из .github/phone.py.
 #[test]
 #[ignore = "Ждёт телефон. Нужен PHONE_LINK: куда записать ссылку из QR-кода"]
 fn a_computer_waits_for_a_real_phone() {
@@ -457,7 +450,6 @@ fn a_computer_waits_for_a_real_phone() {
     desk.settings.workspace = work.to_string_lossy().into_owned();
     desk.models = vec![desk.settings.model_path.clone().into()];
     room.phone.away(true, "");
-    // Так эмулятор видит компьютер, на котором запущен.
     let [port, print, code] = ["p", "f", "c"].map(|key| &room.link[key]);
     let link = format!("localpc://pair?h=10.0.2.2&p={port}&f={print}&c={code}");
     let about = [link, room.downloads.display().to_string(), gift.display().to_string()];
@@ -468,7 +460,6 @@ fn a_computer_waits_for_a_real_phone() {
     let (mut off, mut loading) = (false, None::<Instant>);
     while since.elapsed() < Duration::from_secs(2100) && Path::new(&place).exists() {
         room.phone.serve(&mut room.bench.desk);
-        // Движка здесь нет. Когда телефон просит запустить модель, загружается подставная.
         let asleep = room.bench.desk.agent.host.status == Status::Off;
         if off && !asleep {
             room.bench.reload();
@@ -481,7 +472,6 @@ fn a_computer_waits_for_a_real_phone() {
         }
         room.bench.desk.tick().unwrap();
         room.phone.show(&room.bench.desk, &Around::default());
-        // Работу остановили с телефона, и ответа на прошлый вопрос уже не ждут.
         if room.bench.desk.agent.idle() && !says.is_empty() {
             says.clear();
             room.bench.out.send(Event::Done(Err(Failure::Stopped)));
@@ -506,7 +496,6 @@ fn a_computer_waits_for_a_real_phone() {
     }
 }
 
-/// Что ответит подставная модель и сколько перед этим подумает.
 fn answer(body: &Value, gift: &Path) -> (Duration, Vec<Event>) {
     let messages = body["messages"].as_array().unwrap();
     let last = messages.last().unwrap();
@@ -518,7 +507,6 @@ fn answer(body: &Value, gift: &Path) -> (Duration, Vec<Event>) {
         vec![Event::Done(Ok(Reply { calls: vec![call], ..Reply::default() }))]
     };
     let list = json!({"path":"Список.txt","content":"молоко, хлеб"});
-    // Длинная задача: план, действие, остановка с телефона и продолжение.
     if asked.contains("spisok") {
         let plan = json!({"done":["Найти список"],"left":["Дописать хлеб","Проверить, что вышло"]});
         let said = if heard.contains("Вопрос приложения") {
@@ -530,7 +518,6 @@ fn answer(body: &Value, gift: &Path) -> (Duration, Vec<Event>) {
         } else if last["role"] == "user" {
             return (Duration::ZERO, call("plan", plan));
         } else {
-            // За это время телефон успеет нажать «Стоп».
             return (Duration::from_secs(600), call("plan", plan));
         };
         let said = Event::Delta(Delta::Text(said.into()));
@@ -550,7 +537,6 @@ fn answer(body: &Value, gift: &Path) -> (Duration, Vec<Event>) {
             return (Duration::ZERO, call("send_to_phone", json!({"path":gift})));
         }
         if heard.contains("potom") {
-            // К этому времени телефон уже больше минуты в кармане.
             return (Duration::from_secs(75), call("send_to_phone", json!({"path":gift})));
         }
     }

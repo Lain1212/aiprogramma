@@ -8,7 +8,6 @@ plugins {
     alias(libs.plugins.roborazzi)
 }
 
-// Версия одна на оба приложения: её задаёт Cargo.toml.
 val (major, minor, patch) = Regex("(?m)^version = \"(\\d+)\\.(\\d+)\\.(\\d+)\"")
     .find(providers.fileContents(rootProject.layout.projectDirectory.file("../Cargo.toml")).asText.get())!!
     .destructured
@@ -22,11 +21,9 @@ android {
     defaultConfig {
         applicationId = "app.localpc"
         minSdk = 28
-        // С 37 Android спрашивает отдельное разрешение на домашнюю сеть.
         targetSdk = 36
         versionCode = major.toInt() * 10_000 + minor.toInt() * 100 + patch.toInt()
         versionName = "$major.$minor.$patch"
-        // Телефоны и эмулятор для проверок.
         ndk.abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64")
     }
 
@@ -69,9 +66,7 @@ android {
     }
 
     packaging {
-        // Вместе с iroh приезжают его сборки для компьютеров.
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1,LICENSE*,NOTICE*}", "/win32-*/**", "/linux-*/**", "/darwin-*/**")
-        // APK скачивают с сайта, поэтому пусть он будет меньше.
         jniLibs.useLegacyPackaging = true
     }
 }

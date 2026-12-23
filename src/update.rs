@@ -40,7 +40,6 @@ pub enum State {
     Failed(String),
 }
 
-/// Сборки из других веток на GitHub не публикуются, обновлять их нечем.
 pub fn expected() -> bool {
     option_env!("GITHUB_REF_NAME") == Some("main")
 }
@@ -144,7 +143,6 @@ pub fn download(release: &Release, out: &Progress, stop: &AtomicBool) -> Result<
     })
 }
 
-/// `quiet` — новая версия тоже начнёт без окна.
 pub fn apply(new: &Path, quiet: bool) -> Result<()> {
     let exe = std::env::current_exe()?;
     let old = previous();
@@ -156,7 +154,6 @@ pub fn apply(new: &Path, quiet: bool) -> Result<()> {
     Ok(())
 }
 
-// Работающий EXE нельзя удалить или перезаписать, но можно переименовать.
 fn replace(exe: &Path, new: &Path, old: &Path) -> Result<()> {
     if old.exists() {
         fs::remove_file(old).context("Прошлое обновление ещё не закончилось")?;

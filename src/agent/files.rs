@@ -33,7 +33,6 @@ pub fn resolve(raw: &str, workspace: &Path) -> Result<PathBuf> {
             _ => break,
         }
     }
-    // Обращение к чужому серверу выдаёт ему учётные данные Windows.
     ensure!(
         !text.starts_with("\\\\") && !text.starts_with("//"),
         "Сетевые пути не поддерживаются"
@@ -55,11 +54,8 @@ pub fn resolve(raw: &str, workspace: &Path) -> Result<PathBuf> {
     Ok(clean)
 }
 
-/// Столько соседей названо, когда нужного имени нет.
 const NEAR: usize = 12;
 
-/// Имени нет. Обычно модель ошиблась в нём буквой или написала латиницей, поэтому соседи названы сразу:
-/// иначе она пошла бы смотреть папку отдельным шагом.
 pub(super) fn absent(what: &str, path: &Path) -> String {
     let mut text = format!("{what} {}", path.display());
     let Some(folder) = path.ancestors().skip(1).find(|folder| folder.is_dir()) else { return text };
@@ -192,7 +188,6 @@ fn sums(path: &Path, text: &str) -> Option<String> {
 
 const LOST: &str = "\nПрежний файл слишком большой для запасной копии, вернуть его не выйдет. Скажи об этом пользователю";
 
-/// Записывает файл так, чтобы прежний можно было вернуть. Нужные папки создаёт сам.
 fn put(path: &Path, bytes: &[u8], trail: &Trail) -> Result<bool> {
     trail.change(Change::Put(path, bytes), || {
         if let Some(parent) = path.parent() {
@@ -203,7 +198,6 @@ fn put(path: &Path, bytes: &[u8], trail: &Trail) -> Result<bool> {
     })
 }
 
-/// Без метки PowerShell 5 читает скрипт в старой кодировке, и русские слова в нём ломаются.
 fn marked<'a>(path: &Path, content: &'a str) -> Cow<'a, str> {
     let script = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ps1") || e.eq_ignore_ascii_case("psm1"));
     if script && !content.is_ascii() && !content.starts_with('\u{feff}') {
@@ -309,7 +303,6 @@ fn lines_with(path: &Path, bytes: u64, text: &str) -> Option<String> {
     (!found.is_empty()).then(|| found.concat())
 }
 
-/// Подходит ли имя: часть слова или маска вроде «*.tmp».
 fn fits(name: &str, find: &str) -> bool {
     let parts: Vec<&str> = find.split('*').collect();
     let [first, middle @ .., last] = &parts[..] else { return name.contains(find) };
@@ -365,7 +358,6 @@ pub fn list(path: &Path, find: &str, text: &str, cancel: &AtomicBool) -> Result<
             break;
         }
     }
-    // Имя часто ищут как текст внутри файлов. Ответ «ничего нет» тогда был бы неправдой.
     let by_name = rows.is_empty() && !named.is_empty();
     if by_name {
         rows = named;
@@ -392,7 +384,6 @@ pub fn list(path: &Path, find: &str, text: &str, cancel: &AtomicBool) -> Result<
     Ok(Output::text(out))
 }
 
-/// «Фото.jpg» в «Альбом», которого ещё нет, — это новая папка, а не файл без расширения.
 fn target(from: &Path, to: &Path) -> Result<PathBuf> {
     let new_folder = || !to.exists() && from.is_file() && from.extension().is_some() && to.extension().is_none();
     let inside = to.is_dir() || new_folder();
@@ -426,7 +417,6 @@ pub fn delete(path: &Path, trail: &Trail) -> Result<Output> {
     Ok(Output::done(format!("{} в корзине", path.display())))
 }
 
-/// Стирает мимо корзины. У ссылки исчезает только она сама, а не то, куда она ведёт.
 pub fn erase(path: &Path, trail: &Trail) -> Result<Output> {
     removable(path)?;
     trail.change(Change::Erase(path), || {

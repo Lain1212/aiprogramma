@@ -1,6 +1,5 @@
 buildscript {
     dependencies {
-        // Kotlin встроен в плагин Android, но нужен той же версии, что и компилятор Compose.
         classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:${libs.versions.kotlin.get()}")
     }
 }

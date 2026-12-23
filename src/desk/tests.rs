@@ -127,7 +127,6 @@ fn a_finished_task_is_undone_by_a_button() {
     let saved = b.desk.store.load_chats().0;
     assert!(saved[0].messages.last().unwrap().content.contains("- mkdir 3"));
 
-    // Модель потом знает, что файлы вернули.
     b.desk.send(&id, user("что в папке?")).unwrap();
     let body = b.request().unwrap().to_string();
     assert!(body.contains("Верни как было") && body.contains("undo_changes"));

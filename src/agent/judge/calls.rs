@@ -1,4 +1,3 @@
-//! Команды PowerShell и методы .NET, у которых важен смысл, а не только пути.
 use super::{
     cmdlets::{Cmdlet, Gives, Role},
     facts::{ADMIN, BUILT, Bound, CLOSES, Deed, Facts, NAMED, STEERS, SYSTEM, bit, fill, inside, member, stem},
@@ -7,7 +6,6 @@ use super::{
 };
 use std::path::PathBuf;
 
-/// Модули самой Windows: их подключение ничего не меняет.
 const MODULES: [&str; 14] = [
     "microsoft.powershell.management", "microsoft.powershell.utility", "microsoft.powershell.archive",
     "microsoft.powershell.security", "microsoft.powershell.diagnostics", "bitstransfer", "nettcpip", "netadapter", "storage",
@@ -187,12 +185,10 @@ impl Facts<'_> {
         Value::hole(ANY)
     }
 
-    /// Файл скачан этой же командой.
     pub(super) fn got(&self, path: &str) -> bool {
         matches!(self.place(path, true), Place::File(spot) if self.fetched.contains(&spot.path))
     }
 
-    /// Меняет путь, но рассказывать об этом отдельно незачем.
     fn quiet(&mut self, item: &str) {
         let place = self.place(item, true);
         self.note(Deed::Change(place, String::new()));
@@ -259,8 +255,6 @@ impl Facts<'_> {
         }
     }
 
-    // .NET
-
     pub(super) fn static_member(&mut self, node: &Node) -> Value {
         let owner = node.kids.first().filter(|kid| kid.is(Kind::Type)).map(|kid| short(&kid.text)).unwrap_or_default();
         if owner == "environment" && node.text.eq_ignore_ascii_case("CurrentDirectory") {
@@ -280,7 +274,6 @@ impl Facts<'_> {
             Some(owner) => self.of_type(&short(&owner.text), &node.text.to_lowercase(), &args),
             None => {
                 let lower = node.text.to_lowercase();
-                // Список пополняется: в нём теперь и новое, и прежнее.
                 if let Some(root) = owner.filter(|owner| owner.is(Kind::Var))
                     && ["add", "addrange", "append", "insert", "enqueue", "push"].contains(&lower.as_str())
                 {
@@ -536,13 +529,11 @@ impl Facts<'_> {
     }
 }
 
-/// Имя типа без приставки System.
 fn short(name: &str) -> String {
     let name = name.to_lowercase();
     name.strip_prefix("system.").map(str::to_owned).unwrap_or(name)
 }
 
-/// Типы, которые только считают и хранят.
 fn pure(name: &str) -> bool {
     const TYPES: &[&str] = &[
         "string", "char", "int", "int32", "int64", "long", "uint32", "byte", "double", "decimal", "float", "single", "bool",
@@ -559,7 +550,6 @@ fn pure(name: &str) -> bool {
     TYPES.contains(&base) || whole.contains(&base) || SPACES.iter().any(|space| base.starts_with(space))
 }
 
-/// Методы, которые ничего не меняют вокруг, у какого бы предмета их ни вызвали.
 const HARMLESS: &[&str] = &[
     "split", "substring", "remove", "removeat", "insert", "padleft", "padright", "startswith", "endswith", "contains", "containskey",
     "containsvalue", "indexof", "lastindexof", "compareto", "equals", "gettype", "gethashcode", "count", "sort", "reverse", "clear",

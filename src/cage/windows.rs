@@ -32,7 +32,6 @@ fn rights(name: &[u16], what: OBJECT_SECURITY_INFORMATION) -> io::Result<Vec<u8>
     let mut now = Vec::new();
     for _ in 0..3 {
         now.resize(size as usize, 0u8);
-        // SAFETY: строка завершена нулём, размер буфера передан, нужный размер пишется в свою переменную.
         if unsafe { GetFileSecurityW(name.as_ptr(), what, now.as_mut_ptr().cast(), size, &mut size) } != 0 {
             return Ok(now);
         }
@@ -44,20 +43,17 @@ fn rights(name: &[u16], what: OBJECT_SECURITY_INFORMATION) -> io::Result<Vec<u8>
 }
 
 fn set(name: &[u16], what: OBJECT_SECURITY_INFORMATION, rights: &[u8]) -> io::Result<()> {
-    // SAFETY: строка завершена нулём, описание прав собрано целиком и живёт до конца вызова.
     if unsafe { SetFileSecurityW(name.as_ptr(), what, rights.as_ptr().cast_mut().cast()) } == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
 }
 
-/// Уровень файла или папки, если он отмечен.
 #[cfg(test)]
 pub fn level(path: &Path) -> io::Result<Option<u32>> {
     Ok(label::level(&rights(&wide(path.as_os_str()), LABEL_SECURITY_INFORMATION)?))
 }
 
-/// Ставит отметку клетки или снимает её. Чужие отметки не трогает. Говорит, изменилось ли что-нибудь.
 pub fn mark(path: &Path, on: bool, user: &[u8]) -> io::Result<bool> {
     let name = wide(path.as_os_str());
     let old = rights(&name, LABEL_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION)?;
@@ -78,7 +74,6 @@ pub fn mark(path: &Path, on: bool, user: &[u8]) -> io::Result<bool> {
     done.map(|()| true)
 }
 
-/// Прячет от клетки файл или папку приложения.
 pub fn shut(path: &Path) -> io::Result<()> {
     let name = wide(path.as_os_str());
     let old = rights(&name, LABEL_SECURITY_INFORMATION)?;
@@ -91,7 +86,6 @@ pub fn shut(path: &Path) -> io::Result<()> {
 fn known(kind: WELL_KNOWN_SID_TYPE) -> Result<Vec<u8>> {
     let mut sid = vec![0; SECURITY_MAX_SID_SIZE as usize];
     let mut size = SECURITY_MAX_SID_SIZE;
-    // SAFETY: буфер вмещает любой SID, его размер передан.
     if unsafe { CreateWellKnownSid(kind, null_mut(), sid.as_mut_ptr().cast(), &mut size) } == 0 {
         return Err(last());
     }
@@ -99,18 +93,15 @@ fn known(kind: WELL_KNOWN_SID_TYPE) -> Result<Vec<u8>> {
     Ok(sid)
 }
 
-/// Первый SID из ответа Windows: пользователь или его сеанс.
 fn whose(token: HANDLE, class: TOKEN_INFORMATION_CLASS, skip: usize) -> Result<Vec<u8>> {
     let mut size = 0;
     let mut answer = [0_u64; 64];
-    // SAFETY: буфер выровнен, его размер передан.
     if unsafe {
         GetTokenInformation(token, class, answer.as_mut_ptr().cast(), size_of_val(&answer) as u32, &mut size)
     } == 0
     {
         return Err(last());
     }
-    // SAFETY: ответ начинается со счётчика или сразу с записи, её указатель ведёт внутрь того же буфера.
     unsafe {
         let record = answer.as_ptr().cast::<u8>().add(skip).cast::<SID_AND_ATTRIBUTES>().read();
         let count = usize::from(*record.Sid.cast::<u8>().add(1));
@@ -120,7 +111,6 @@ fn whose(token: HANDLE, class: TOKEN_INFORMATION_CLASS, skip: usize) -> Result<V
 
 fn own(access: TOKEN_ACCESS_MASK) -> Result<OwnedHandle> {
     let mut raw = null_mut();
-    // SAFETY: дескриптор текущего процесса всегда годен, результат получает одного владельца.
     unsafe {
         if OpenProcessToken(GetCurrentProcess(), access, &mut raw) == 0 {
             return Err(last());
@@ -129,18 +119,15 @@ fn own(access: TOKEN_ACCESS_MASK) -> Result<OwnedHandle> {
     }
 }
 
-/// Диск, на котором клетка ничего не запрещает: файловая система без прав доступа или чужой компьютер.
 pub fn unguarded() -> Option<String> {
     const REMOTE: u32 = 4;
     const DISC: u32 = 5;
     const RIGHTS: u32 = 8;
-    // SAFETY: функция без параметров.
     let mask = unsafe { GetLogicalDrives() };
     let drives = (0..26).filter(|i| mask & (1 << i) != 0).map(|i| char::from(b'A' + i));
     drives.map(|letter| format!("{letter}:\\")).find(|root| {
         let name = wide(root.as_ref());
         let mut flags = 0;
-        // SAFETY: строка завершена нулём, ненужные ответы не запрашиваются.
         unsafe {
             let kind = GetDriveTypeW(name.as_ptr());
             let (none, zero) = (null_mut(), null_mut());
@@ -158,14 +145,12 @@ pub fn user() -> Result<Vec<u8>> {
 
 pub struct Token(OwnedHandle);
 
-/// Тот же пользователь, но без прав администратора и с уровнем доверия `level`.
 pub fn token(level: u32) -> Result<Token> {
     let own = own(TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT)?;
     let user = whose(own.as_raw_handle(), TokenUser, 0)?;
     let logon = whose(own.as_raw_handle(), TokenLogonSid, 8).ok();
     let mut raw = null_mut();
     let flags = DISABLE_MAX_PRIVILEGE | LUA_TOKEN;
-    // SAFETY: списков нет, результат получает одного владельца.
     let token = unsafe {
         if CreateRestrictedToken(own.as_raw_handle(), flags, 0, null(), 0, null(), 0, null(), &mut raw) == 0 {
             return Err(last()).context("Windows не дала урезать права");
@@ -183,7 +168,6 @@ pub fn token(level: u32) -> Result<Token> {
     let sid = label::sid(level);
     let trust = SID_AND_ATTRIBUTES { Sid: sid.as_ptr().cast_mut().cast(), Attributes: INTEGRITY };
     let trust = TOKEN_MANDATORY_LABEL { Label: trust };
-    // SAFETY: списки живут до конца вызова, размер и вид каждой структуры соответствуют друг другу.
     let done = unsafe {
         let raw = token.as_raw_handle();
         SetTokenInformation(raw, TokenDefaultDacl, (&raw const rights).cast(), size_of_val(&rights) as u32) != 0
@@ -200,7 +184,6 @@ pub struct Process {
 
 impl Process {
     pub fn start(cmd: &Command, extra: &[(OsString, OsString)], token: &Token) -> Result<(Self, [PipeReader; 2])> {
-        // Запреты для экрана не ставятся, если приложение само запущено внутри чужого задания.
         Self::launch(cmd, extra, token, true).or_else(|e| match e.downcast_ref::<io::Error>() {
             Some(io) if io.raw_os_error() == Some(ERROR_NOT_SUPPORTED as i32) => Self::launch(cmd, extra, token, false),
             _ => Err(e),
@@ -229,7 +212,6 @@ impl Process {
         let variables = variables(cmd, extra);
         let mut created = PROCESS_INFORMATION::default();
         let mut size = 0;
-        // SAFETY: первый вызов только узнаёт размер, список живёт в своём буфере до удаления, строки завершены нулём.
         unsafe {
             InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut size);
             let mut buffer = vec![0_usize; size.div_ceil(size_of::<usize>())];
@@ -274,7 +256,6 @@ impl Process {
 
     pub fn ended(&self) -> Result<Option<i32>> {
         let mut code = 0;
-        // SAFETY: дескриптор процесса принадлежит этой структуре.
         unsafe {
             if WaitForSingleObject(self.process.as_raw_handle(), 0) != WAIT_OBJECT_0 {
                 return Ok(None);
@@ -287,7 +268,6 @@ impl Process {
     }
 
     pub fn kill(&self) {
-        // SAFETY: дескриптор задания принадлежит этой структуре.
         unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) };
     }
 }
@@ -309,7 +289,6 @@ fn variables(cmd: &Command, extra: &[(OsString, OsString)]) -> Vec<u16> {
 }
 
 fn job(screen: bool) -> Result<OwnedHandle> {
-    // SAFETY: безымянный объект задания, владелец один.
     let job = unsafe {
         let raw = CreateJobObjectW(null(), null());
         if raw.is_null() {
@@ -325,7 +304,6 @@ fn job(screen: bool) -> Result<OwnedHandle> {
             | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
             | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS,
     };
-    // SAFETY: размер и вид каждой структуры соответствуют друг другу.
     let limited = unsafe {
         SetInformationJobObject(
             job.as_raw_handle(),

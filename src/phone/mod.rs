@@ -1,4 +1,3 @@
-//! Телефон управляет тем же столом, что и окно на компьютере: дома по Wi-Fi, а если разрешено, то и снаружи.
 mod away;
 mod beacon;
 mod http;
@@ -54,10 +53,8 @@ enum Call {
 struct Board {
     version: u64,
     home: Arc<str>,
-    /// `None` — такого чата нет.
     threads: HashMap<String, Option<Thread>>,
     watched: HashMap<String, usize>,
-    /// На скольких телефонах приложение сейчас на экране.
     open: usize,
 }
 
@@ -93,7 +90,6 @@ struct Shared {
     board: Mutex<Board>,
     inbox: Mutex<Inbox>,
     reach: Mutex<Reach>,
-    /// Звонит, когда кто-то из телефонов мог потерять доступ: снаружи соединения висят отдельно.
     gate: watch::Sender<()>,
     changed: Condvar,
     calls: Sender<Call>,
@@ -115,14 +111,12 @@ impl Shared {
         lock(&self.board)
     }
 
-    /// Будит всех, кто слушает: пусть заметят, что доступа больше нет.
     fn hurry(&self) {
         self.board().version += 1;
         self.changed.notify_all();
         self.gate.send_replace(());
     }
 
-    /// Просит окно и ждёт ответа.
     fn ask<T>(&self, call: impl FnOnce(Back<T>) -> Call) -> Result<T> {
         let (back, answer) = mpsc::channel();
         self.calls.send(call(back)).ok().context("Приложение закрывается")?;
@@ -130,7 +124,6 @@ impl Shared {
         answer.recv_timeout(ANSWERS).context("Компьютер не ответил")?
     }
 
-    /// Ждёт, пока на доске что-нибудь изменится, но не дольше `wait`.
     fn news(&self, seen: u64, wait: Duration, chat: &str) -> News {
         let same = |board: &mut Board| board.version == seen;
         let (board, _) = self
@@ -147,20 +140,15 @@ impl Shared {
     }
 }
 
-/// Что телефон показывает, кроме чатов.
 #[derive(Clone, Default)]
 pub struct Around {
     pub voice: Hearing,
-    /// Компьютер вот-вот выключится или уснёт.
     pub leaving: Option<String>,
 }
 
-/// О чём телефон просит само приложение, а не помощника.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Wishes {
-    /// Скачать голос.
     pub voice: bool,
-    /// Не выключать компьютер.
     pub stay: bool,
 }
 
@@ -170,7 +158,6 @@ pub struct Phone {
     server: Option<Server>,
     away: Away,
     told: Option<Instant>,
-    /// Адреса компьютера и когда их смотрели: окну нельзя спрашивать о них на каждый кадр.
     hosts: Option<(Instant, String)>,
 }
 
@@ -210,21 +197,18 @@ impl Phone {
         } else if self.server.is_none() {
             let server = Server::start(PORT, self.shared.clone())?;
             let print = self.shared.identity.print.clone();
-            // Без маяка телефон не найдёт компьютер только после смены адреса.
             let _ = beacon::listen(PORT, server.port, print, server.stop.clone());
             self.server = Some(server);
         }
         Ok(())
     }
 
-    /// Пускать ли телефон не из дома. Без домашнего входа вести его некуда. Пустой `relay` — общие серверы.
     pub fn away(&mut self, on: bool, relay: &str) {
         let server = self.server.as_ref().filter(|_| on);
         let wish = server.map(|server| Wish { port: server.port, relay: relay.trim().into() });
         self.away.wish(&self.shared, wish);
     }
 
-    /// Ссылка для QR-кода: где искать компьютер, как его узнать и одноразовый код.
     pub fn invite(&mut self) -> Option<String> {
         let server = self.server.as_ref()?;
         let fresh = |(seen, _): &(Instant, String)| seen.elapsed() < Duration::from_secs(5);
@@ -254,12 +238,10 @@ impl Phone {
         Ok(())
     }
 
-    /// Можно ли сейчас дойти до компьютера не из дома.
     pub fn reach(&self) -> Reach {
         lock(&self.shared.reach).clone()
     }
 
-    /// Выполняет просьбы телефона. Возвращает те, что не к помощнику.
     pub fn serve(&mut self, desk: &mut Desk) -> Wishes {
         let mut wishes = Wishes::default();
         desk.agent.parcels.open = self.shared.board().open > 0;
@@ -293,7 +275,6 @@ impl Phone {
         wishes
     }
 
-    /// Показывает телефонам, что изменилось. Возвращает, когда заглянуть ещё раз.
     pub fn show(&mut self, desk: &Desk, around: &Around) -> Option<Duration> {
         self.server.as_ref()?;
         let mut board = self.shared.board();

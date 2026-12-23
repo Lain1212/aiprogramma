@@ -69,7 +69,6 @@ import org.commonmark.parser.Parser
 import org.commonmark.renderer.text.TextContentRenderer
 import org.commonmark.node.Text as Words
 
-/** Разобранный ответ. Куски сравниваются, поэтому при печати перерисовывается только последний. */
 @Immutable
 sealed interface Block {
     data class Head(val level: Int, val text: AnnotatedString) : Block
@@ -84,7 +83,6 @@ sealed interface Block {
 private val extensions = listOf(TablesExtension.create(), StrikethroughExtension.create(), AutolinkExtension.create())
 private val parser: Parser by lazy { Parser.builder().extensions(extensions).build() }
 
-/** Без разметки: для уведомлений. */
 fun plain(text: String): String = TextContentRenderer.builder().extensions(extensions).build().render(parser.parse(text))
 
 private fun Node.children(): Sequence<Node> = generateSequence(firstChild) { it.next }
@@ -201,7 +199,6 @@ private fun Listing(block: Block.Listing) {
     }
 }
 
-/** Колонки по ширине текста, строки по самой высокой ячейке. Широкая таблица сжимается до экрана, пока целы слова, дальше прокручивается вбок. */
 @Composable
 private fun Grid(table: Block.Table) {
     val shape = RoundedCornerShape(12.dp)
@@ -245,7 +242,6 @@ private fun Grid(table: Block.Table) {
     }
 }
 
-/** Делит [room] между колонками: каждой не меньше самого длинного слова, остальное по потребности. */
 internal fun fit(natural: List<Int>, least: List<Int>, room: Int): List<Int> {
     val spare = room - least.sum()
     val wish = natural.sum() - least.sum()

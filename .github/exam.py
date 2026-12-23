@@ -1,11 +1,9 @@
-"""Сводит экзамен модели: таблица, ход каждого задания, сравнение с эталоном."""
 import json
 import os
 import pathlib
 import sys
 
 BASELINE = pathlib.Path("src/agent/tests/exam/baseline.json")
-# Модель случайна: два прогона подряд сами расходятся на несколько баллов.
 ALLOWED = 10
 
 

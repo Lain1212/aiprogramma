@@ -1,4 +1,3 @@
-//! Выполняет то, о чём попросил телефон.
 use super::{
     inbox::Inbox,
     server::OLD,
@@ -24,7 +23,6 @@ fn message(text: String, images: Vec<String>) -> Result<ChatMessage> {
     Ok(message)
 }
 
-/// Файлы уже лежат на компьютере, помощнику нужны только пути к ним.
 fn mention(text: &str, files: &[PathBuf]) -> String {
     let paths = files.iter().map(|path| format!("\"{}\"", path.display()));
     let text = Some(text.trim().to_owned()).filter(|text| !text.is_empty());
@@ -57,7 +55,6 @@ pub fn carry_out(desk: &mut Desk, inbox: &mut Inbox, order: Order) -> Result<Don
         Order::Stop { chat } => {
             if desk.working_on(&chat) {
                 desk.stop("Остановлено с телефона");
-                // Дополнение, которое не успело дойти до помощника, не должно пропасть.
                 if let Some(waiting) = desk.agent.addition.take() {
                     done.text = waiting.content;
                     waiting.images.iter().for_each(|name| desk.forget_picture(name));
@@ -92,7 +89,6 @@ pub fn carry_out(desk: &mut Desk, inbox: &mut Inbox, order: Order) -> Result<Don
         }
         Order::Delete { chat } => desk.delete(&chat)?,
         Order::Model { id } => {
-            // Только из списка: с телефона нельзя подсунуть компьютеру чужой файл.
             let path = desk.models.iter().find(|path| path.to_string_lossy() == id);
             let path = path.context("Этой модели на компьютере уже нет")?.clone();
             desk.choose_model(&path);

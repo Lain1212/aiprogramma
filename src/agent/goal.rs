@@ -1,5 +1,3 @@
-//! Помощник идёт к цели, пока она не достигнута: меняет способ, если застрял, и сверяется с просьбой
-//! перед концом.
 use super::{
     Agent, Env, State, Turn, again, context,
     policy::Places,
@@ -15,37 +13,27 @@ use crate::{
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
-/// Столько поворотов подряд без толку, и помощник честно говорит, что мешает.
 const TURNS: usize = 3;
-/// После стольких удачных шагов прошлые помехи уже не в счёт.
 const STEADY: usize = 8;
-/// С этого числа действий задача считается длинной.
 const LONG: usize = 6;
-/// Сколько раз подряд можно продолжить ответ, который не поместился.
 const PARTS: usize = 6;
 const REPEATS: usize = 5;
 const ERRORS: usize = 5;
 const SLIPS: usize = 4;
-/// Столько действий подряд без единого нового результата — это уже топтание на месте.
 const IDLE: usize = 10;
-/// Сколько раз модель может поспешить с концом, ничего между этим не поменяв.
 const HASTE: usize = 5;
 
-/// На чём помощник застрял.
 pub(super) enum Stuck {
     Error(String),
     Repeat(String),
     Circle,
     Slips,
-    /// Модель раз за разом идёт туда, куда ей нельзя.
     Shut,
     Silence,
-    /// Нажатие уже сделано столько раз, сколько нужно, а модель жмёт дальше.
     Enough(String),
 }
 
 impl Stuck {
-    /// Одна и та же помеха узнаётся по этой строке.
     fn why(&self) -> String {
         match self {
             Self::Error(text) => format!("мешает одна и та же ошибка: {}", line(text, 200)),
@@ -75,7 +63,6 @@ impl Stuck {
     }
 }
 
-/// Короткий вопрос модели от самого приложения. В переписку он не попадает.
 pub(super) struct Quiz {
     about: About,
     heard: String,
@@ -89,57 +76,39 @@ impl Quiz {
 
 #[derive(Clone, Copy)]
 pub(super) enum About {
-    /// Достигнута ли цель. Ответ, которым модель хочет закончить, лежит в этом сообщении.
     Goal(usize),
-    /// Что важно не забыть, когда подробности уберут.
     Notes,
-    /// Сколько раз нужно то же самое нажатие.
     Again,
     Same(usize),
 }
 
-/// Как задача движется к цели.
 #[derive(Default)]
 pub(super) struct Way {
     pub quiz: Option<Quiz>,
     pub press: Option<again::Press>,
-    /// Выполняется нажатие, а не осмотр.
     pub pressing: bool,
-    /// Выписка уже сделана, можно сжимать.
     noted: bool,
-    /// Модель уже говорила, что осталось, и с тех пор ничего не сделано.
     owed: bool,
-    /// Помощник сдался или дальше нужен пользователь.
     missed: bool,
     haste: usize,
-    /// Повороты подряд, после которых ничего не сдвинулось.
     stalls: usize,
     turns: usize,
-    /// Удачные шаги после последнего поворота.
     gains: usize,
-    /// Действия подряд, которые ничего не дали.
     idle: usize,
     causes: Vec<String>,
     pub known: HashSet<u64>,
-    /// После этого сообщения ничего полезного ещё не было.
     mark: usize,
-    /// Следующий ответ продолжает прошлый с того же места.
     carry: bool,
-    /// Сейчас как раз идёт такое продолжение.
     carried: bool,
     parts: usize,
-    /// Сколько секунд над задачей работали до перерыва.
     before: f32,
 }
 
 impl Way {
-    /// Счёт с начала, но время задачи прежнее.
     pub fn afresh(&self) -> Self {
         Self { before: self.before, ..Self::default() }
     }
 
-    /// Куда вставить строку для человека. Ответ, который ещё пишется или сверяется с целью,
-    /// должен остаться последним.
     pub fn make_room(&mut self, end: usize) -> usize {
         match &mut self.quiz {
             Some(Quiz { about: About::Goal(at), .. }) => {
@@ -158,7 +127,6 @@ impl Way {
         }
     }
 
-    /// Другой способ уже искали, и он пока ничего не дал.
     pub fn stuck(&self) -> bool {
         self.stalls > 0
     }
@@ -175,7 +143,6 @@ impl Turn {
 }
 
 impl Agent {
-    /// Чем занята модель, пока она отвечает не пользователю, а приложению.
     pub fn musing(&self) -> Option<&'static str> {
         Some(match self.turn.way.quiz.as_ref()?.about {
             About::Goal(_) => "Сверяюсь с целью",
@@ -185,12 +152,10 @@ impl Agent {
         })
     }
 
-    /// Сколько секунд идёт задача вместе с тем, что было до перерыва.
     pub fn worked(&self) -> f32 {
         self.turn.way.before + self.turn.started.map_or(0., |start| start.elapsed().as_secs_f32())
     }
 
-    /// Открывает задачу. `false` — это продолжение прерванной.
     pub(super) fn aim(&mut self, chat: &mut ChatThread) -> bool {
         let fresh = chat.messages.last().is_none_or(|m| m.role == Role::User);
         if let Some(ask) = chat.messages.last_mut().filter(|_| fresh) {
@@ -229,7 +194,6 @@ impl Agent {
         self.generate(chat, env);
     }
 
-    /// Продолжает с того места, где работу прервали.
     pub(super) fn pick_up(&mut self, chat: &mut ChatThread) {
         let missed = mend(chat);
         let begun = chat.messages.last_mut().filter(|m| unfinished(m));
@@ -253,7 +217,6 @@ impl Agent {
         self.turn.way.mark = chat.messages.len();
     }
 
-    /// Сколько одинаковых неудач терпеть. После поворота терпения меньше.
     pub(super) fn patience(&self, stuck: &Stuck) -> usize {
         let most = match stuck {
             Stuck::Error(_) => ERRORS,
@@ -263,7 +226,6 @@ impl Agent {
         if self.turn.way.stuck() { TURNS } else { most }
     }
 
-    /// Считает, продвинулось ли дело. `true` — слишком много шагов подряд впустую.
     pub(super) fn weigh(&mut self, chat: &mut ChatThread, key: u64, useful: bool, changed: bool) -> bool {
         let new = useful && self.turn.way.known.insert(key);
         let way = &mut self.turn.way;
@@ -275,15 +237,12 @@ impl Agent {
         way.gains += 1;
         if changed {
             way.haste = 0;
-            // После правки ту же команду запускают снова, и это не повтор.
             self.turn.repeats.clear();
         }
         chat.goal.spent = self.worked();
         false
     }
 
-    /// Бросает неудачный путь и просит модель пойти другим. Если и другие не помогли, заканчивает
-    /// честным рассказом.
     pub(super) fn turn_aside(&mut self, chat: &mut ChatThread, env: &Env, stuck: Stuck) {
         if self.heed(chat, env) {
             return;
@@ -295,7 +254,6 @@ impl Agent {
             way.causes.clear();
         }
         let same = way.causes.iter().filter(|cause| **cause == why).count();
-        // Запрет — не помеха, которую надо обойти.
         let shut = matches!(stuck, Stuck::Shut);
         let over = shut || way.stalls.max(same) >= TURNS;
         way.causes.push(why.clone());
@@ -336,7 +294,6 @@ impl Agent {
         self.generate(chat, env);
     }
 
-    /// Стоит ли перед концом сверяться с целью. После короткого дела это только задержит.
     pub(super) fn doubts(&self, chat: &ChatThread) -> bool {
         if self.turn.last || self.addition.is_some() {
             return false;
@@ -351,14 +308,12 @@ impl Agent {
         }
     }
 
-    /// Перед концом модель сама решает, всё ли сделано.
     pub(super) fn check_goal(&mut self, chat: &mut ChatThread, env: &Env) {
         let about = About::Goal(chat.messages.len() - 1);
         self.turn.way.quiz = Some(Quiz::new(about));
         self.generate(chat, env);
     }
 
-    /// Спрашивает модель от имени приложения, если пора. `false` — вопросов нет.
     pub(super) fn consult(&mut self, chat: &mut ChatThread, env: &Env, ready: &Ready) -> bool {
         let noted = std::mem::take(&mut self.turn.way.noted);
         let about = self.turn.way.quiz.as_ref().map(|quiz| quiz.about);
@@ -385,7 +340,6 @@ impl Agent {
                 (at, same_question(&before, &chat.messages[at].content))
             }
             About::Again => {
-                // Нажатие ещё не сделано, поэтому его в вопросе нет.
                 let at = chat.messages.iter().rposition(|m| !m.calls.is_empty());
                 let ask = self.turn.way.press.as_ref().map(|press| press.question(chat));
                 let Some(both) = at.zip(ask) else {
@@ -404,7 +358,6 @@ impl Agent {
             }
         };
         chat.messages.extend(answer);
-        // Последний результат мог не поместиться. Тогда вопрос задаётся о том, что было до него.
         let room = ((ready.ctx.saturating_sub(1_000)) as f32 * self.ratio) as usize;
         let extra = self.sent.saturating_sub(room);
         let freed = body["messages"].as_array_mut().and_then(|messages| {
@@ -444,7 +397,6 @@ impl Agent {
         true
     }
 
-    /// Слова, которые модель говорит приложению. Остальное возвращается обратно.
     pub(super) fn overheard(&mut self, delta: Delta) -> Option<Delta> {
         let Some(quiz) = &mut self.turn.way.quiz else { return Some(delta) };
         match delta {
@@ -455,7 +407,6 @@ impl Agent {
         None
     }
 
-    /// Ответ на вопрос приложения. `false` — модель отвечала не ему.
     pub(super) fn replied(
         &mut self,
         chat: &mut ChatThread,
@@ -531,7 +482,6 @@ impl Agent {
         chat.push(message);
     }
 
-    /// Ответ не поместился целиком: дописывает его дальше или просит делать меньшими частями.
     pub(super) fn cut_off(&mut self, chat: &mut ChatThread, env: &Env, tool: Option<String>) {
         if self.heed(chat, env) {
             return;
@@ -563,7 +513,6 @@ impl Agent {
         self.generate(chat, env);
     }
 
-    /// Целые вызовы из оборванного ответа выполнены, а про последний модель должна знать, что его не было.
     pub(super) fn mention_torn(&mut self, chat: &mut ChatThread) {
         let Some(name) = self.turn.torn.take() else { return };
         hint(chat, &format!(
@@ -571,19 +520,16 @@ impl Agent {
         ));
     }
 
-    /// Следующий ответ дописывается к прошлому сообщению.
     pub(super) fn carries(&mut self, chat: &mut ChatThread) -> bool {
         let carry = std::mem::take(&mut self.turn.way.carry);
         let begun = chat.messages.last_mut().filter(|m| carry && unfinished(m));
         self.turn.way.carried = begun.is_some();
         if let Some(begun) = begun {
-            // Пробел или новую строку модель начнёт сама.
             begun.content.truncate(begun.content.trim_end().len());
         }
         self.turn.way.carried
     }
 
-    /// Убирает начатый ответ, чтобы спросить заново. То, что ответ продолжал, остаётся.
     pub(super) fn take_back(&mut self, chat: &mut ChatThread) {
         self.turn.way.carry = std::mem::take(&mut self.turn.way.carried);
         if !self.turn.way.carry {
@@ -591,7 +537,6 @@ impl Agent {
         }
     }
 
-    /// Итог для чата: закончена ли задача и сколько она заняла.
     pub(super) fn close(&mut self, chat: &mut ChatThread, over: bool) {
         if self.turn.way.quiz.take().is_some() && chat.messages.last().is_some_and(ChatMessage::is_blank) {
             chat.messages.pop();
@@ -610,12 +555,10 @@ pub(super) struct Ask {
     pub longest: usize,
 }
 
-/// Последнее прочитанное кладёт рядом само приложение: модель путала его с последним записанным.
 fn goal_question(goal: &str, answer: &str, read: Option<&str>) -> Ask {
     let answer = crate::text::clip_middle(answer, 700);
     let left = json!({"type":"string","maxLength":200});
     let verdict = json!({"type":"string","enum":["done","more","user"]});
-    // Продолжение модель выписывает раньше, чем решает, что осталось.
     let (seen, next, fields) = match read {
         Some(read) => (
             format!(" Последнее, что ты прочитал: «{}».", crate::text::clip_middle(read, 500)),
@@ -658,7 +601,6 @@ fn notes_question(goal: &str) -> Ask {
     }
 }
 
-/// Модель может обернуть JSON в разметку.
 fn answer(text: &str) -> Value {
     let inside = text.find('{').zip(text.rfind('}')).filter(|(from, to)| from < to);
     inside.and_then(|(from, to)| serde_json::from_str(&text[from..=to]).ok()).unwrap_or_default()
@@ -668,14 +610,12 @@ fn last_call(messages: &[ChatMessage]) -> Option<&str> {
     messages.iter().rev().flat_map(|m| m.calls.iter().rev()).next().map(|call| call.name.as_str())
 }
 
-/// Подробности длинной задачи больше не помещаются, сейчас часть из них пропадёт.
 fn crowded(chat: &ChatThread, limit: usize) -> bool {
     let from = chat.window.steps.max(context::task(&chat.messages));
     let seen = chat.messages.iter().skip(from).filter(|m| m.aside.is_none() && m.tool.is_some());
     seen.count() >= LONG && chat.window.size(chat, limit) > limit
 }
 
-/// Убирает последние шаги целиком, пока не освободит столько места. Возвращает, сколько вышло.
 fn trim(messages: &mut Vec<Value>, extra: usize) -> Option<usize> {
     let mut freed = 0;
     while freed < extra {
@@ -742,7 +682,6 @@ fn unfinished(message: &ChatMessage) -> bool {
         && !message.content.trim().is_empty()
 }
 
-/// Напоминания, которые пришли в перерыве, не должны стать началом ответа.
 fn set_apart(messages: &mut [ChatMessage]) {
     let notes = messages.iter().rev().take_while(|m| m.planned == Some(Planned::Note)).count();
     let from = messages.len() - notes;
@@ -752,7 +691,6 @@ fn set_apart(messages: &mut [ChatMessage]) {
     }
 }
 
-/// Последнее из прочитанного моделью до этого места.
 fn anchor(chat: &ChatThread, before: usize) -> usize {
     let Window { steps, .. } = chat.window;
     let task = context::task(&chat.messages);
@@ -763,8 +701,6 @@ fn anchor(chat: &ChatThread, before: usize) -> usize {
     (task..before).rev().find(read).unwrap_or(task)
 }
 
-/// Приписка к последнему, что прочитала модель. Отдельное сообщение заставило бы её перечитать всю
-/// задачу: по шаблону Qwen после него иначе выглядит всё, что было раньше.
 pub(super) fn hint(chat: &mut ChatThread, text: &str) {
     let at = anchor(chat, chat.messages.len());
     if let Some(message) = chat.messages.get_mut(at).filter(|m| !m.hint.contains(text)) {
@@ -772,7 +708,6 @@ pub(super) fn hint(chat: &mut ChatThread, text: &str) {
     }
 }
 
-/// Прячет от модели шаги неудачного пути. Возвращает, где он начался.
 fn fold(messages: &mut [ChatMessage], mark: usize) -> usize {
     let ask = messages.iter().rposition(|m| m.role == Role::User).map_or(0, |i| i + 1);
     let from = mark.max(ask).min(messages.len());
@@ -787,12 +722,10 @@ fn fold(messages: &mut [ChatMessage], mark: usize) -> usize {
     start
 }
 
-/// Текст пошёл по кругу: в его конце почти нет новых слов.
 fn looped(text: &str) -> bool {
     let end = crate::text::tail(text, 2_000);
     let before = &text[..text.len() - end.len()];
     let known: HashSet<&str> = before.split_whitespace().collect();
-    // Первое слово могло оказаться разрезанным.
     let words: Vec<_> = end.split_whitespace().skip(1).collect();
     let new = words.iter().filter(|word| !known.contains(*word)).count();
     !before.is_empty() && new * 30 < words.len()

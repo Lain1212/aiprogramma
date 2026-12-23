@@ -35,12 +35,10 @@ impl Drop for Process {
     }
 }
 
-/// Сколько в процессоре быстрых ядер, если есть и медленные.
 pub fn fast_cores() -> Option<usize> {
     fastest(&imp::cores())
 }
 
-// Запись Windows о ядре: вид (4 байта), длина записи (4 байта), признаки, класс скорости.
 fn fastest(mut records: &[u8]) -> Option<usize> {
     let mut classes = Vec::new();
     while let [_, _, _, _, a, b, c, d, _, class, ..] = *records {
@@ -85,7 +83,6 @@ mod imp {
             let child = cmd.creation_flags(CREATE_NO_WINDOW).spawn()?;
             let mut process = Self { child, job: None };
             let job = job(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
-            // SAFETY: оба дескриптора живы на время вызова.
             if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.child.as_raw_handle()) }
                 == 0
             {
@@ -96,14 +93,12 @@ mod imp {
             Ok(process)
         }
 
-        /// Без этого Windows замедляет программу, как только окно приложения свернули или закрыли другим.
         pub fn full_speed(&self) {
             let state = PROCESS_POWER_THROTTLING_STATE {
                 Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
                 ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
                 StateMask: 0,
             };
-            // SAFETY: дескриптор жив, размер и класс структуры соответствуют друг другу.
             unsafe {
                 SetProcessInformation(
                     self.child.as_raw_handle(),
@@ -114,11 +109,9 @@ mod imp {
             }
         }
 
-        /// Сколько времени процессора программа уже потратила.
         pub fn spent(&self) -> Option<Duration> {
             let mut times = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
             let [created, ended, kernel, user] = &mut times;
-            // SAFETY: дескриптор жив, все четыре структуры доступны для записи.
             let known = unsafe {
                 GetProcessTimes(self.child.as_raw_handle(), created, ended, kernel, user)
             };
@@ -141,7 +134,6 @@ mod imp {
     pub fn cores() -> Vec<u8> {
         let mut size = 0;
         let mut ask = |buffer: *mut u64| {
-            // SAFETY: без буфера функция сообщает размер, с буфером пишет не больше этого размера.
             unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, buffer.cast(), &mut size) };
             size as usize
         };
@@ -166,7 +158,6 @@ mod imp {
             let (their_input, input) = io::pipe()?;
             let (output, their_output) = io::pipe()?;
             let ends = [their_input.as_raw_handle(), their_output.as_raw_handle()];
-            // Программы, которые откроет сам браузер, не должны закрываться вместе с ним.
             let job = job(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)?;
             let jobs = [job.as_raw_handle()];
             let mut line = Vec::new();
@@ -179,8 +170,6 @@ mod imp {
             let (path, folder) = (wide(exe.as_os_str()), wide(exe.parent().unwrap_or(exe).as_os_str()));
             let mut created = PROCESS_INFORMATION::default();
             let mut size = 0;
-            // SAFETY: первый вызов только узнаёт размер, список живёт в своём буфере до удаления, строки завершены нулём.
-            // Каналы наследуются лишь на время запуска и достаются только этому процессу.
             unsafe {
                 InitializeProcThreadAttributeList(std::ptr::null_mut(), 2, 0, &mut size);
                 let mut buffer = vec![0_usize; size.div_ceil(size_of::<usize>())];
@@ -231,12 +220,10 @@ mod imp {
         }
 
         pub fn ended(&self, wait: Duration) -> bool {
-            // SAFETY: дескриптор процесса принадлежит этой структуре.
             unsafe { WaitForSingleObject(self.process.as_raw_handle(), wait.as_millis() as u32) == WAIT_OBJECT_0 }
         }
     }
 
-    // Косую черту удваивают только перед кавычкой: так командную строку разбирает сама Windows.
     pub fn quote(arg: &std::ffi::OsStr, line: &mut Vec<u16>) {
         const QUOTE: u16 = b'"' as u16;
         const SLASH: u16 = b'\\' as u16;
@@ -253,7 +240,6 @@ mod imp {
         line.push(QUOTE);
     }
 
-    /// Где искать программы. Их могли установить уже после запуска приложения, поэтому спрашиваем и реестр.
     pub fn search_path() -> OsString {
         let own = std::env::var_os("PATH").unwrap_or_default();
         let machine = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
@@ -279,7 +265,6 @@ mod imp {
         let (key, value) = (wide(key.as_ref()), wide(value.as_ref()));
         let mut text = vec![0_u16; 32 * 1024];
         let mut bytes = size_of_val(text.as_slice()) as u32;
-        // SAFETY: размер буфера передан в байтах, строка в ответе завершена нулём.
         let code = unsafe {
             RegGetValueW(
                 root,
@@ -297,7 +282,6 @@ mod imp {
     }
 
     fn job(flags: JOB_OBJECT_LIMIT) -> Result<OwnedHandle> {
-        // SAFETY: безымянный объект задания, владелец один.
         let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if raw.is_null() {
             return Err(io::Error::last_os_error().into());
@@ -310,7 +294,6 @@ mod imp {
     fn limit(job: &OwnedHandle, flags: JOB_OBJECT_LIMIT) -> Result<()> {
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = flags;
-        // SAFETY: размер и класс структуры соответствуют друг другу.
         if unsafe {
             SetInformationJobObject(
                 job.as_raw_handle(),
@@ -331,7 +314,6 @@ mod imp {
             Folder::Downloads => FOLDERID_Downloads,
         };
         let mut text = std::ptr::null_mut();
-        // SAFETY: Windows сама выделяет строку, завершённую нулём, и просит освободить её при любом ответе.
         unsafe {
             let code = SHGetKnownFolderPath(&id, 0, std::ptr::null_mut(), &mut text);
             let path = (code == 0).then(|| {
@@ -357,7 +339,6 @@ mod imp {
 
     pub fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
         let (from, to) = (wide(from.as_os_str()), wide(to.as_os_str()));
-        // SAFETY: строки завершены нулём и живут до конца вызова.
         if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -370,8 +351,6 @@ mod imp {
             Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
         );
         cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
-        // PowerShell 5: вывод и файлы без этого в старой кодировке, а код ошибки программы всегда 1.
-        // Код передан без exit: короткую таблицу PowerShell печатает в конце команды, и exit её съедает.
         cmd.arg(format!(
             "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$OutputEncoding=[Console]::OutputEncoding;$ProgressPreference='SilentlyContinue';\
              foreach($c in 'Get-Content','Set-Content','Add-Content','Out-File','Select-String','Import-Csv','Export-Csv'){{$PSDefaultParameterValues[$c+':Encoding']='UTF8'}}\n\
@@ -383,7 +362,6 @@ mod imp {
     }
 
     pub fn hide(path: &Path) {
-        // SAFETY: строка завершена нулём. Неудача ничему не мешает.
         unsafe { SetFileAttributesW(wide(path.as_os_str()).as_ptr(), FILE_ATTRIBUTE_HIDDEN) };
     }
 
@@ -394,7 +372,6 @@ mod imp {
         Ok(())
     }
 
-    /// Открывает файл или папку так же, как двойной щелчок.
     pub fn show(path: &Path) -> Result<()> {
         use windows_sys::Win32::{
             Foundation::ERROR_NO_ASSOCIATION,
@@ -409,7 +386,6 @@ mod imp {
             nShow: SW_SHOWNORMAL,
             ..Default::default()
         };
-        // SAFETY: строка живёт до возврата, а COM закрывается, только если открылся здесь же.
         let (done, why) = unsafe {
             let com = CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32);
             let done = ShellExecuteExW(&mut order) != 0;
@@ -427,22 +403,17 @@ mod imp {
         if done { Ok(()) } else { Err(why).with_context(|| format!("Не удалось открыть {}", path.display())) }
     }
 
-    /// Чёткие буквы на экранах с увеличением. Windows запоминает ответ с первым же окном программы.
     pub fn sharpen() {
         use windows_sys::Win32::UI::HiDpi::*;
-        // SAFETY: функция только меняет свойство своего процесса.
         unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     }
 
-    /// Не даёт компьютеру уснуть. Действует, пока жив поток, который это попросил.
     pub fn stay_awake(on: bool) {
         use windows_sys::Win32::System::Power::*;
         let state = if on { ES_CONTINUOUS | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS };
-        // SAFETY: функция только меняет состояние потока.
         unsafe { SetThreadExecutionState(state) };
     }
 
-    /// Выключает компьютер или усыпляет его. Программы с несохранённым Windows не закроет, а спросит.
     pub fn power(off: bool) -> Result<()> {
         if off {
             let root = std::env::var_os("SystemRoot").context("Нет SystemRoot")?;
@@ -451,18 +422,14 @@ mod imp {
             anyhow::ensure!(status.success(), "Windows не дала выключить компьютер");
             return Ok(());
         }
-        // SAFETY: функция без указателей. Возвращается, когда компьютер проснётся.
         let slept = unsafe { windows_sys::Win32::System::Power::SetSuspendState(false, false, false) };
         anyhow::ensure!(slept, "Windows не дала усыпить компьютер");
         Ok(())
     }
 
-    /// Пускает к приложению соседние устройства, если брандмауэр их не пускал.
-    /// Windows спросит разрешение администратора.
     pub fn open_door() -> Result<()> {
         let exe = std::env::current_exe()?.display().to_string();
         let exe = super::quoted(&exe);
-        // Старые запреты сильнее новых разрешений, поэтому сначала убираем их.
         let work = format!(
             "$e='{exe}'\n\
              netsh advfirewall firewall delete rule name=all dir=in program=\"$e\" | Out-Null\n\
@@ -482,7 +449,6 @@ mod imp {
 
     pub fn drives() -> Vec<Drive> {
         const FIXED: u32 = 3;
-        // SAFETY: функция без параметров.
         let mask = unsafe { GetLogicalDrives() };
         (0..26)
             .filter(|i| mask & (1 << i) != 0)
@@ -490,7 +456,6 @@ mod imp {
                 let root = format!("{}:\\", (b'A' + i) as char);
                 let name = wide(root.as_ref());
                 let mut free = 0;
-                // SAFETY: строка завершена нулём, размер пишется в свою переменную.
                 let ready = unsafe {
                     GetDriveTypeW(name.as_ptr()) == FIXED
                         && GetDiskFreeSpaceExW(
@@ -598,12 +563,10 @@ mod imp {
 
 pub use imp::*;
 
-/// Текст для кавычек PowerShell. Типографские он считает обычными.
 pub fn quoted(text: &str) -> String {
     text.replace(['\'', '‘', '’', '‚', '‛'], "''")
 }
 
-/// Переносит файл или папку. Файл — и на другой диск.
 pub fn relocate(from: &Path, to: &Path) -> Result<()> {
     if std::fs::rename(from, to).is_err() {
         anyhow::ensure!(from.is_file(), "Не удалось переместить папку. Возможно, она занята");

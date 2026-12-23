@@ -1,4 +1,3 @@
-//! Обычные программы: что известно о них по имени и словам после него.
 use super::{
     cmdlets::Role,
     facts::{ADMIN, BUILT, CLOSES, Deed, ERASES, Facts, INTERNET, SECRET, SYSTEM},
@@ -10,7 +9,6 @@ use std::path::Path;
 pub const STEER: &str = "Даст другим программам управлять браузером";
 pub const LOSES: &str = "Сотрёт правки, которые не вернуть";
 
-/// Только показывают. Вторым идёт, читают ли они файлы, названные в команде.
 const VIEWERS: [(&str, bool); 25] = [
     ("whoami", false), ("hostname", false), ("systeminfo", false), ("tasklist", false), ("where", false), ("ver", false),
     ("ping", false), ("tracert", false), ("pathping", false), ("nslookup", false), ("netstat", false), ("getmac", false),
@@ -18,7 +16,6 @@ const VIEWERS: [(&str, bool); 25] = [
     ("findstr", true), ("find", true), ("more", true), ("tree", true), ("fc", true), ("sort", true), ("comp", true),
 ];
 
-/// Меняют Windows. В списке слова, с которыми программа только показывает; пустое — без слов совсем.
 const TOOLS: [(&str, &[&str]); 46] = [
     ("reg", &["query"]),
     ("sc", &["query", "queryex", "qc", "qdescription", "getdisplayname", "getkeyname"]),
@@ -68,7 +65,6 @@ const TOOLS: [(&str, &[&str]); 46] = [
     ("secedit", &[]),
 ];
 
-/// Работают через службы, устройства или чужие компьютеры: урезать им права бесполезно. В списке безобидные слова.
 const OUTSIDE: [(&str, &[&str]); 30] = [
     ("wsl", &["l", "-list", "list", "-status", "status"]),
     ("bash", &[]),
@@ -102,7 +98,6 @@ const OUTSIDE: [(&str, &[&str]); 30] = [
     ("conhost", &[]),
 ];
 
-/// Окна: запускаются для пользователя, с обычными правами.
 const WINDOWS: [&str; 45] = [
     "notepad", "notepad++", "calc", "calculator", "mspaint", "explorer", "write", "wordpad", "winword", "excel", "powerpnt",
     "outlook", "onenote", "msaccess", "msedge", "chrome", "firefox", "opera", "vivaldi", "brave", "browser", "yandex", "steam",
@@ -115,13 +110,11 @@ const INTERPRETERS: [&str; 16] = [
     "cscript",
 ];
 
-/// Файлы, которые открыть — значит выполнить.
 const RUNS: [&str; 26] = [
     "exe", "com", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "msi", "msp", "scr", "lnk", "reg",
     "jar", "cpl", "url", "pif", "inf", "py", "pyw", "application",
 ];
 
-/// Двойной щелчок по такому файлу запускает программу, а не показывает его.
 pub fn runs(path: &Path) -> bool {
     path.extension().is_some_and(|kind| RUNS.contains(&kind.to_string_lossy().to_lowercase().as_str()))
 }
@@ -253,7 +246,6 @@ impl Facts<'_> {
         Value::hole(ANY)
     }
 
-    /// Программа лежит там, куда её ставит установщик.
     fn installed(&self, name: &str) -> bool {
         let Place::File(spot) = self.place(name, true) else { return false };
         let path = spot.path.to_string_lossy().to_lowercase();
@@ -262,7 +254,6 @@ impl Facts<'_> {
         roots.iter().any(|root| path.starts_with(&(root.to_string_lossy().to_lowercase() + "\\")))
     }
 
-    /// Открывает файл, папку, адрес или окно программы так, как это сделал бы двойной щелчок.
     pub(super) fn open(&mut self, what: &str, args: Vec<String>, waits: bool) {
         let lower = what.to_lowercase();
         if let Some((scheme, _)) = lower.split_once(':').filter(|(scheme, _)| scheme.len() > 1 && !scheme.contains(['\\', '/'])) {
@@ -293,7 +284,6 @@ impl Facts<'_> {
         }
         match kind {
             "" | "exe" if WINDOWS.contains(&base) && (!what.contains(['\\', '/']) || self.installed(what)) => {
-                // Проводник запускает то, что ему назвали.
                 if base == "explorer" {
                     for arg in args.iter().filter(|arg| !arg.starts_with('/')) {
                         self.open(arg, Vec::new(), false);
@@ -315,7 +305,6 @@ impl Facts<'_> {
         }
     }
 
-    /// Окно, конца которого команда ждёт, запускается вместе с ней, а не само по себе.
     fn window(&mut self, what: &str, args: Vec<String>, waits: bool) {
         if waits {
             self.launches(what, args, false);
@@ -463,15 +452,12 @@ impl Facts<'_> {
         Value::hole(WEB)
     }
 
-    // Старая командная строка
-
     fn console(&mut self, args: &[String]) {
         let at = args.iter().position(|arg| ["/c", "/k", "/r"].iter().any(|flag| arg.to_lowercase().starts_with(flag)));
         let Some(at) = at else { return self.launches("cmd", args.to_vec(), false) };
         let mut line = args[at][2..].to_owned();
         for arg in &args[at + 1..] {
             line.push(' ');
-            // PowerShell сам берёт в кавычки слово с пробелом, если кроме него в строке что-то есть.
             let quoted = args.len() > at + 2 && arg.contains(' ') && !arg.contains('"');
             line.push_str(&if quoted { format!("\"{arg}\"") } else { arg.clone() });
         }
@@ -489,7 +475,6 @@ impl Facts<'_> {
         }
     }
 
-    /// Одна команда cmd. Ложь — смысл не понят.
     fn segment(&mut self, part: &Segment) -> bool {
         for file in &part.writes {
             if !file.eq_ignore_ascii_case("nul") {
@@ -533,7 +518,6 @@ impl Facts<'_> {
                 self.open(&words[at], words[at + 1..].to_vec(), words.iter().any(|word| word.eq_ignore_ascii_case("/wait")));
             }
             "set" | "if" | "for" | "goto" | "call" | "mklink" | "setlocal" | "path" | "prompt" => return false,
-            // cmd ищет программу сначала в текущей папке.
             _ if self.dir().is_none_or(|dir| ["exe", "bat", "cmd", "com"].iter().any(|kind| dir.join(format!("{head}.{kind}")).exists())) => {
                 self.run(&format!(".\\{head}"), words, false);
             }
@@ -555,10 +539,8 @@ struct Segment {
     piped: bool,
 }
 
-/// Делит строку cmd на команды. `None` — в ней есть то, что понимает только сам cmd.
 fn segments(line: &str) -> Option<Vec<Segment>> {
     let mut line = line.trim();
-    // Внешние кавычки cmd снимает сам.
     if line.starts_with('"') && line.ends_with('"') && line.len() > 1 {
         line = &line[1..line.len() - 1];
     }
@@ -588,7 +570,6 @@ fn segments(line: &str) -> Option<Vec<Segment>> {
             }
             continue;
         }
-        // Номер потока перед стрелкой: 2>nul.
         let stream = c == '>' && word.as_ref().is_some_and(|word| ["1", "2"].contains(&word.as_str()));
         if let Some(word) = word.take().filter(|_| !stream) {
             let part = all.last_mut()?;
@@ -618,13 +599,11 @@ fn segments(line: &str) -> Option<Vec<Segment>> {
     (!quoted).then_some(all)
 }
 
-/// Имя программы без папки и расширения.
 fn base(name: &str) -> String {
     let file = name.rsplit(['\\', '/']).next().unwrap_or(name).to_lowercase();
     [".exe", ".cmd", ".bat", ".com"].iter().find_map(|end| file.strip_suffix(end)).unwrap_or(&file).to_owned()
 }
 
-/// За что ручается человек, разрешая программу до конца задачи: сам python ничего не говорит, важно, что он запустит.
 pub fn key(name: &str, args: &[String]) -> String {
     const RUNNERS: [&str; 4] = ["npx", "bunx", "uvx", "pipx"];
     let base = base(name);
@@ -635,7 +614,6 @@ pub fn key(name: &str, args: &[String]) -> String {
     }
 }
 
-/// Команда так, как её покажут в вопросе.
 pub fn spoken(name: &str, args: &[String]) -> String {
     let name = name.rsplit(['\\', '/']).next().unwrap_or(name);
     let args = args.iter().map(|arg| arg.replace([NAME, ANY, WEB, CODE, super::value::BELOW], "…"));

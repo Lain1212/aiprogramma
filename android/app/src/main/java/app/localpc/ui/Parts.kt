@@ -52,7 +52,6 @@ import kotlinx.coroutines.delay
 fun Glyph(icon: ImageVector, size: Dp = 20.dp, tint: Color = shades.text, name: String? = null, modifier: Modifier = Modifier) =
     Icon(icon, name, modifier.size(size), tint)
 
-/** Кнопка-значок. Площадь нажатия всегда не меньше 44 dp. */
 @Composable
 fun Touch(
     icon: ImageVector,
@@ -78,7 +77,6 @@ fun Touch(
 fun Context.copy(text: String) =
     getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("LocalPC Agent", text))
 
-/** Копирует и на миг показывает галочку. */
 @Composable
 fun Copier(text: String, name: String = "Скопировать") {
     val context = LocalContext.current
@@ -133,13 +131,11 @@ fun Wide(
 fun Second(text: String, modifier: Modifier = Modifier, icon: ImageVector? = null, enabled: Boolean = true, onClick: () -> Unit) =
     Wide(text, modifier, Color.Transparent, shades.text, shades.line, enabled, icon, onClick)
 
-/** Черта слева от вложенного: цитаты, хода работы. */
 fun Modifier.rail(color: Color, width: Dp) = drawBehind {
     val x = width.toPx() / 2
     drawLine(color, Offset(x, x), Offset(x, size.height - x), width.toPx(), StrokeCap.Round)
 }
 
-/** Строка меню или списка. */
 @Composable
 fun Entry(
     title: String,
@@ -202,7 +198,6 @@ fun Turn(title: String, about: String, on: Boolean, change: (Boolean) -> Unit) {
     }
 }
 
-/** Выбор одного из нескольких. */
 @Composable
 fun <T> Pills(options: List<Pair<T, String>>, chosen: T, modifier: Modifier = Modifier, choose: (T) -> Unit) {
     Row(

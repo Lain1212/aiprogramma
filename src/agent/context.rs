@@ -10,8 +10,6 @@ const FRESH: usize = 3;
 const PICTURES: usize = 4;
 const SEEN: &str = "[Пользователь приложил картинку, ты её уже видишь. Инструменты для неё не нужны.]";
 
-/// Когда пришло сообщение. Берётся из него самого, поэтому уже прочитанное моделью не меняется.
-/// День называется один раз, дальше хватает часов.
 fn moment(message: &ChatMessage, told: &mut Option<NaiveDate>) -> String {
     let at = message.created_at.with_timezone(&chrono::Local);
     let (day, time) = (at.date_naive(), at.format("%H:%M"));
@@ -51,7 +49,6 @@ fn planned(planned: Planned) -> &'static str {
     }
 }
 
-/// Где началась нынешняя задача.
 pub fn task(messages: &[ChatMessage]) -> usize {
     messages.iter().rposition(|m| m.role == Role::User && !m.added).unwrap_or(0)
 }
@@ -61,7 +58,6 @@ fn recent(indexes: Vec<usize>, keep: usize) -> usize {
     indexes.get(cut).copied().unwrap_or(0)
 }
 
-/// О чём попросил пользователь, вместе с тем, что дописал потом.
 pub fn asks(messages: &[ChatMessage], longest: usize) -> String {
     let asks: Vec<_> = messages[task(messages).min(messages.len())..]
         .iter()
@@ -75,9 +71,7 @@ pub fn goal(messages: &[ChatMessage]) -> String {
     format!("«{}»", asks(messages, 300))
 }
 
-// llama.cpp не перечитывает неизменное начало запроса, поэтому переписка только дописывается.
 impl Window {
-    /// Ужимает переписку сразу с запасом, чтобы не перечитывать её на каждом шаге.
     pub fn fit(&mut self, chat: &ChatThread, limit: usize) {
         let all = &chat.messages;
         let count = all.len();
@@ -101,7 +95,6 @@ impl Window {
             .filter(seen)
             .filter(|i| all[*i].role == Role::Assistant && !all[*i].calls.is_empty())
             .collect();
-        // Два последних шага модель видит целиком.
         steps.truncate(if steps.len() > 2 { steps.len() - 1 } else { 0 });
         let hidden = self.steps.max(current + 1);
         steps.retain(|i| *i > hidden);
@@ -111,7 +104,6 @@ impl Window {
         }
     }
 
-    // Переписка бывает на тысячи сообщений, поэтому граница ищется делением пополам.
     fn advance(
         &mut self,
         chat: &ChatThread,
@@ -203,7 +195,6 @@ impl Window {
                 }
                 Role::Assistant if !m.is_blank() => {
                     close(&mut out, &mut open);
-                    // От слишком длинного ответа остаётся конец: его и продолжают.
                     let said = crate::text::tail(&m.content, longest);
                     let whole = said.len() == m.content.len();
                     let mut v = json!({"role":"assistant","content":said});
@@ -260,12 +251,10 @@ impl Window {
     }
 }
 
-/// Сколько места может занять одно сообщение.
 pub fn longest(limit: usize) -> usize {
     limit * 2 / 3
 }
 
-// Шаблоны моделей ломаются от неправильного JSON даже в неудачных вызовах.
 fn valid(arguments: &str) -> &str {
     if serde_json::from_str::<Value>(arguments).is_ok_and(|v| v.is_object()) {
         arguments
@@ -274,7 +263,6 @@ fn valid(arguments: &str) -> &str {
     }
 }
 
-// Два сообщения пользователя подряд часть моделей не принимает.
 fn push_user(out: &mut Vec<Value>, text: String, images: Vec<String>) {
     let mut parts = vec![json!({"type":"text","text":text})];
     parts.extend(images.into_iter().map(|u| json!({"type":"image_url","image_url":{"url":u}})));

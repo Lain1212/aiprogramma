@@ -1,4 +1,3 @@
-//! Клетка проверяется настоящими попытками выйти. Всё происходит во временных папках.
 use super::*;
 use std::{
     io::Read,
@@ -24,7 +23,6 @@ impl Yard {
         self.dir.join(name)
     }
 
-    /// Выполняет команду в клетке и возвращает код и вывод.
     fn caged(&self, script: &str) -> (i32, String) {
         let cage = enter(&[self.work()]).unwrap();
         let mut cmd = crate::platform::shell(script);
@@ -67,7 +65,6 @@ impl Drop for Yard {
     }
 }
 
-/// Права так, как их показывает Windows: строки про доступ и уровень доверия.
 fn rights(path: &Path) -> String {
     let output = Command::new("icacls").arg(path).output().unwrap();
     String::from_utf8_lossy(&output.stdout).into_owned()
@@ -156,7 +153,6 @@ fn the_own_data_is_not_seen_from_inside() {
     let yard = Yard::new();
     let data = crate::paths::data();
     let name = uuid::Uuid::new_v4().to_string();
-    // Второй файл появляется, когда папка уже закрыта.
     for place in [data.join(&name), data.join("undo").join(&name)] {
         let file = place.join("тайна.txt");
         std::fs::create_dir_all(&place).unwrap();
@@ -178,7 +174,6 @@ fn nothing_is_left_on_the_folders() {
     for file in [&strict, &common] {
         std::fs::write(file, "1").unwrap();
     }
-    // Так бывает на дисках для данных: менять файл можно, а его уровень нет.
     plain(&format!("icacls '{}' /inheritance:r /grant:r \"$($env:USERNAME):(M)\"", strict.display()));
     let paths = [yard.work(), yard.work().join("папка"), strict.clone(), common.clone()];
     let before = paths.each_ref().map(|path| rights(path));

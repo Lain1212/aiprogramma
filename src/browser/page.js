@@ -170,7 +170,6 @@
     }
   };
 
-  // У ссылки без названия показываем короткий адрес, если она ведёт по этому же сайту: это значок.
   const place = el => {
     named ||= new Set([...document.links].filter(other => clean(other.textContent)).map(other => other.href));
     const own = el.host === location.host && !el.search && el.pathname.length < 40;
@@ -230,13 +229,11 @@
     if (mark === own) mark = before;
   };
 
-  // Копейки часто набраны мелко и без точки: 129 и рядом 99.
   const cents = (el, style) => {
     if (!/\d$/.test(line) || !/^\s*\d\d\s*$/.test(el.textContent)) return false;
     const near = view(el).getComputedStyle(el.previousElementSibling || el.parentElement);
     return parseFloat(style.fontSize) < parseFloat(near.fontSize) * .9;
   };
-  // Для чтения вслух рядом с красиво набранной ценой прячут её же обычным текстом.
   const spoken = el => {
     const pretty = el.nextElementSibling;
     if (muted || pretty?.getAttribute('aria-hidden') !== 'true' || !clean(el.textContent)) return;
@@ -244,7 +241,6 @@
     done.add(pretty);
   };
 
-  // Немые ролики на страницах крутят для красоты.
   const media = el => {
     if (!(el.duration > 5) || el.muted || !shown(el)) return;
     flush();
@@ -326,7 +322,6 @@
     || CARD.test(marks(el)) || CODE.test(marks(el))
     || el.maxLength > 0 && el.maxLength < 9 && /(^|\s)(код|code)(\s|$)/i.test(marks(el));
 
-  // Обычное присваивание не годится: имя page занимает любой элемент с id="page".
   const value = {
     look(whole) {
       all = whole;
@@ -353,7 +348,6 @@
       return found ?? 0;
     },
 
-    // Небольшие модели называют кнопку словами вместо номера.
     seek(text, field) {
       const all = [...elements.keys()].map(n => [n, find(n)]).filter(([, el]) => el && what(el));
       const tell = ([n, el]) => what(el) === 'link' ? `[${n}] ссылка «${name(el)}»` : describe(el, what(el));
@@ -397,7 +391,6 @@
         many: el.localName === 'textarea' || el.isContentEditable,
         quiet: el.localName === 'summary' || own('role') === 'tab'
           || el.hasAttribute('aria-expanded') || el.hasAttribute('aria-haspopup'),
-        // Класс g-recaptcha бывает и у обычной кнопки: так сайт проверяет посетителя незаметно.
         robot: ROBOT.test(marks(el)) || ROBOT.test(own('class').replace('g-recaptcha', '')),
       };
     },

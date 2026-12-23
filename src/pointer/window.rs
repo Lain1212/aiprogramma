@@ -22,30 +22,24 @@ const WAVE: f32 = 0.5;
 const TURN: f32 = 1.3;
 
 fn root(window: HWND) -> HWND {
-    // SAFETY: несуществующее окно функция просто не находит.
     unsafe { GetAncestor(window, GA_ROOT) }
 }
 
 fn owner(window: HWND) -> u32 {
     let mut id = 0;
-    // SAFETY: номер процесса пишется в свою переменную.
     unsafe { GetWindowThreadProcessId(window, &mut id) };
     id
 }
 
-/// Окно, над которым рисовать: меню своей программы лежит выше её окна. За краем экрана рисовать нечего.
 pub fn above(at: (i32, i32), over: isize) -> Option<isize> {
     let (point, over) = (POINT { x: at.0, y: at.1 }, over as HWND);
-    // SAFETY: функции только спрашивают систему о точке.
     let (screen, hit) =
         unsafe { (MonitorFromPoint(point, MONITOR_DEFAULTTONULL), root(WindowFromPoint(point))) };
     let same = !hit.is_null() && !over.is_null() && owner(hit) == owner(over);
     (!screen.is_null()).then_some(if same { hit } else { over } as isize)
 }
 
-/// Чужое окно можно вывести вперёд, только пока впереди наше.
 pub fn raise(window: isize) {
-    // SAFETY: несуществующее окно функции просто не находят.
     unsafe {
         if owner(GetForegroundWindow()) == std::process::id() && window != 0 {
             SetForegroundWindow(window as HWND);
@@ -60,9 +54,7 @@ struct Search {
 }
 
 unsafe extern "system" fn main_window(window: HWND, search: LPARAM) -> i32 {
-    // SAFETY: указатель живёт, пока идёт перебор.
     let search = unsafe { &mut *(search as *mut Search) };
-    // SAFETY: проверяется окно, которое передала система.
     let fits = unsafe {
         IsWindowVisible(window) != 0 && IsIconic(window) == 0 && GetWindow(window, GW_OWNER).is_null()
     };
@@ -74,7 +66,6 @@ unsafe extern "system" fn main_window(window: HWND, search: LPARAM) -> i32 {
 
 unsafe extern "system" fn page_window(window: HWND, found: LPARAM) -> i32 {
     let mut name = [0_u16; 40];
-    // SAFETY: размер буфера передан, указатель живёт, пока идёт перебор.
     unsafe {
         let size = GetClassNameW(window, name.as_mut_ptr(), name.len() as i32).max(0) as usize;
         let page = String::from_utf16_lossy(&name[..size]) == "Chrome_RenderWidgetHostHWND";
@@ -88,16 +79,13 @@ unsafe extern "system" fn page_window(window: HWND, found: LPARAM) -> i32 {
 
 fn shown_page(window: HWND) -> HWND {
     let mut found: HWND = null_mut();
-    // SAFETY: перебор заканчивается до возврата из функции.
     unsafe { EnumChildWindows(window, Some(page_window), &raw mut found as LPARAM) };
     found
 }
 
-/// Окно браузера и место на экране, где начинается страница.
 pub fn page(process: u32) -> Option<(isize, (i32, i32))> {
     let mut search = Search { process, found: null_mut() };
     let mut corner = POINT { x: 0, y: 0 };
-    // SAFETY: перебор заканчивается до возврата, точка пишется в свою переменную.
     unsafe {
         EnumWindows(Some(main_window), &raw mut search as LPARAM);
         if search.found.is_null() || ClientToScreen(shown_page(search.found), &mut corner) == 0 {
@@ -120,7 +108,6 @@ pub fn open() -> Option<Sender<Order>> {
     Some(line)
 }
 
-/// Прозрачное окно, сквозь которое проходят и щелчки, и взгляд.
 struct Sheet {
     window: HWND,
     memory: HDC,
@@ -136,7 +123,6 @@ impl Sheet {
             lpszClassName: CLASS,
             ..WNDCLASSW::default()
         };
-        // SAFETY: имя класса живёт всегда, повторная регистрация ничего не меняет.
         unsafe {
             RegisterClassW(&class);
             let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
@@ -150,7 +136,6 @@ impl Sheet {
     }
 
     fn scale(&self) -> f32 {
-        // SAFETY: окно живо, пока жива эта структура.
         let dpi = unsafe { GetDpiForWindow(self.window) };
         dpi.max(96) as f32 / 96. * 1.1
     }
@@ -170,7 +155,6 @@ impl Sheet {
         };
         let info = BITMAPINFO { bmiHeader: header, ..BITMAPINFO::default() };
         let mut bits = null_mut();
-        // SAFETY: прежняя картинка удаляется только после замены новой.
         unsafe {
             let bitmap =
                 CreateDIBSection(self.memory, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
@@ -190,7 +174,6 @@ impl Sheet {
         if !self.resize(side) {
             return;
         }
-        // SAFETY: в картинке ровно side × side точек по четыре байта.
         let bytes = unsafe { std::slice::from_raw_parts_mut(self.bits, side * side * 4) };
         draw::paint(look, scale, bytes);
         let half = side as f32 / 2.;
@@ -203,7 +186,6 @@ impl Sheet {
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         let from = POINT { x: 0, y: 0 };
-        // SAFETY: все структуры живы на время вызова, картинка выбрана в этот контекст.
         unsafe {
             UpdateLayeredWindow(
                 self.window, null_mut(), &place, &size, self.memory, &from, 0, &blend, ULW_ALPHA,
@@ -211,10 +193,8 @@ impl Sheet {
         }
     }
 
-    /// Держится сразу над нужным окном: если его закроют другим, закроется и указатель.
     fn pin(&self, over: isize) {
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
-        // SAFETY: несуществующее окно функции просто не находят.
         unsafe {
             let next = GetWindow(over as HWND, GW_HWNDPREV);
             if next != self.window {
@@ -231,7 +211,6 @@ impl Sheet {
 
 impl Drop for Sheet {
     fn drop(&mut self) {
-        // SAFETY: всё это создано здесь и больше нигде не используется.
         unsafe {
             DestroyWindow(self.window);
             DeleteDC(self.memory);
@@ -258,7 +237,6 @@ struct Scene {
 impl Scene {
     fn new(sheet: Sheet) -> Self {
         let mut mouse = POINT { x: 0, y: 0 };
-        // SAFETY: точка пишется в свою переменную.
         unsafe { GetCursorPos(&mut mouse) };
         Self {
             sheet,
@@ -288,7 +266,6 @@ impl Scene {
                 self.hidden = hidden;
                 self.draw();
                 if hidden {
-                    // Экран снимают не раньше, чем с него пропадёт указатель.
                     thread::sleep(CALM);
                 }
                 let _ = done.send(());
@@ -367,7 +344,6 @@ impl Scene {
                 self.sheet.pin(self.over);
                 pinned = Some(Instant::now());
             }
-            // Неподвижный указатель перерисовывать незачем.
             if pace != STILL || self.pace() != STILL {
                 self.draw();
             }

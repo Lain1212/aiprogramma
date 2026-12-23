@@ -1,4 +1,3 @@
-//! Программы и окна.
 use super::*;
 
 pub const THEME: &str = "Окна";

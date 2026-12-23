@@ -1,4 +1,3 @@
-//! Инструменты подключённых серверов: разбор вызова, вопрос пользователю и ответ для модели.
 use super::{
     Output,
     policy::{self, Places, Risk},
@@ -24,7 +23,6 @@ pub fn named(name: &str) -> bool {
     name == USE || name.contains("__")
 }
 
-/// `None`, если это собственный инструмент помощника.
 pub fn parse(call: &ToolCall, offer: &Offer, servers: &Servers) -> Option<Result<Deed>> {
     let own = call.name == FIND || named(&call.name);
     own.then(|| {
@@ -37,7 +35,6 @@ pub fn parse(call: &ToolCall, offer: &Offer, servers: &Servers) -> Option<Result
         }
         let (name, args) = if call.name == USE { inner(args)? } else { (call.name.clone(), args) };
         let live = servers.offer();
-        // Найденного поиском в списке начала задачи может ещё не быть.
         let Some(tool) = live.get(&name).or_else(|| offer.get(&name)) else {
             bail!("Нет инструмента {name}. {}", if call.name == USE { "Найди подходящий через find_tools" } else { "" })
         };
@@ -54,7 +51,6 @@ pub fn parse(call: &ToolCall, offer: &Offer, servers: &Servers) -> Option<Result
     })
 }
 
-/// Маленькая модель кладёт параметры то строкой, то прямо рядом с именем.
 fn inner(mut args: Value) -> Result<(String, Value)> {
     let Some(fields) = args.as_object_mut() else { bail!("Не хватает поля name") };
     let Some(Value::String(name)) = fields.remove("name") else { bail!("Не хватает поля name") };
@@ -76,7 +72,6 @@ pub fn reads(call: &ToolCall, offer: &Offer, servers: &Servers) -> bool {
     }
 }
 
-/// Все строки аргументов, где бы они ни лежали.
 fn strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
     match value {
         Value::String(text) => out.push(text),
@@ -101,7 +96,6 @@ impl Deed {
         words.map(move |text| Path::new(text.strip_prefix(link).unwrap_or(text))).filter(|path| path.is_absolute())
     }
 
-    /// Свои секреты приложение не отдаёт и через чужой сервер.
     pub fn pries(&self) -> bool {
         self.words().iter().any(|text| policy::names(text, policy::inner)) || self.paths().any(policy::inner)
     }
@@ -111,7 +105,6 @@ impl Deed {
         self.words().iter().any(|text| policy::names(text, closed)) || self.paths().any(closed)
     }
 
-    /// `readOnlyHint` пишет сам сервер, поэтому на разрешение он не влияет.
     pub fn risk(&self, places: &Places) -> Risk {
         let Self::Call { tool, trusted, .. } = self else { return Risk::Free };
         let secret = self.paths().map(|path| places.read(path)).find(|risk| matches!(risk, Risk::Danger(_)));
@@ -161,7 +154,6 @@ impl Deed {
     }
 }
 
-/// Ответ сервера помечен как чужой текст, так же как страницы сайтов.
 fn told(server: &str, answer: Answer, vision: bool) -> Output {
     let mut text = match plain(answer.text.trim()) {
         said if said.is_empty() => format!("Сервер {server} ответил без текста."),

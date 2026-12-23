@@ -1,5 +1,3 @@
-//! Схемы чужих инструментов. Из них собирается новая, короткая: лишнее стоит токенов,
-//! а из-за одной непонятной части llama.cpp отклоняет весь запрос.
 use crate::text::clip;
 use serde_json::{Map, Value, json};
 use std::cell::Cell;
@@ -8,9 +6,7 @@ const TYPES: [&str; 6] = ["string", "integer", "number", "boolean", "array", "ob
 const DEEP: usize = 6;
 const MANY: usize = 30;
 const LONG: usize = 2_500;
-/// Схема, которая ссылается сама на себя, могла бы разрастись без конца.
 const PARTS: usize = 400;
-/// Сколько знаков остаётся от описания поля верхнего уровня и вложенного.
 const ABOUT: [(usize, usize); 3] = [(140, 70), (70, 0), (0, 0)];
 
 pub fn simplify(schema: &Value) -> Value {
@@ -104,7 +100,6 @@ impl Reader<'_> {
         out
     }
 
-    /// Варианты: `null` значит «можно не указывать», его отбрасываем.
     fn ways(&self, ways: &[Value], depth: usize) -> Map<String, Value> {
         let useful = ways.iter().filter(|way| way["type"] != "null");
         let mut found: Vec<Value> = Vec::new();
@@ -151,7 +146,6 @@ fn kind(schema: &Value) -> Option<&str> {
     }
 }
 
-/// Маленькая модель пишет числа и списки строкой, а необязательное поле — как null.
 pub fn fit(args: Value, schema: &Value) -> Value {
     let Value::Object(args) = args else { return json!({}) };
     let needed = |name: &str| schema["required"].as_array().is_some_and(|all| all.iter().any(|x| x == name));
@@ -171,7 +165,6 @@ pub fn fit(args: Value, schema: &Value) -> Value {
     Value::Object(fitted.collect())
 }
 
-/// Поля одной строкой: так модель читает найденный инструмент. Звёздочка значит «обязательно».
 pub fn signature(schema: &Value) -> String {
     let Some(fields) = schema["properties"].as_object().filter(|fields| !fields.is_empty()) else {
         return "  без параметров".into();
@@ -212,7 +205,6 @@ fn shape(field: &Value) -> String {
 pub mod tests {
     use super::*;
 
-    /// Всё, от чего llama.cpp отказывается целиком.
     pub fn nasty() -> Vec<Value> {
         vec![
             Value::Null,

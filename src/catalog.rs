@@ -9,7 +9,6 @@ pub struct Item {
     pub title: &'static str,
     pub about: &'static str,
     pub card: f64,
-    /// Обычная и без цензуры.
     pub builds: [Build; 2],
 }
 
@@ -172,7 +171,6 @@ impl Build {
             .all(|f| std::fs::metadata(dir.join(f.name)).is_ok_and(|m| m.len() == f.bytes))
     }
 
-    /// Где лежит: своя загрузка или такой же файл, который пользователь показал сам.
     pub fn place(&self, models: &[PathBuf]) -> Option<PathBuf> {
         let (own, main) = (self.path(), &self.files[0]);
         if self.installed() {
@@ -206,7 +204,6 @@ impl Build {
     }
 }
 
-/// Название модели из списка, если это она.
 pub fn title(path: &Path) -> Option<String> {
     ITEMS.iter().find_map(|item| {
         let [usual, free] = &item.builds;
@@ -244,7 +241,6 @@ mod tests {
         assert_eq!(title(&ITEMS[0].builds[0].path()).as_deref(), Some("Быстрая"));
         assert_eq!(title(&ITEMS[2].builds[1].path()).as_deref(), Some("Умная без цензуры"));
         assert_eq!(title(Path::new("m.gguf")), None);
-        // Недокачанная своя загрузка не считается готовой, даже если первый файл уже на месте.
         assert_eq!(builds[0].place(&[builds[0].path()]), None);
     }
 

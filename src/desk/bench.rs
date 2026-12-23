@@ -1,4 +1,3 @@
-//! Стол с подставной моделью: что она ответит, решает проверка.
 use super::Desk;
 use crate::{
     agent::State,
@@ -18,7 +17,6 @@ const READY: Ready = Ready { ctx: 16384, vision: true, gpu: true, spills: None, 
 pub struct Bench {
     pub desk: Desk,
     pub out: Outbox,
-    /// Что спросили у модели. Пока это живо, она считается работающей.
     pub asked: Box<dyn Fn() -> Option<Value>>,
 }
 
@@ -35,7 +33,6 @@ impl Bench {
         bench
     }
 
-    /// Модель заранее читает инструкции, чтобы первый ответ пришёл быстрее. Нужно и после смены настроек.
     pub fn warm(&mut self) {
         self.desk.tick().unwrap();
         assert!(self.request().is_some());
@@ -43,7 +40,6 @@ impl Bench {
         self.desk.tick().unwrap();
     }
 
-    /// Модель запускают заново. Готовой она станет после [`Self::wake`].
     pub fn reload(&mut self) {
         let (host, out, asked) = Host::fake(READY);
         self.desk.agent.host = host;
@@ -61,7 +57,6 @@ impl Bench {
         self.desk.tick().unwrap();
     }
 
-    /// Модель вызывает инструмент, и он выполняется до конца.
     pub fn act(&mut self, name: &str, arguments: Value) {
         let id = uuid::Uuid::new_v4().to_string();
         let call = ToolCall { id, name: name.into(), arguments: arguments.to_string() };
@@ -69,7 +64,6 @@ impl Bench {
         self.settle();
     }
 
-    /// Ждёт, пока инструмент закончит.
     pub fn settle(&mut self) {
         let start = Instant::now();
         self.desk.tick().unwrap();
@@ -80,7 +74,6 @@ impl Bench {
         }
     }
 
-    /// О чём сейчас спрашивают модель.
     pub fn request(&self) -> Option<Value> {
         (self.asked)()
     }
@@ -89,7 +82,6 @@ impl Bench {
         std::iter::from_fn(|| self.request()).last().expect("запрос к модели")
     }
 
-    /// Модель слышала это сообщение последним.
     pub fn heard(&self) -> String {
         let body = self.last_request();
         body["messages"].as_array().unwrap().last().unwrap()["content"].to_string()

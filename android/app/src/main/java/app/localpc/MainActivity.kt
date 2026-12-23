@@ -16,7 +16,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        // Система могла закрыть приложение, пока присланное ждало отправки.
         val again = savedInstanceState?.getBoolean(GIFT) == true && session.draft.empty
         if (savedInstanceState == null || again) take(intent)
         setContent {

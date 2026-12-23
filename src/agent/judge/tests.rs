@@ -1,4 +1,3 @@
-//! Настоящий PowerShell разбирает команды, но ни одна из них не выполняется.
 use super::{
     super::policy::Places,
     cmdlets,
@@ -479,7 +478,6 @@ fn a_mistake_is_explained_and_the_parser_is_quick() {
     assert!(short.as_millis() < 100 && long.as_secs() < 5);
 }
 
-/// Список команд сверяется с настоящим PowerShell: чужой переключатель сдвинул бы все слова после него.
 #[test]
 fn the_list_matches_the_real_powershell() {
     let names: Vec<_> = cmdlets::every().map(|cmdlet| format!("'{}'", cmdlet.name)).collect();
@@ -511,7 +509,6 @@ fn the_list_matches_the_real_powershell() {
                         None => wrong.push(format!("{name} -{word}: нет в списке")),
                         Some(known) => {
                             let same = known.switch == (*switch == "True");
-                            // На том же месте может стоять параметр другого набора, в списке хватает одного.
                             let taken = |at: &usize| cmdlet.params.iter().any(|param| param.at == Some(*at));
                             let placed = known.at.map_or(at.iter().all(taken), |known| at.contains(&known));
                             if !same || !placed {

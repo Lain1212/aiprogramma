@@ -1,4 +1,3 @@
-//! Файлы с телефона. Они ждут в «Загрузках» под временным именем, пока сообщение с ними не отправлено.
 use crate::{download::free_space, platform::publish_new};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -16,7 +15,6 @@ struct Letter {
     id: String,
     name: String,
     path: PathBuf,
-    /// Уже лежит под своим именем: убирать его больше нельзя.
     landed: bool,
     since: Instant,
 }
@@ -26,7 +24,6 @@ pub struct Inbox {
     letters: Vec<Letter>,
 }
 
-/// Файл, который ещё идёт. Если не дошёл, следа не остаётся.
 pub struct Coming {
     pub file: File,
     path: PathBuf,
@@ -71,7 +68,6 @@ impl Inbox {
         id
     }
 
-    /// Даёт файлам настоящие имена. Чужие файлы с тем же именем остаются на месте.
     pub fn land(&mut self, ids: &[String]) -> Result<Vec<PathBuf>> {
         let mut paths = Vec::new();
         for id in ids {
@@ -86,7 +82,6 @@ impl Inbox {
         Ok(paths)
     }
 
-    /// Файлы больше не нужны телефону: те, что так и не отправили, исчезают.
     pub fn forget(&mut self, ids: &[String]) {
         self.sweep(|letter| ids.contains(&letter.id));
     }
@@ -125,7 +120,6 @@ fn publish(from: &Path, dir: &Path, name: &str) -> Result<PathBuf> {
     anyhow::bail!("В «Загрузках» слишком много файлов с именем {name}")
 }
 
-/// Имя придумал телефон: оно не должно увести файл в другую папку или занять имя устройства Windows.
 fn tidy(name: &str) -> String {
     const DEVICES: [&str; 4] = ["con", "prn", "aux", "nul"];
     let clean: String = name

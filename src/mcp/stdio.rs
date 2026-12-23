@@ -1,4 +1,3 @@
-//! Сервер, который запущен на этом компьютере и разговаривает через ввод и вывод.
 use super::wire::{self, Fault, LIST_CHANGED};
 use crate::platform::Process;
 use anyhow::{Context, Result};
@@ -48,7 +47,6 @@ impl Pipe {
         let (tx, replies) = mpsc::channel();
         thread::spawn(move || {
             while let Ok(Some(line)) = wire::line(&mut output, LONGEST) {
-                // Посторонние строки в выводе встречаются часто, разговору они не мешают.
                 let Ok(message) = serde_json::from_slice::<Value>(&line) else { continue };
                 if let Some(refusal) = wire::refusal(&message) {
                     if let Some(out) = answer.upgrade() {
@@ -94,7 +92,6 @@ impl Pipe {
             match self.replies.recv_timeout(left.min(TICK)) {
                 Ok(reply) if reply["id"].as_u64().is_some_and(|id| ids.contains(&id)) => return Ok(reply),
                 Ok(_) => (),
-                // Потомки сервера могут держать его вывод открытым и после его конца.
                 Err(RecvTimeoutError::Timeout) if gone => return Err(self.lost()),
                 Err(RecvTimeoutError::Timeout) => gone = !self.alive(),
                 Err(RecvTimeoutError::Disconnected) => return Err(self.lost()),
@@ -106,20 +103,17 @@ impl Pipe {
         matches!(self.process.child.try_wait(), Ok(None))
     }
 
-    /// Что сервер писал в поток ошибок.
     pub fn words(&self) -> String {
         self.words.lock().map(|words| words.iter().cloned().collect::<Vec<_>>().join("\n")).unwrap_or_default()
     }
 
     fn lost(&self) -> Fault {
-        // Последние слова сервера приходят чуть позже, чем закрывается его вывод.
         thread::sleep(TICK * 4);
         Fault::Lost("Сервер закрылся".into())
     }
 }
 
 impl Drop for Pipe {
-    /// Закрытый ввод велит серверу закончить самому. Кто не послушался, того останавливаем вместе с потомками.
     fn drop(&mut self) {
         self.out = None;
         let deadline = Instant::now() + FAREWELL;

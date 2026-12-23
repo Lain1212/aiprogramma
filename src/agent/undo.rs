@@ -1,4 +1,3 @@
-//! «Верни как было»: какую задачу вернуть и как об этом рассказать.
 use super::{
     Agent, Env, Output, Turn, foreign,
     kinds::{self, BROWSER, Nature, UNDO},
@@ -20,12 +19,10 @@ use std::{
 const NOTHING: &str = "Возвращать нечего. В этом чате помощник не менял файлы сам, или всё уже возвращено, \
      или прежние файлы были слишком большими для запасной копии. Команды и действия в окнах, на сайтах и через серверы отменить нельзя";
 
-/// С этого сообщения начинается новая задача. Дополнение её только продолжает.
 pub fn begins(message: &ChatMessage) -> bool {
     message.role == Role::User && !message.added
 }
 
-/// Номер задачи. Повтор той же просьбы попадает в ту же задачу.
 pub fn number(ask: &ChatMessage) -> i64 {
     ask.created_at.timestamp_micros()
 }
@@ -42,7 +39,6 @@ pub(super) fn trail(chat: &ChatThread, env: &Env) -> Trail {
     })
 }
 
-/// Сообщения одной задачи.
 pub fn span(messages: &[ChatMessage], task: i64) -> &[ChatMessage] {
     let Some(start) = messages.iter().position(|m| begins(m) && number(m) == task) else {
         return &[];
@@ -57,7 +53,6 @@ fn acts(call: &ToolCall) -> bool {
     let text = |key: &str| arguments[key].as_str().unwrap_or_default();
     match kinds::of(&call.name).nature {
         _ if call.name == "run_command" => true,
-        // Что сервер на самом деле сделал, видно только ему.
         _ if foreign::named(&call.name) => true,
         Nature::Inputs if call.name == BROWSER => ["click", "type", "key"].contains(&text("do")),
         Nature::Inputs => call.name != "scroll",
@@ -65,7 +60,6 @@ fn acts(call: &ToolCall) -> bool {
     }
 }
 
-/// Команды и нажатия из этой задачи. Их результат остаётся.
 pub fn lasting(messages: &[ChatMessage]) -> Vec<&str> {
     let mut titles = Vec::new();
     for result in messages.iter().filter(|m| !m.looked).filter_map(|m| m.tool.as_ref()) {
@@ -78,11 +72,9 @@ pub fn lasting(messages: &[ChatMessage]) -> Vec<&str> {
     titles
 }
 
-/// Последняя задача, после которой ещё есть что вернуть.
 pub(super) fn latest(chat: &ChatThread, env: &Env) -> Result<Tool> {
     let journal = &env.store.journal;
     let last = journal.latest(&chat.id);
-    // Просят вернуть последнее. Вместо стёртого насовсем нельзя молча вернуть правку постарше.
     if let Some(task) = journal.erased(&chat.id).filter(|task| last.is_none_or(|last| last < *task))
         && let Some(outlook) = journal.outlook(&chat.id, task)
     {
@@ -133,7 +125,6 @@ fn told(outlook: &Outlook, report: &Report, lasting: &[String]) -> String {
 
 const FEW: usize = 5;
 
-/// Сам возврат. Выполняется не в потоке помощника: файлы бывают большими.
 pub(super) fn job(
     chat: &ChatThread,
     env: &Env,
@@ -153,7 +144,6 @@ pub(super) fn job(
 }
 
 impl Agent {
-    /// Кнопка под задачей. В чате это выглядит как обычная просьба, но модель для неё не нужна.
     pub fn undo(&mut self, chat: &mut ChatThread, env: &Env, task: i64) -> Result<()> {
         let tool = aim(chat, env, task)?;
         let text = match &tool {

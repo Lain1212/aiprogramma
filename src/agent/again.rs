@@ -1,5 +1,3 @@
-//! То же самое нажатие ещё раз. Иногда так и надо: «нажми плюс пять раз». А иногда маленькая модель
-//! залипает и кладёт в корзину шестьдесят пачек. Решает она сама, но отвечая на прямой вопрос.
 use super::{
     Agent, Env, Output, context,
     goal::{About, Ask, Quiz, Stuck},
@@ -13,16 +11,13 @@ use crate::{
 };
 use serde_json::{Value, json};
 
-/// После стольких отказов подряд слова не помогают, нужен поворот.
 const DEAF: usize = 2;
 
-/// Последнее удачное нажатие и сколько раз его сделали подряд.
 pub(super) struct Press {
     call: ToolCall,
     title: String,
     said: String,
     done: u64,
-    /// Столько раз подряд это нужно по задаче, как сказала модель.
     needed: u64,
     refused: usize,
 }
@@ -32,7 +27,6 @@ impl Press {
         (&self.call.name, &self.call.arguments) == (&call.name, &call.arguments)
     }
 
-    /// Про прошлое нажатие модель читает в самом вопросе: из переписки оно могло уйти вместе с новым.
     pub fn question(&self, chat: &ChatThread) -> Ask {
         let goal = context::asks(&chat.messages, 1_500);
         let Self { title, said, done, .. } = self;
@@ -50,7 +44,6 @@ impl Press {
 }
 
 impl Agent {
-    /// Спрашивает модель, нужно ли то же нажатие ещё раз. `false` — его можно делать.
     pub(super) fn asks_again(
         &mut self,
         chat: &mut ChatThread,
@@ -69,8 +62,6 @@ impl Agent {
         true
     }
 
-    /// Запоминает нажатие, если оно удалось и страница осталась той же. После другого действия счёт
-    /// начинается заново. `true` — это повтор, который нужен по задаче.
     pub(super) fn pressed(
         &mut self,
         call: &ToolCall,
@@ -81,7 +72,6 @@ impl Agent {
     ) -> bool {
         let way = &mut self.turn.way;
         let pressing = std::mem::take(&mut way.pressing);
-        // После отказа модель часто осматривается и жмёт то же самое снова.
         if looked && !pressing && way.press.as_ref().is_some_and(|press| press.refused > 0) {
             return false;
         }
@@ -97,10 +87,8 @@ impl Agent {
         again
     }
 
-    /// Модель ответила, сколько раз это нужно.
     pub(super) fn count_again(&mut self, chat: &mut ChatThread, env: &Env, said: &Value) {
         let Some(press) = &mut self.turn.way.press else { return self.next(chat, env) };
-        // Ответа не разобрать, значит, верим тому, что она решила раньше.
         let times = said["times"].as_u64().unwrap_or(press.done + 1);
         if times > press.done {
             press.needed = times;
@@ -123,7 +111,6 @@ impl Agent {
     }
 }
 
-/// Клик, ввод или клавиша. Прокрутку и стрелки повторяют, чтобы смотреть дальше, про них не спрашивают.
 fn presses(tool: &Tool) -> bool {
     match tool {
         Tool::Browse(request) => request.action.touches(),

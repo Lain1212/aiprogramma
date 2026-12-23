@@ -1,4 +1,3 @@
-//! Сообщения JSON-RPC: общие для серверов пользователя и драйвера управления окнами.
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::io::{BufRead, Read};
@@ -22,7 +21,6 @@ pub fn notice(method: &str, params: Value) -> Value {
     json!({"jsonrpc":"2.0","method":method,"params":params})
 }
 
-/// Ответ на просьбу самого сервера. Кроме проверки связи, он ничего попросить не может.
 pub fn refusal(message: &Value) -> Option<Value> {
     let (id, method) = (message.get("id")?, message["method"].as_str()?);
     Some(if method == "ping" {
@@ -32,7 +30,6 @@ pub fn refusal(message: &Value) -> Option<Value> {
     })
 }
 
-/// Одна строка потока. `None`, когда поток закончился.
 pub fn line(reader: &mut impl BufRead, limit: usize) -> Result<Option<Vec<u8>>> {
     let mut line = Vec::new();
     let size = reader.take(limit as u64 + 1).read_until(b'\n', &mut line)?;
@@ -46,27 +43,20 @@ pub fn brief(value: &Value) -> String {
     text.filter(|c| !c.is_control()).take(BRIEF).collect()
 }
 
-/// Почему разговор с сервером не получился.
 #[derive(Debug, PartialEq)]
 pub enum Fault {
-    /// Сервер ответил ошибкой.
     Refused { code: i64, text: String, data: Value },
-    /// Вместо ответа пришла ошибка HTTP.
     Status(u16, String),
-    /// Сервер требует вход или ключ.
     Locked,
     Stopped,
     Late,
-    /// Связи больше нет. Внутри причина словами.
     Lost(String),
 }
 
-/// Такими ошибками отвечают только серверы нового протокола, без `initialize`.
 pub fn modern(code: i64) -> bool {
     (-32022..=-32020).contains(&code)
 }
 
-/// Достаёт из ответа результат или ошибку.
 pub fn outcome(mut reply: Value) -> Result<Value, Fault> {
     if let Some(error) = reply.get("error") {
         return Err(Fault::Refused {

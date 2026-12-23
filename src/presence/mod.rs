@@ -1,4 +1,3 @@
-//! Место программы в системе: одна копия, клавиши из любой программы, автозапуск и значок у часов.
 pub mod grab;
 #[cfg(windows)]
 mod tray;
@@ -11,11 +10,9 @@ use std::{
 };
 
 pub const TITLE: &str = "LocalPC Agent";
-/// Заголовок окошка строки: по нему его находит система.
 pub const LINE: &str = "LocalPC Agent: строка";
 pub const QUIET: &str = "--quiet";
 
-/// Что выбрали в меню значка у часов.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
     Open,
@@ -86,14 +83,11 @@ mod imp {
 
     fn find(title: &str) -> HWND {
         let (class, title) = (wide("Window Class"), wide(title));
-        // SAFETY: строки завершены нулём и живут до конца вызова.
         unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) }
     }
 
-    /// Выводит окно программы вперёд.
     pub fn raise() {
         let window = find(TITLE);
-        // SAFETY: несуществующее окно эти функции просто не находят.
         unsafe {
             if IsIconic(window) != 0 {
                 ShowWindow(window, SW_RESTORE);
@@ -102,23 +96,18 @@ mod imp {
         }
     }
 
-    /// Скругляет углы окна без рамки. Windows 10 так не умеет, и там они останутся прямыми.
     pub fn round(title: &str) {
         let (what, how) = (DWMWA_WINDOW_CORNER_PREFERENCE as u32, DWMWCP_ROUND);
         let bytes = size_of_val(&how) as u32;
-        // SAFETY: размер значения передан вместе с ним, несуществующее окно ничего не меняет.
         unsafe { DwmSetWindowAttribute(find(title), what, (&raw const how).cast(), bytes) };
     }
 
-    /// Главный поток ждёт, не переставая отвечать системе. После первого окна на нём остаётся
-    /// скрытое окно winit: если оно замолчит, начнут подвисать чужие программы.
     #[derive(Default)]
     pub struct Waiter(AtomicU32);
 
     impl Waiter {
         pub fn here(&self) {
             let mut message = MSG::default();
-            // SAFETY: первый же вопрос об очереди создаёт её у этого потока.
             unsafe {
                 PeekMessageW(&mut message, null_mut(), 0, 0, PM_NOREMOVE);
                 self.0.store(GetCurrentThreadId(), Ordering::Release);
@@ -127,7 +116,6 @@ mod imp {
 
         pub fn wait(&self) {
             let mut message = MSG::default();
-            // SAFETY: сообщение принадлежит этому потоку.
             unsafe {
                 if GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
                     TranslateMessage(&message);
@@ -137,7 +125,6 @@ mod imp {
         }
 
         pub fn wake(&self) {
-            // SAFETY: поток, который ещё не ждёт, функция просто не находит.
             unsafe { PostThreadMessageW(self.0.load(Ordering::Acquire), WM_NULL, 0, 0) };
         }
     }
@@ -147,7 +134,6 @@ mod imp {
     impl Hotkey {
         pub fn register(keys: Keys, action: impl Fn() + Send + 'static) -> Option<Self> {
             let (tx, rx) = mpsc::channel();
-            // SAFETY: сочетание и очередь сообщений принадлежат этому потоку.
             thread::spawn(move || unsafe {
                 let modifiers = keys.modifiers | MOD_NOREPEAT;
                 let registered = RegisterHotKey(null_mut(), 1, modifiers, keys.key.into()) != 0;
@@ -169,7 +155,6 @@ mod imp {
 
     impl Drop for Hotkey {
         fn drop(&mut self) {
-            // SAFETY: поток ждёт сообщений и по этому заканчивает работу.
             unsafe { PostThreadMessageW(self.0, WM_QUIT, 0, 0) };
         }
     }
@@ -190,7 +175,6 @@ mod imp {
         let (key, name) = (wide(RUN), wide(name));
         let mut text = vec![0u16; 1024];
         let mut bytes = (text.len() * 2) as u32;
-        // SAFETY: размер буфера передан в байтах, строка в ответе завершена нулём.
         let code = unsafe {
             RegGetValueW(
                 HKEY_CURRENT_USER,
@@ -208,7 +192,6 @@ mod imp {
 
     pub(super) fn write(name: &str, value: Option<&str>) -> Result<()> {
         let (key, name) = (wide(RUN), wide(name));
-        // SAFETY: все строки завершены нулём, размер данных передан в байтах.
         let code = unsafe {
             match value.map(wide) {
                 Some(text) => RegSetKeyValueW(

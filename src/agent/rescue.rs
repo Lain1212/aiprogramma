@@ -5,12 +5,9 @@ use crate::{
     storage::{ChatMessage, ChatThread, Role},
 };
 
-/// Показывается в чате отдельной строкой. Модели она не отправляется.
 pub(super) const REVIVED: &str = "Модель упала и перезапущена, продолжаю";
 
-/// Движок упал посреди задачи: сделанное остаётся, недописанное начнётся заново.
 impl Agent {
-    /// Готовая модель. Если её ещё нет, задача ждёт запуска.
     pub(super) fn model(&mut self, chat: &mut ChatThread, env: &Env) -> Option<Ready> {
         if let Some(ready) = self.host.ready() {
             return Some(ready.clone());
@@ -28,7 +25,6 @@ impl Agent {
         None
     }
 
-    /// Без модели дальше никак. Действие и вопрос пользователю могут закончиться и без неё.
     pub(super) fn needs_model(&self) -> bool {
         match (&self.state, &self.crew) {
             (State::Waiting | State::Thinking { .. }, _) => true,

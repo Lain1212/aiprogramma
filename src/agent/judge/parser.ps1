@@ -1,5 +1,3 @@
-# Разбирает присланный текст и отдаёт дерево. Сам текст не выполняется никогда.
-# Просьба: строка base64 от UTF-16. Ответ: строка узлов «вид:детей:base64», сначала узел, потом его дети.
 $ErrorActionPreference = 'Stop'
 $utf8 = [Text.UTF8Encoding]::new($false)
 $from = [IO.StreamReader]::new([Console]::OpenStandardInput(), $utf8)

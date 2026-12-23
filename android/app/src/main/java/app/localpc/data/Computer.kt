@@ -3,7 +3,6 @@ package app.localpc.data
 import androidx.core.net.toUri
 import kotlinx.serialization.Serializable
 
-/** Привязанный компьютер: где он был в последний раз, как его узнать и чем открыть. */
 @Serializable
 data class Computer(
     val name: String,
@@ -11,17 +10,12 @@ data class Computer(
     val port: Int,
     val print: String,
     val key: String,
-    /** Как найти его через интернет. */
     val door: Door? = null,
-    /** Секрет для этого, запертый замком телефона. Нет секрета — нет и доступа не из дома. */
     val road: String? = null,
-    /** Владелец уже решил, нужен ли ему такой доступ. */
     val asked: Boolean = false,
-    /** Доступ отменён, а компьютер об этом ещё не знает. */
     val owed: Boolean = false,
 )
 
-/** Что написано в QR-коде. */
 data class Invite(val hosts: List<String>, val port: Int, val print: String, val code: String) {
     companion object {
         fun parse(text: String): Invite? {
@@ -37,7 +31,6 @@ data class Invite(val hosts: List<String>, val port: Int, val print: String, val
     }
 }
 
-/** Код из чужих рук не должен увести телефон в интернет: подходят только домашние адреса. */
 internal fun home(host: String): Boolean {
     val parts = host.split('.').map { it.toIntOrNull()?.takeIf { part -> part in 0..255 } ?: return false }
     if (parts.size != 4) return false

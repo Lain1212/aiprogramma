@@ -1,4 +1,3 @@
-//! Что видит телефон.
 use super::{
     Around,
     wire::{
@@ -149,7 +148,6 @@ fn goal(desk: &Desk, chat: &ChatThread) -> Option<Goal> {
     Some(Goal { text: clip(&text, LONGEST), plan, steps, paused })
 }
 
-/// Чат, готовый к отправке. Куски, которые не менялись, второй раз не готовятся.
 #[derive(Clone, Default)]
 pub struct Thread {
     pub head: String,
@@ -158,7 +156,6 @@ pub struct Thread {
 }
 
 impl Thread {
-    /// Готовит чат заново, опираясь на прошлый вид. `None` — чата больше нет.
     pub fn of(desk: &Desk, id: &str, before: &Self) -> Option<Self> {
         let chat = desk.chat(id)?;
         let live = desk.working_on(id);
@@ -221,7 +218,6 @@ impl Thread {
         Some(next)
     }
 
-    /// С какого куска телефону нужно обновить чат.
     pub fn changed_since(&self, before: &Self) -> Option<usize> {
         let from = self.items.iter().zip(&before.items).take_while(|(a, b)| a == b).count();
         let same = from == self.items.len() && from == before.items.len();

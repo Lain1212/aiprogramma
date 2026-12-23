@@ -34,7 +34,6 @@ fn tame_all<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     Vec::<String>::deserialize(d).map(|lines| lines.iter().map(|line| plain(line)).collect())
 }
 
-// Страница могла бы закрыть <page> раньше времени или подделать служебные знаки модели.
 pub fn plain(text: &str) -> String {
     const MARKS: [&str; 8] = ["|", "｜", "page", "tool", "think", "start_of", "end_of", "s>"];
     let mut parts = text.split('<');

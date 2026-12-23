@@ -1,4 +1,3 @@
-//! Переводит [`super::wire`] на Kotlin и следит, чтобы в приложении лежал свежий перевод.
 use super::wire;
 use serde::Serialize;
 use std::{collections::HashSet, fmt::Write};
@@ -15,7 +14,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonClassDiscriminator
 ";
 
-/// Как тип выглядит на Kotlin.
 pub trait Shape {
     fn name() -> String;
     fn blank() -> String;

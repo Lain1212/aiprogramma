@@ -1,4 +1,3 @@
-//! Ответ чужого инструмента: текст и картинка, если она есть.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 

@@ -18,19 +18,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.IOException
 
-/** Что сейчас с дорогой через интернет. */
 data class Passage(
-    /** Дома компьютера не видно, а через интернет к нему можно. */
     val offered: Boolean = false,
     val opening: Boolean = false,
-    /** Связь идёт через интернет. */
     val on: Boolean = false,
 )
 
-/**
- * Доступ к компьютеру не из дома. Ключ заперт замком телефона и бывает открыт, только пока приложение на экране:
- * через минуту после ухода с экрана он стирается вместе со связью.
- */
 class Outside(private val context: Context, private val session: Session) {
     private val state = MutableStateFlow(Passage())
     private var road: Road? = null
@@ -39,13 +32,11 @@ class Outside(private val context: Context, private val session: Session) {
 
     val passage: StateFlow<Passage> = state.asStateFlow()
 
-    /** Где спросить отпечаток. Пусто, пока приложения не видно. */
     var screen: ComponentActivity? = null
 
     val on: Boolean
         get() = road != null
 
-    /** Ушли надолго: пора всё закрыть. Система могла усыпить приложение раньше, чем сработал таймер. */
     val expired: Boolean
         get() = on && SystemClock.elapsedRealtime() - left > LINGER
 
@@ -55,10 +46,8 @@ class Outside(private val context: Context, private val session: Session) {
         computer?.let { session.settle(it.change()) }
     }
 
-    /** Ищет компьютер дома, а если дорога уже открыта, идёт по ней. */
     suspend fun search(computer: Computer, finder: Finder): Line? {
         val road = road
-        // На дороге без Wi-Fi искать дома негде.
         val home = if (road == null || finder.wifi) finder.find(computer, if (road == null) null else HASTE) else null
         if (home != null) {
             leave()
@@ -77,7 +66,6 @@ class Outside(private val context: Context, private val session: Session) {
         }
     }
 
-    /** Компьютер рассказал, как его найти. */
     fun learn(door: Door?) {
         if (door != null && door != computer?.door) note { copy(door = door) }
     }
@@ -95,7 +83,6 @@ class Outside(private val context: Context, private val session: Session) {
         session.hurry()
     }
 
-    /** Разрешить можно только дома: имя телефона компьютер принимает от того, кого уже знает. */
     fun allow() = ask("Разрешить подключаться не из дома", "Ключ для этого останется на телефоне под его замком") {
         val (secret, name) = Road.secret()
         val sealed = try {
@@ -121,17 +108,11 @@ class Outside(private val context: Context, private val session: Session) {
         }
     }
 
-    /** Компьютер должен забыть телефон, даже если в тот раз сказать ему об этом не вышло. */
     private suspend fun settleUp(line: Line) = try {
         line.introduce("")
         note { copy(owed = false) }
-    } catch (_: IOException) {
-        // Скажем в следующий раз.
-    } catch (_: Refused) {
-        // Компьютер старый и о телефоне снаружи не знает.
-    }
+    } catch (_: IOException) {} catch (_: Refused) {}
 
-    /** Дома хватает кнопки. Снаружи опасное подтверждает владелец телефона. */
     suspend fun agrees(title: String = "Разрешить опасное действие"): Boolean {
         if (!on) return true
         val screen = screen ?: return false
@@ -168,7 +149,6 @@ class Outside(private val context: Context, private val session: Session) {
         state.value = Passage()
     }
 
-    /** Для снимков экранов. */
     internal fun show(passage: Passage) {
         state.value = passage
     }

@@ -91,12 +91,10 @@ impl Crew {
         Self { helpers, queue: VecDeque::new(), extra: 0 }
     }
 
-    /// Помощник ждёт слова модели, а не конца своего действия.
     pub fn listens(&self) -> bool {
         self.queue.is_empty()
     }
 
-    /// Недописанный ответ начнётся заново.
     pub fn rewind(&mut self) {
         if let Some(helper) = self.working() {
             helper.chat.messages.pop();
@@ -228,7 +226,6 @@ impl Agent {
             Ok(reply) => {
                 let answer = helper.chat.messages.last_mut();
                 if !reply.calls.is_empty() && !helper.last {
-                    // Об остальном помощник попросит снова: он видит, что уже сделано.
                     let calls = &reply.calls[..reply.calls.len().min(PORTION)];
                     if let Some(answer) = answer {
                         answer.calls = calls.to_vec();
@@ -299,7 +296,6 @@ fn allowed(
         Tool::Search { .. } => ensure!(settings.web, "Поиск выключен пользователем"),
         Tool::Page { url, .. } => {
             ensure!(settings.web, "Поиск выключен пользователем");
-            // Первое сообщение помощнику пишет модель, адрес в нём мог быть придуман.
             ensure!(
                 given(&chat.messages, url) || given(&own.messages[1..], url),
                 "Открывать можно только адреса из поиска или от пользователя"

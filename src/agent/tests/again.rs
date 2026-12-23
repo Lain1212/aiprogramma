@@ -1,10 +1,8 @@
-//! Одно и то же нажатие подряд.
 use super::{
     goal::{acted, asks, hear, last},
     *,
 };
 
-/// Лавка, где каждое нажатие кладёт в корзину ещё одну пачку.
 struct Shop {
     b: Bench,
     asked: Receiver<browser::Job>,
@@ -20,7 +18,6 @@ impl Shop {
         Self { b, asked, answer, cart: 0, counter: true }
     }
 
-    /// Модель жмёт. `false` — до страницы нажатие не дошло.
     fn press(&mut self) -> bool {
         self.b.call("browser", json!({"do":"click","n":5}));
         self.serve()
@@ -42,7 +39,6 @@ impl Shop {
         question
     }
 
-    /// Модель осматривается. Возвращает следующий запрос.
     fn look(&mut self) -> Value {
         self.b.call("browser", json!({"do":"look"}));
         let text = format!("Чайная лавка: каталог, доставка, магазины, статьи, поиск. Корзина ({})", self.cart);
@@ -51,7 +47,6 @@ impl Shop {
         self.b.next_request()
     }
 
-    /// Модель отвечает, сколько раз это нужно. Возвращает следующий запрос, если он есть.
     fn needed(&mut self, times: usize) -> Option<Value> {
         self.b.reply(&json!({"changed":"корзина","times":times}).to_string());
         (self.b.asked)()
@@ -182,7 +177,6 @@ fn the_user_is_heard_during_the_question() {
     assert!(shop.b.quiet() && shop.cart == 1 && shop.b.chat.goal.open);
 }
 
-/// Осмотр между нажатиями начинает счёт заново, но бесконечно кликать так не выйдет.
 #[test]
 fn pressing_and_looking_by_turns_ends_too() {
     let mut shop = Shop::new("Положи чай в корзину");
@@ -198,7 +192,6 @@ fn pressing_and_looking_by_turns_ends_too() {
     assert!(shop.cart < 8, "{}", shop.cart);
 }
 
-/// Настоящая модель должна отличать залипшую кнопку от просьбы нажать несколько раз.
 #[test]
 #[ignore = "Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
 fn same_press_task_with_a_real_model() {

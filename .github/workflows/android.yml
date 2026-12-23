@@ -106,7 +106,6 @@ jobs:
           retention-days: 3
 
   phone:
-    # В main попадает уже проверенный коммит.
     if: github.ref != 'refs/heads/main'
     needs: apk
     runs-on: ubuntu-latest
@@ -140,7 +139,6 @@ jobs:
           key: phone-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
           restore-keys: phone-
 
-      # Окну приложения в Linux нужен X11, но здесь окно не открывается.
       - name: Build the computer side
         run: cargo test --features eframe/x11 --no-run
 

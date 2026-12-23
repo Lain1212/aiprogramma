@@ -1,4 +1,3 @@
-//! Что предложить под законченной задачей.
 use super::Desk;
 use crate::{
     agent::{
@@ -11,24 +10,17 @@ use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use std::{cell::RefCell, collections::HashMap};
 
-/// Кнопка «Запомнить» отправляет помощнику эту просьбу.
 pub const TEACH: &str = "Запомни, как это делать";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Offer {
-    /// Номер задачи для `Desk::undo`.
     pub task: String,
-    /// Сколько файлов ещё можно вернуть.
     pub files: usize,
-    /// Всё, что можно, уже вернули.
     pub done: bool,
-    /// Чего вернуть не получится. Эти слова стоят рядом с кнопкой.
     pub note: String,
-    /// Из этой задачи получится навык.
     pub teach: bool,
 }
 
-/// Всё, от чего зависят предложения в чате.
 #[derive(PartialEq)]
 struct State {
     at: DateTime<Utc>,
@@ -43,15 +35,12 @@ struct Page {
     found: HashMap<usize, Option<Offer>>,
 }
 
-/// Чатов, которые показывают одновременно, немного: один в окне и по одному на телефонах.
 const PAGES: usize = 8;
 
-/// Уже посчитанное: окно спрашивает на каждый кадр, а разбирать для этого все вызовы долго.
 #[derive(Default)]
 pub struct Offers(RefCell<HashMap<String, Page>>);
 
 impl Desk {
-    /// Предложение под задачей, которая кончается сообщением `last`. Пока задача идёт, его нет.
     pub fn offer(&self, chat: &ChatThread, last: usize) -> Option<Offer> {
         let state = State {
             at: chat.updated_at,
@@ -96,7 +85,6 @@ impl Desk {
         (files > 0 || done || teach || !offer.note.is_empty()).then_some(offer)
     }
 
-    /// Возвращает файлы, какими они были до этой задачи. Итог появится в чате ответом помощника.
     pub fn undo(&mut self, id: &str, task: &str) -> Result<()> {
         ensure!(self.agent.idle(), "Помощник занят, подождите, пока он закончит");
         self.chat_mut(id)?;

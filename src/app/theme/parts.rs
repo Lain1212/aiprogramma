@@ -14,8 +14,6 @@ pub fn blend(from: Color32, to: Color32, part: f32) -> Color32 {
     from.lerp_to_gamma(to, part)
 }
 
-/// Насколько элемент подсвечен: 0 — покой, 1 — указатель сверху, больше — нажат.
-// Цвет нужен до отрисовки, поэтому ответ берётся с прошлого кадра.
 pub fn heat(ui: &Ui, id: Id) -> f32 {
     let last = ui.ctx().read_response(id).filter(Response::enabled);
     let over = last.as_ref().is_some_and(|r| r.hovered() || r.has_focus());
@@ -72,7 +70,6 @@ pub fn check(ui: &mut Ui, on: &mut bool, name: String, hint: &str) {
     }
 }
 
-/// Варианты в один ряд. Подложка переезжает к выбранному.
 pub fn pills<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, options: &[(T, &str)]) {
     let tray = Frame::new().fill(c().side).corner_radius(CornerRadius::same(11));
     tray.inner_margin(Margin::same(3)).show(ui, |ui| choose(ui, current, options, c().thumb));
@@ -85,7 +82,6 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, options: &[(T, &s
 fn choose<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, options: &[(T, &str)], fill: Color32) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(2., 2.);
-        // У соседних рядов общий ui.id(): с ним они тянули бы одну подложку каждый к себе.
         let (id, corner) = (ui.unique_id().with("thumb"), ui.min_rect().min);
         let thumb = ui.painter().add(Shape::Noop);
         let (before, mut spot) = (*current, None);
@@ -153,7 +149,6 @@ fn entry(ui: &mut Ui, mark: &str, name: &str, about: &str, chosen: bool, color: 
     response.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
-/// Кнопка «Скопировать». После нажатия значок на секунду сменяется галочкой.
 pub fn copy(ui: &mut Ui, hint: &str) -> bool {
     const SHOWN: f32 = 1.4;
     const TURN: f32 = 0.22;
@@ -214,7 +209,6 @@ pub fn progress(ui: &mut Ui, name: &str, part: f32, width: f32) {
     ui.painter().rect_filled(done, CornerRadius::same(3), c().good);
 }
 
-// Подсветка строки шире текста, поэтому рисуется под ним задним числом.
 fn glow(ui: &Ui, under: egui::layers::ShapeIdx, response: &Response, wider: egui::Vec2) {
     let fill = c().hover.gamma_multiply(0.45 * heat(ui, response.id));
     let rect = response.rect.expand2(wider);
@@ -310,7 +304,6 @@ pub fn unfold(
     clicked.then(|| state.is_open())
 }
 
-/// Окошко поверх приложения.
 pub fn window<T>(
     ctx: &egui::Context,
     name: &str,
@@ -324,7 +317,6 @@ pub fn window<T>(
     })
 }
 
-/// Вопрос перед тем, что нельзя вернуть.
 pub fn sure(ctx: &egui::Context, title: &str, about: &str, yes: &str) -> Option<bool> {
     let mut answer = None;
     let modal = window(ctx, "sure", 340., |ui| {

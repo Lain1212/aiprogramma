@@ -1,4 +1,3 @@
-//! Разговор вслух: услышать задачу, передать её помощнику и прочитать ответ.
 use super::{Hub, Place, Sent};
 use crate::{
     agent::{Decision, State},

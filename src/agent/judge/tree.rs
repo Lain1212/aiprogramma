@@ -1,4 +1,3 @@
-//! Дерево команды, каким его увидел сам PowerShell.
 use base64::{Engine, engine::general_purpose::STANDARD};
 
 const DEEP: usize = 120;
@@ -96,7 +95,6 @@ pub struct Node {
 }
 
 impl Node {
-    /// Из ответа разборщика. `None` — ответ не похож на дерево.
     pub fn read(line: &str) -> Option<Self> {
         let mut words = line.split_ascii_whitespace();
         let node = Self::next(&mut words, 0)?;

@@ -1,4 +1,3 @@
-//! Отзывается, когда телефон ищет свой компьютер: адрес в домашней сети со временем меняется.
 use anyhow::Result;
 use std::{
     net::{IpAddr, Ipv4Addr, UdpSocket},
@@ -37,7 +36,6 @@ fn rank(ip: Ipv4Addr) -> u8 {
     }
 }
 
-/// Адреса этого компьютера в домашней сети. С VPN их бывает несколько, телефон попробует все.
 pub fn addresses() -> Vec<Ipv4Addr> {
     let networks = sysinfo::Networks::new_with_refreshed_list();
     let mut found: Vec<_> = networks

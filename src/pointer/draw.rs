@@ -1,6 +1,5 @@
 use std::f32::consts::{PI, TAU};
 
-/// Сторона картинки в точках. Остриё стрелки ровно посередине.
 pub const SIDE: f32 = 150.;
 const RING: f32 = 22.;
 const CENTER: (f32, f32) = (8., 8.5);
@@ -13,14 +12,10 @@ const SOFT: Color = [0.70, 0.50, 1.];
 const WHITE: Color = [1.; 3];
 const SHADE: Color = [0.08, 0.02, 0.2];
 
-/// Что видно в этот миг.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Look {
-    /// Откуда прилетела стрелка: хвост тянется в эту сторону.
     pub trail: (f32, f32),
-    /// Оборот кометы вокруг стрелки и насколько она проявилась.
     pub thought: (f32, f32),
-    /// Какая часть волны от нажатия уже прошла.
     pub tap: Option<f32>,
 }
 
@@ -49,7 +44,6 @@ fn soft(distance: f32, width: f32) -> f32 {
     if part.abs() > 3. { 0. } else { (-part * part).exp() }
 }
 
-/// Расстояние до края стрелки, внутри отрицательное.
 fn arrow(x: f32, y: f32) -> f32 {
     let (mut near, mut inside) = (f32::MAX, false);
     let mut last = SHAPE[SHAPE.len() - 1];
@@ -114,12 +108,10 @@ impl Look {
     }
 }
 
-/// Сколько точек экрана занимает сторона картинки.
 pub fn side(scale: f32) -> usize {
     (SIDE * scale).round() as usize
 }
 
-/// Рисует картинку в том виде, в каком её берёт Windows: BGRA, цвет уже умножен на прозрачность.
 pub fn paint(look: &Look, scale: f32, out: &mut [u8]) {
     let side = side(scale);
     let place = |i: usize| (i as f32 + 0.5) / scale - SIDE / 2.;

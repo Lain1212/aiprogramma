@@ -21,7 +21,6 @@ pub fn scan(root: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Модели из папки приложения и файлы, которые пользователь показал сам.
 pub fn known(root: &Path, own: &[String]) -> Vec<PathBuf> {
     let mut found = scan(root);
     for path in own.iter().map(PathBuf::from) {
@@ -40,8 +39,6 @@ pub fn name(path: &str) -> String {
     }
 }
 
-/// Имя без служебных хвостов: «Qwen3.5 9B» вместо «Qwen3.5-9B-Q4_K_M».
-/// Модели без цензуры называют по-разному, для человека это одно и то же.
 pub fn brief(name: &str) -> String {
     let service = |part: &str| {
         let part = part.to_uppercase();

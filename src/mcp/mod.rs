@@ -1,5 +1,3 @@
-//! Серверы MCP: чужие программы, которые дают помощнику новые инструменты, например Unity.
-//! Сервер запускается при первом вызове и отдыхает, когда не нужен. Ни об окне, ни о модели здесь не знают.
 mod answer;
 mod book;
 mod client;
@@ -35,16 +33,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Через сколько без дела сервер выключается.
 const REST: Duration = Duration::from_secs(10 * 60);
-/// Как часто проверять, не запустили ли программу, которой принадлежит адрес.
 const RETRY: Duration = Duration::from_secs(60);
 const TICK: Duration = Duration::from_millis(20);
 
-/// Серверы, найденные в плагине. Чужой код, поэтому выключены, пока пользователь не решит иначе.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
-    /// Папка плагина и его имя.
     pub plugin: String,
     pub title: String,
     pub root: PathBuf,
@@ -54,31 +48,25 @@ pub struct Found {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Stage {
     Off,
-    /// Включён, но список инструментов ещё не получен.
     Waiting,
     Connecting,
     Ready,
     Failed(String),
 }
 
-/// Всё о сервере для страницы настроек.
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
     pub name: String,
-    /// Название плагина, из которого сервер.
     pub plugin: Option<String>,
     pub on: bool,
     pub trusted: bool,
     pub stage: Stage,
-    /// Полная команда или адрес. Ключи скрыты.
     pub command: String,
-    /// Имя, описание, включён ли.
     pub tools: Vec<(String, String, bool)>,
 }
 
 #[derive(Clone)]
 struct Origin {
-    /// Плагин и имя сервера в нём.
     key: String,
     title: String,
     root: PathBuf,
@@ -94,20 +82,16 @@ struct Server {
     line: Arc<Line>,
 }
 
-/// Живое соединение. Замок держит тот, кто сейчас говорит с сервером.
 #[derive(Default)]
 struct Line {
     live: Mutex<Option<Live>>,
-    /// Список инструментов мог измениться.
     changed: Arc<AtomicBool>,
-    /// Сервер убрали или выключили, начатое пора бросить.
     over: AtomicBool,
 }
 
 struct Live {
     client: Client,
     used: Instant,
-    /// Настройки с настоящими значениями: по ним видно, что в ответах нужно скрыть.
     config: Config,
 }
 
@@ -127,7 +111,6 @@ pub struct Servers {
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
-/// Всё, что нужно для разговора, чтобы не держать общий замок.
 struct Task {
     config: Config,
     root: Option<PathBuf>,
@@ -153,7 +136,6 @@ impl Servers {
         self.shelf().views.clone()
     }
 
-    /// Почему не читается сам файл настроек.
     pub fn trouble(&self) -> Option<String> {
         self.shelf().book.broken.clone()
     }
@@ -162,18 +144,15 @@ impl Servers {
         self.shelf().offer.clone()
     }
 
-    /// Работает ли сервер без вопросов.
     pub fn trusted(&self, name: &str) -> bool {
         self.shelf().servers.get(name).is_some_and(|server| server.config.trusted)
     }
 
-    /// Добавляет сервер из куска настроек, адреса или команды и сразу пробует подключиться.
     pub fn add(&self, text: &str) -> Result<()> {
         let new = config::parse(text)?;
         let names: Vec<_> = new.keys().cloned().collect();
         self.change(|shelf| {
             for (name, mut config) in new {
-                // Доверие — решение пользователя, а не того, кто написал инструкцию.
                 config.trusted = false;
                 if let Some(old) = shelf.book.own.get(&name).filter(|old| old.print() == config.print()) {
                     config.trusted = old.trusted;
@@ -197,7 +176,6 @@ impl Servers {
         Ok(())
     }
 
-    /// Разрешает серверу работать без вопросов.
     pub fn trust(&self, name: &str, on: bool) -> Result<()> {
         self.edit(name, |choice| *choice.trusted = on)
     }
@@ -208,7 +186,6 @@ impl Servers {
         })
     }
 
-    /// Убирает свой сервер. Серверы плагинов уходят вместе с плагином.
     pub fn remove(&self, name: &str) -> Result<()> {
         self.change(|shelf| {
             shelf.book.own.remove(name).map(drop).context("Этот сервер принадлежит плагину: уберите плагин")
@@ -223,7 +200,6 @@ impl Servers {
         }
     }
 
-    /// Закрывает соединение и знакомится заново.
     pub fn restart(&self, name: &str) {
         let mut shelf = self.shelf();
         let Some(server) = shelf.servers.get_mut(name) else { return };
@@ -263,7 +239,6 @@ impl Servers {
         })
     }
 
-    /// Забота между задачами: свежий список инструментов, отдых ненужных серверов, правки файла.
     pub fn tend(&self) {
         let mut due = Vec::new();
         let mut shelf = self.shelf();
@@ -301,7 +276,6 @@ impl Servers {
         })
     }
 
-    /// Знакомится с сервером в фоне и запоминает его инструменты.
     fn check(&self, name: &str) {
         let Ok(task) = self.task(name) else { return };
         self.mark(name, &task, |server| {
@@ -333,7 +307,6 @@ impl Servers {
         self.mark(name, task, |server| (server.busy, server.error) = (false, error));
     }
 
-    /// Меняет состояние, если сервер всё ещё тот же.
     fn mark(&self, name: &str, task: &Task, act: impl FnOnce(&mut Server)) {
         let mut shelf = self.shelf();
         if let Some(server) = shelf.servers.get_mut(name).filter(|server| Arc::ptr_eq(&server.line, &task.line)) {
@@ -342,7 +315,6 @@ impl Servers {
         shelf.show();
     }
 
-    /// Спрашивает список заново у тех, кто уже работает: после вызова он мог измениться.
     pub fn renew(&self, cancel: &AtomicBool) {
         let names: Vec<_> = self.shelf().servers.keys().cloned().collect();
         for name in names {
@@ -375,7 +347,6 @@ impl Servers {
     }
 }
 
-/// Решения пользователя о сервере, своём или из плагина.
 struct Choice<'a> {
     on: &'a mut bool,
     trusted: &'a mut bool,
@@ -395,7 +366,6 @@ impl Task {
         }
     }
 
-    /// Соединение с сервером. Если его нет или сервер упал, запускает заново.
     fn reach<'a>(&self, live: &'a mut Option<Live>, cancel: &AtomicBool) -> Result<&'a mut Live> {
         if live.as_mut().is_some_and(|live| !live.client.alive()) {
             *live = None;
@@ -445,7 +415,6 @@ impl Task {
     }
 }
 
-/// Прощание с сервером занимает до двух секунд, ждать его незачем.
 fn retire(line: Arc<Line>) {
     line.over.store(true, Ordering::Release);
     thread::spawn(move || {
@@ -455,7 +424,6 @@ fn retire(line: Arc<Line>) {
 }
 
 impl Shelf {
-    /// Собирает серверы заново. Те, у кого ничего не изменилось, продолжают работать.
     fn sort(&mut self) {
         let mut old = std::mem::take(&mut self.servers);
         let mut wanted: Vec<(String, Config, Option<Origin>)> =
@@ -494,7 +462,6 @@ impl Shelf {
         self.show();
     }
 
-    /// Готовит то, что увидят окно и модель.
     fn show(&mut self) {
         let mut offer = Offer::default();
         let mut views = Vec::new();

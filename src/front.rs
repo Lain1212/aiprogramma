@@ -1,5 +1,3 @@
-//! Что сейчас перед пользователем: окно или только значок у часов.
-//! Помощник работает и без окна, поэтому окно можно закрыть и открыть снова.
 use crate::presence::{self, Choice, Tray, Waiter};
 use std::{
     collections::VecDeque,
@@ -14,18 +12,15 @@ pub enum Wish {
     Exit,
 }
 
-/// Что открыто: большое окно или строка поверх чужой программы.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
     Window,
     Line,
 }
 
-/// То, что открыто на экране.
 pub trait Screen: Send + Sync {
     fn repaint(&self);
     fn close(&self);
-    /// Привлекает внимание, если смотрят в другую программу.
     fn flash(&self);
 }
 
@@ -40,7 +35,6 @@ struct Inner {
     waiter: Waiter,
 }
 
-/// Пока жив, окно считается открытым.
 pub struct Opened(Front);
 
 impl Drop for Opened {
@@ -54,14 +48,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Front {
-    /// Просит с любого потока. Окно, которое уже открыто, просто выйдет вперёд.
     pub fn ask(&self, wish: Wish) {
-        // Замок держится до конца: иначе окно успело бы открыться и не узнать о просьбе.
         let screen = lock(&self.0.screen);
         if let Some((shape, screen)) = &*screen {
             match (wish, shape) {
                 (Wish::Window, Shape::Window) => return presence::raise(),
-                // Строка сама появится рядом с окном или уже на экране.
                 (Wish::Line, _) => return screen.repaint(),
                 (Wish::Window, Shape::Line) | (Wish::Exit, _) => screen.close(),
             }
@@ -70,7 +61,6 @@ impl Front {
         self.0.waiter.wake();
     }
 
-    /// Главный поток ждёт здесь, пока окна нет.
     pub fn next(&self) -> Wish {
         self.0.waiter.here();
         loop {
@@ -86,7 +76,6 @@ impl Front {
         let done = |wish: &Wish| *wish == Wish::Line || (*wish == Wish::Window && shape == Shape::Window);
         let mut wishes = lock(&self.0.wishes);
         wishes.retain(|wish| !done(wish));
-        // Пока оно открывалось, попросили другое: выйти или большое окно вместо строки.
         if !wishes.is_empty() {
             screen.close();
         }
@@ -104,7 +93,6 @@ impl Front {
         }
     }
 
-    /// Сообщает, что помощник закончил или спрашивает.
     pub fn tell(&self, title: &str, text: &str) {
         match (&*lock(&self.0.screen), &*lock(&self.0.tray)) {
             (Some((Shape::Window, screen)), _) => screen.flash(),
@@ -113,7 +101,6 @@ impl Front {
         }
     }
 
-    /// То, что нельзя пропустить: подсказка у часов появится, даже если окно открыто.
     pub fn announce(&self, title: &str, text: &str) {
         if let Some((_, screen)) = &*lock(&self.0.screen) {
             screen.flash();
@@ -123,7 +110,6 @@ impl Front {
         }
     }
 
-    /// Поселяет программу у часов. `menu` спрашивают каждый раз, когда открывают меню.
     pub fn settle(
         &self,
         home: &Path,
@@ -133,14 +119,12 @@ impl Front {
         *lock(&self.0.tray) = Tray::new(home, menu, act);
     }
 
-    /// Показывает или прячет значок у часов.
     pub fn stay(&self, on: bool) {
         if let Some(tray) = &*lock(&self.0.tray) {
             tray.show(on);
         }
     }
 
-    /// Программа останется у часов, если закрыть окно.
     pub fn stays(&self) -> bool {
         lock(&self.0.tray).as_ref().is_some_and(Tray::shown)
     }

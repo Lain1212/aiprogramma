@@ -3,7 +3,6 @@ use anyhow::Result;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::Url;
 
-/// Обычная страница поиска: она открыта и там, где сервисы для программ не отвечают.
 pub(super) fn search(query: &str) -> Result<Vec<Found>> {
     let mut url = Url::parse("https://www.bing.com/search")?;
     url.query_pairs_mut().append_pair("q", query).append_pair("setlang", "ru");
@@ -22,7 +21,6 @@ fn found(block: &str) -> Option<Found> {
     Some(Found { title: direct::line(head), url, date: String::new(), text })
 }
 
-// Ссылка ведёт через сам поиск, настоящий адрес спрятан в ней.
 fn target(link: &str) -> Option<String> {
     let url = Url::parse(link).ok()?;
     if !url.host_str()?.ends_with("bing.com") {

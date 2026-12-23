@@ -165,7 +165,6 @@ fn pixel(before: &Snapshot, x: u32, y: u32) -> Option<(i32, i32)> {
     Some((place(x, "x", "width", "screenshot_width")?, place(y, "y", "height", "screenshot_height")?))
 }
 
-/// Точка экрана, к которой ведёт действие.
 pub(super) fn spot(before: &Snapshot, action: &DesktopAction) -> Option<(i32, i32)> {
     let element = |index: u32, long: f64| {
         let frame = &before.element(index)?["frame"];
@@ -179,14 +178,12 @@ pub(super) fn spot(before: &Snapshot, action: &DesktopAction) -> Option<(i32, i3
         Click { x: Some(x), y: Some(y), .. } | Scroll { x: Some(x), y: Some(y), .. } => {
             pixel(before, *x, *y)
         }
-        // Пишут с начала поля, а не с его середины.
         TypeText { element_index: Some(index), .. } => element(*index, 80.),
         Drag { from_x, from_y, .. } => pixel(before, *from_x, *from_y),
         _ => None,
     }
 }
 
-/// Подпись элемента, на который попадёт клик. По точке это самый маленький из подписанных под ней.
 pub(super) fn label<'a>(before: &'a Snapshot, action: &DesktopAction) -> Option<&'a str> {
     let said = |e: &'a Value| e["label"].as_str().map(str::trim).filter(|label| !label.is_empty());
     if let Click { element_index: Some(index), .. } = action {
@@ -217,7 +214,6 @@ fn deliver(driver: &mut dyn Rpc, tool: &str, mut args: Value, front: bool) -> Re
     driver.call(tool, args)
 }
 
-// Окно, которое только что вышло вперёд, иногда теряет текст, если не поставить курсор в поле.
 fn write(
     driver: &mut dyn Rpc,
     args: Value,
@@ -238,7 +234,6 @@ fn write(
     deliver(driver, "type_text", args, front)
 }
 
-// Фоновые нажатия слышат не все программы, а меню в своём окошке от переключения закроется.
 fn needs_front(action: &DesktopAction, now: &Snapshot) -> bool {
     let role = |e: &Value, role: &str| e["role"] == role;
     match action {
@@ -334,7 +329,6 @@ fn dispatch(
                 .context("Текст введён, а Enter нажать не удалось");
         }
         PressKey { key, .. } => {
-            // hotkey в современных окнах ищет подходящую кнопку вместо нажатия, и Ctrl+S теряется.
             let mut parts = keys(key)?;
             args["key"] = json!(parts.pop());
             if !parts.is_empty() {
@@ -407,7 +401,6 @@ fn holds(snapshot: &Snapshot, text: &str) -> usize {
         .count()
 }
 
-/// В поле пока только начало текста: медленная программа ещё принимает буквы.
 fn unfinished(before: &Snapshot, after: &Snapshot, action: &DesktopAction) -> bool {
     let TypeText { text, .. } = action else { return false };
     let starts: Vec<&str> = text.char_indices().skip(1).map(|(end, _)| &text[..end]).collect();
@@ -491,7 +484,6 @@ fn hint(driver: &mut dyn Rpc, window: &Window) -> bool {
         && !Snapshot::capture(driver, window.clone(), false).is_ok_and(|s| s.actionable())
 }
 
-// Окно файла появляется через несколько секунд, а путь, введённый раньше, попал бы в документ.
 fn calls_dialog(action: &DesktopAction, now: &Snapshot) -> bool {
     match action {
         PressKey { key, .. } => {
@@ -633,7 +625,6 @@ impl Desktop {
                         && window.bounds == before.window.bounds)),
             "Окно изменилось или свёрнуто. Вызови look ещё раз"
         );
-        // Открытое меню закрылось бы, если вывести окно вперёд.
         if before.surface["owned_surfaces"].as_array().is_none_or(Vec::is_empty) {
             pointer::present(id as isize);
         }
@@ -688,7 +679,6 @@ impl Desktop {
                 "Изменилось активное окно приложения. Сначала перепроверь цель"
             );
         }
-        // После нажатия драйвер возвращает вперёд прежнее окно, и раскрытое меню от этого закрылось бы.
         let button = pressed(action, &now);
         let again = button.is_some() && self.unheard == button;
         let front = again || needs_front(action, &now);

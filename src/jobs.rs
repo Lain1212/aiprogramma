@@ -1,4 +1,3 @@
-//! Долгие дела в фоне. Каждое идёт в своём потоке, разные не мешают друг другу.
 use crate::progress::{Part, Progress};
 use anyhow::{Result, anyhow};
 use std::{
@@ -53,7 +52,6 @@ impl<K: Copy + PartialEq> Jobs<K> {
         self.list.iter().find(|job| fits(job.kind))
     }
 
-    /// `false` — такое дело уже идёт.
     pub fn start(
         &mut self,
         kind: K,
@@ -77,7 +75,6 @@ impl<K: Copy + PartialEq> Jobs<K> {
         true
     }
 
-    /// Чем закончились дела. Те, что остановил пользователь, пропадают молча.
     pub fn finished(&mut self) -> Vec<(K, Done)> {
         let mut finished = Vec::new();
         self.list.retain_mut(|job| {

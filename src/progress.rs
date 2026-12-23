@@ -5,7 +5,6 @@ use std::sync::{
 
 pub type Part = (String, Option<f32>);
 
-/// Куда долгое дело сообщает, что оно сейчас делает и какая часть готова.
 #[derive(Clone)]
 pub struct Progress(Arc<dyn Fn(String, Option<f32>) + Send + Sync>);
 

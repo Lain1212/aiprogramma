@@ -1,5 +1,3 @@
-//! Расписание: что напомнить или сделать потом. Само ничего не запускает, а только знает,
-//! чему пришло время.
 use crate::platform::write_atomic;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Datelike, Days, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc, Weekday};
@@ -8,9 +6,7 @@ use std::path::PathBuf;
 
 const MOST: usize = 50;
 const CHECKS: u32 = 200;
-/// Дело, опоздавшее сильнее, уже не начинают: утренняя сводка вечером не нужна.
 const STALE: Duration = Duration::hours(12);
-/// Опоздавшее выключение отменяется, иначе компьютер погас бы сразу после включения.
 const LATE: Duration = Duration::minutes(10);
 
 const WEEK: [(Weekday, &str, [&str; 4]); 7] = [
@@ -27,7 +23,6 @@ const MONTHS: [&str; 12] = [
     "ноября", "декабря",
 ];
 
-/// Что сделать с компьютером, когда дело закончено.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Power {
@@ -48,24 +43,19 @@ impl Power {
 #[serde(rename_all = "lowercase")]
 pub enum When {
     Once(DateTime<Utc>),
-    /// По местному времени. Без дней — каждый день.
     Days { time: NaiveTime, days: Vec<Weekday> },
-    /// Проверять раз в столько минут, пока помощник не скажет, что дождался.
     Check(u32),
-    /// Когда закончатся загрузки этого приложения.
     Loaded,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Order {
     pub what: String,
-    /// Только сказать об этом, а не делать самому.
     pub remind: bool,
     pub when: When,
     pub then: Option<Power>,
 }
 
-/// Слова модели, из которых складывается дело.
 #[derive(Clone, Debug, Default)]
 pub struct Words<'a> {
     pub what: &'a str,
@@ -81,12 +71,9 @@ pub struct Words<'a> {
 pub struct Plan {
     pub id: u32,
     pub order: Order,
-    /// Чат, где об этом попросили.
     pub from: String,
-    /// Чат, где помощник это делает.
     #[serde(default)]
     pub chat: String,
-    /// Делать без вопросов: так разрешил пользователь.
     pub free: bool,
     pub on: bool,
     pub next: DateTime<Utc>,
@@ -94,13 +81,11 @@ pub struct Plan {
     pub runs: u32,
 }
 
-/// О чём модель просит расписание.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
     Add(Order),
     Remove(u32),
     List,
-    /// Событие, которого ждала проверка, случилось.
     Met,
 }
 
@@ -108,7 +93,6 @@ pub enum Step {
 pub enum Due {
     Remind { plan: Plan, late: bool },
     Run(Plan),
-    /// Время прошло, пока программа не работала.
     Missed(Plan),
 }
 
@@ -119,13 +103,10 @@ pub enum How {
     Stopped,
 }
 
-/// Чем закончилось дело, которое помощник делал по расписанию.
 #[derive(Clone, Debug, PartialEq)]
 pub struct End {
     pub plan: Plan,
-    /// Дождались события или сделали дело.
     pub done: bool,
-    /// Проверка больше не повторится, хотя событие не случилось.
     pub gave_up: bool,
     pub then: Option<Power>,
 }
@@ -134,7 +115,6 @@ pub struct End {
 pub struct Agenda {
     path: PathBuf,
     plans: Vec<Plan>,
-    /// Приложение сейчас что-то скачивает.
     pub loading: bool,
     running: Option<Plan>,
     met: bool,
@@ -145,7 +125,6 @@ fn day(text: &str) -> Option<Weekday> {
     known.map(|(day, ..)| *day)
 }
 
-/// День и время из слов: «18:30», «завтра 09:00», «24.12.2026 09:00», «2026-12-24T09:00».
 fn moment(text: &str, now: DateTime<Local>) -> Result<(Option<NaiveDate>, NaiveTime)> {
     let today = now.date_naive();
     let ahead = |days: u64| today.checked_add_days(Days::new(days));
@@ -187,7 +166,6 @@ fn moment(text: &str, now: DateTime<Local>) -> Result<(Option<NaiveDate>, NaiveT
     Ok((date, time))
 }
 
-/// Местное время как точный момент. Час, которого нет из-за перевода часов, сдвигается вперёд.
 fn exact(date: NaiveDate, time: NaiveTime) -> DateTime<Utc> {
     let naive = date.and_time(time);
     let found = |naive| Local.from_local_datetime(&naive).earliest();
@@ -263,12 +241,10 @@ impl Order {
         Ok(When::Once(at))
     }
 
-    /// Что будет с компьютером после дела. Когда дело и есть выключение, второй раз о нём не говорят.
     pub fn power(&self) -> Option<Power> {
         self.then.filter(|then| self.what != then.text())
     }
 
-    /// Когда это будет, словами для человека.
     pub fn when(&self, now: DateTime<Local>) -> String {
         match &self.when {
             When::Once(at) => said(*at, now),
@@ -309,7 +285,6 @@ impl Order {
     }
 }
 
-/// «сегодня в 18:30», «завтра в 09:00», «24 декабря в 09:00».
 pub fn said(at: DateTime<Utc>, now: DateTime<Local>) -> String {
     let at = at.with_timezone(&Local);
     let day = match (at.date_naive() - now.date_naive()).num_days() {
@@ -350,7 +325,6 @@ impl Agenda {
         }
     }
 
-    /// Новое дело. Возвращает рассказ о нём для модели.
     pub fn add(&mut self, order: Order, from: &str, free: bool, now: DateTime<Local>) -> Result<String> {
         ensure!(self.plans.len() < MOST, "В расписании уже {MOST} дел. Сначала убери лишние");
         ensure!(
@@ -362,7 +336,6 @@ impl Agenda {
         }
         let id = self.plans.iter().map(|plan| plan.id).max().unwrap_or(0) + 1;
         let next = match order.when {
-            // Первый раз смотрим сразу: вдруг уже случилось.
             When::Check(_) => now.with_timezone(&Utc),
             _ => order.next(now.with_timezone(&Utc)),
         };
@@ -370,7 +343,6 @@ impl Agenda {
         if let Some(then) = order.then {
             text.push_str(&format!(", потом {}", then.text()));
         }
-        // Одно выключение и есть всё дело, слов для него нет.
         if order.then.is_none() || order.power().is_some() {
             text.push_str(&match order.remind {
                 true => format!(". Пользователь увидит только эти слова: «{}»", crate::text::clip(&order.what, 200)),
@@ -431,7 +403,6 @@ impl Agenda {
         self.plans.iter().map(line).collect::<Vec<_>>().join("\n")
     }
 
-    /// Помощник говорит, что событие, которого он ждал, случилось.
     pub fn meet(&mut self) -> Result<String> {
         let waits = self.running.as_ref().is_some_and(|plan| matches!(plan.order.when, When::Check(_)));
         ensure!(waits, "Сейчас нет проверки по расписанию, закрывать нечего");
@@ -439,7 +410,6 @@ impl Agenda {
         Ok("Проверка закончена, больше она не повторится".into())
     }
 
-    /// Ждёт событие, а не время: спящий компьютер его не дождётся.
     pub fn waits(&self) -> bool {
         self.plans.iter().any(|plan| plan.on && matches!(plan.order.when, When::Check(_) | When::Loaded))
     }
@@ -448,14 +418,12 @@ impl Agenda {
         self.running.as_ref()
     }
 
-    /// Запоминает чат, где помощник делает это дело.
     pub fn settle(&mut self, id: u32, chat: &str) {
         let known = self.plans.iter_mut().chain(&mut self.running).filter(|plan| plan.id == id);
         known.for_each(|plan| plan.chat = chat.to_owned());
         let _ = self.save();
     }
 
-    /// Чему пришло время. Пока помощник занят, его собственные дела ждут, а напоминания нет.
     pub fn due(&mut self, now: DateTime<Utc>, idle: bool) -> Option<Due> {
         let free = idle && self.running.is_none();
         let loading = self.loading;
@@ -494,12 +462,10 @@ impl Agenda {
         })
     }
 
-    /// Помощник освободился.
     pub fn finish(&mut self, how: How) -> Option<End> {
         let plan = self.running.take()?;
         let check = matches!(plan.order.when, When::Check(_));
         let done = if check { self.met } else { how == How::Well };
-        // Остановили руками: значит, проверять больше не просят.
         let gave_up = check && !done && (how == How::Stopped || plan.runs >= CHECKS);
         if check && done {
             self.plans.retain(|known| known.id != plan.id);
@@ -511,7 +477,6 @@ impl Agenda {
         Some(End { plan, done, gave_up, then })
     }
 
-    /// Сколько можно спать до ближайшего дела. То, что уже ждёт помощника, начнётся, когда он освободится.
     pub fn rest(&self, now: DateTime<Utc>) -> Option<std::time::Duration> {
         let ahead = self.plans.iter().filter(|plan| plan.on && plan.next > now);
         (ahead.map(|plan| plan.next).min()? - now).to_std().ok()
@@ -527,7 +492,6 @@ mod tests {
         Local.from_local_datetime(&naive).unwrap()
     }
 
-    /// Среда, полдень.
     fn noon() -> DateTime<Local> {
         at("23.12.2026 12:00")
     }

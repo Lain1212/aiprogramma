@@ -12,7 +12,6 @@ pub struct Video {
     pub url: String,
 }
 
-/// Первое видео по запросу или самое новое на канале с таким названием.
 pub fn video(query: &str, latest: bool) -> Result<Video> {
     let query = query.trim();
     ensure!(!query.is_empty(), "Не хватает поля query");
@@ -38,7 +37,6 @@ fn newest(name: &str) -> Result<Option<Video>> {
     Ok(first(&page, &["lockupViewModel", "videoRenderer"]).and_then(described))
 }
 
-// Короткие ролики в ленте идут вперемешку с обычными, их просят редко.
 fn fresh(feed: &str) -> Option<Video> {
     feed.split("<entry>").skip(1).find_map(|entry| {
         let url = entry.split_once("rel=\"alternate\" href=\"")?.1.split_once('"')?.0;

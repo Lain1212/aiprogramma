@@ -76,11 +76,9 @@ enum class Ears {
     Ready,
 }
 
-/** Готов ли компьютер разбирать речь с телефона. */
 @Serializable
 data class Hearing(
     val state: Ears = Ears.Missing,
-    /** Какая часть уже скачана. */
     val part: Float? = null,
 )
 
@@ -116,11 +114,8 @@ data class Home(
     val web: Boolean = false,
     val voice: Hearing = Hearing(),
     val skills: List<Skill> = emptyList(),
-    /** Файлы, которые помощник предлагает сохранить на телефоне. */
     val parcels: List<Parcel> = emptyList(),
-    /** Как найти компьютер не из дома. Пусто, если это выключено или ещё не готово. */
     val door: Door? = null,
-    /** Компьютер вот-вот выключится или уснёт. Передумать просит `Stay`. */
     val leaving: String? = null,
 )
 
@@ -158,7 +153,6 @@ enum class Side {
     New,
 }
 
-/** Строка правки. Без стороны — пропуск. */
 @Serializable
 data class DiffLine(
     val side: Side? = null,
@@ -170,22 +164,18 @@ data class Ask(
     val id: Long = 0,
     val title: String = "",
     val detail: String = "",
-    /** Чем опасно. Такое разрешают только один раз. */
     val danger: String? = null,
-    /** Что ещё можно разрешить заодно. */
     val more: String? = null,
     val place: String = "",
     val change: List<DiffLine> = emptyList(),
 )
 
-/** Что происходит в чате прямо сейчас. */
 @Serializable
 data class Doing(
     val busy: Boolean = false,
     val text: String? = null,
     val helpers: List<Helper> = emptyList(),
     val ask: Ask? = null,
-    /** Дополнение, которое помощник ещё не прочитал. */
     val waiting: String? = null,
 )
 
@@ -195,31 +185,21 @@ data class Point(
     val done: Boolean = false,
 )
 
-/** К чему идёт помощник, пока задача не закончена. Времени здесь нет: из-за него чат уходил бы на телефон каждую секунду. */
 @Serializable
 data class Goal(
     val text: String = "",
     val plan: List<Point> = emptyList(),
-    /** Сколько действий уже сделано. */
     val steps: Int = 0,
-    /** Работа прервалась. Продолжить её просит `Resume`. */
     val paused: Boolean = false,
 )
 
-/** Что сделать с законченной задачей: вернуть файлы или запомнить, как её делать. */
 @Serializable
 data class Offer(
-    /** Под каким куском переписки это показать. */
     val after: Int = 0,
-    /** Номер задачи для просьбы `Undo`. */
     val task: String = "",
-    /** Сколько файлов можно вернуть. Ноль значит, что кнопка не нужна. */
     val files: Int = 0,
-    /** Файлы уже вернули, об этом стоит написать вместо кнопки. */
     val done: Boolean = false,
-    /** Чего вернуть не получится. Показать рядом с кнопкой. */
     val note: String = "",
-    /** Показать кнопку «Запомнить, как это делать». Она отправляет обычное сообщение «Запомни, как это делать». */
     val teach: Boolean = false,
 )
 
@@ -231,7 +211,6 @@ data class Head(
     val pinned: Boolean = false,
     val doing: Doing = Doing(),
     val goal: Goal? = null,
-    /** Что предложить под законченными задачами. */
     val offers: List<Offer> = emptyList(),
 )
 
@@ -367,15 +346,12 @@ sealed interface Item {
     data object Unknown : Item
 }
 
-/** Строка из `/live`: что изменилось с прошлой строки. Пустая значит, что связь жива. */
 @Serializable
 data class News(
     val home: Home? = null,
     val chat: Head? = null,
-    /** С какого куска заменить переписку. */
     val from: Int = 0,
     val items: List<List<Item>> = emptyList(),
-    /** Открытого чата больше нет. */
     val gone: Boolean = false,
 )
 
@@ -391,12 +367,10 @@ enum class Verdict {
     More,
 }
 
-/** О чём телефон просит компьютер. */
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
 @JsonClassDiscriminator("do")
 sealed interface Order {
-    /** Без чата — начать новый. `files` называет то, что уже отправлено через `/file`. */
     @SerialName("send")
     @Serializable
     data class Send(
@@ -427,14 +401,12 @@ sealed interface Order {
         val chat: String = "",
     ) : Order
 
-    /** Продолжить прерванную задачу с того же места. */
     @SerialName("resume")
     @Serializable
     data class Resume(
         val chat: String = "",
     ) : Order
 
-    /** Вернуть файлы, какими они были до задачи. Итог придёт в чат ответом помощника. */
     @SerialName("undo")
     @Serializable
     data class Undo(
@@ -482,7 +454,6 @@ sealed interface Order {
         val id: String = "",
     ) : Order
 
-    /** Запустить или остановить модель. */
     @SerialName("engine")
     @Serializable
     data class Engine(
@@ -497,24 +468,20 @@ sealed interface Order {
         val web: Boolean? = null,
     ) : Order
 
-    /** Скачать на компьютер модель, которая разбирает речь. */
     @SerialName("voice")
     @Serializable
     data object Voice : Order
 
-    /** Не выключать и не усыплять компьютер. */
     @SerialName("stay")
     @Serializable
     data object Stay : Order
 
-    /** Файл сохранён на телефоне или не нужен. */
     @SerialName("parcel")
     @Serializable
     data class Parcel(
         val id: String = "",
     ) : Order
 
-    /** Отправленные файлы передумали прикладывать. */
     @SerialName("discard")
     @Serializable
     data class Discard(
@@ -527,9 +494,7 @@ sealed interface Order {
 
 @Serializable
 data class Done(
-    /** В каком чате продолжать. */
     val chat: String = "",
-    /** Что вернуть в поле ввода. */
     val text: String = "",
 )
 
@@ -545,7 +510,6 @@ data class Welcome(
     val pc: String = "",
 )
 
-/** Чем телефон назовётся, когда придёт не из дома. Пустое имя запрещает ему это. */
 @Serializable
 data class Away(
     val id: String = "",

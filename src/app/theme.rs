@@ -278,7 +278,6 @@ pub fn column<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-// Колонка не знает своей высоты: без нижней границы egui сожмёт содержимое до трёх строк.
 pub fn scroll(name: &str, height: f32) -> egui::ScrollArea {
     egui::ScrollArea::vertical().id_salt(name).max_height(height).min_scrolled_height(height)
 }

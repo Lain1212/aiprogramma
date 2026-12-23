@@ -4,7 +4,6 @@ use reqwest::Client;
 use serde_json::Value;
 use std::cell::Cell;
 
-/// Больше вызовов за один ответ не ждём: столько пишет только модель, которая не может остановиться.
 const CALLS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -37,7 +36,6 @@ pub struct Reply {
 pub enum Failure {
     Stopped,
     Overflow { prompt: usize, ctx: usize },
-    /// Сервер замолчал на полуслове: исправный так не делает.
     Lost(String),
     Other(String),
 }
@@ -54,7 +52,6 @@ struct Parser {
     reply: Reply,
     done: bool,
     full: bool,
-    /// Сколько событий пришло. Пока модель пишет вызов инструмента, других признаков жизни нет.
     events: usize,
 }
 
@@ -152,7 +149,6 @@ impl Parser {
             }
         }
         if self.reply.finish == Finish::Length {
-            // Оборвался только последний вызов. Сервер мог закрыть в нём кавычки, и он выглядел бы целым.
             self.reply.calls.pop();
         }
         Ok(self.reply)
@@ -194,7 +190,6 @@ pub async fn stream(
         });
     }
     let mut parser = Parser::default();
-    // Читаем до закрытия потока: статистика приходит вместе с последним событием.
     while !parser.full {
         match res.chunk().await {
             Ok(Some(bytes)) => {

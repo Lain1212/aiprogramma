@@ -1,8 +1,3 @@
-//! Всё, о чём говорят телефон и компьютер. Описано один раз: Kotlin для телефона получается отсюда же,
-//! и проверка в `kotlin.rs` не даст им разойтись.
-//!
-//! У каждого поля есть значение по умолчанию, а неизвестное пропускается. Поэтому телефон и компьютер
-//! разных версий понимают друг друга во всём, что знают оба.
 #[cfg(test)]
 use super::kotlin::{Book, Field, Shape};
 use crate::{
@@ -64,7 +59,6 @@ macro_rules! wire {
 
         wire! { known $name { $first $(, $next)* } $($rest)* }
     };
-    // Перечисление, которое живёт в другом модуле.
     (known $name:ident { $($variant:ident),* $(,)? } $($rest:tt)*) => {
         #[cfg(test)]
         impl Shape for $name {
@@ -77,7 +71,6 @@ macro_rules! wire {
             }
 
             fn describe(book: &mut Book) {
-                // Новый вариант не соберётся, пока его не назовут и здесь.
                 let _ = |it: Self| match it { $(Self::$variant => (),)* };
                 if book.new_word(stringify!($name)) {
                     book.choice(stringify!($name), &[$((stringify!($variant), Self::$variant)),*]);
@@ -87,7 +80,6 @@ macro_rules! wire {
 
         wire! { $($rest)* }
     };
-    // Одно из нескольких. Что именно, говорит поле `$tag`.
     (
         $(#[doc = $about:expr])*
         union $name:ident by $tag:literal {
@@ -106,7 +98,6 @@ macro_rules! wire {
                 $(#[doc = $note])*
                 $variant $({ $(#[serde(default)] $field: $kind),* })?,
             )*
-            /// Собеседник новее и знает больше.
             #[default]
             #[serde(other)]
             Unknown,
@@ -165,11 +156,8 @@ wire! {
         web: bool,
         voice: Hearing,
         skills: Vec<Skill>,
-        /// Файлы, которые помощник предлагает сохранить на телефоне.
         parcels: Vec<Parcel>,
-        /// Как найти компьютер не из дома. Пусто, если это выключено или ещё не готово.
         door: Option<Door>,
-        /// Компьютер вот-вот выключится или уснёт. Передумать просит `Stay`.
         leaving: Option<String>,
     }
 
@@ -206,10 +194,8 @@ wire! {
         about: String,
     }
 
-    /// Готов ли компьютер разбирать речь с телефона.
     struct Hearing {
         state: Ears,
-        /// Какая часть уже скачана.
         part: Option<f32>,
     }
 
@@ -235,18 +221,13 @@ wire! {
         pinned: bool,
         doing: Doing,
         goal: Option<Goal>,
-        /// Что предложить под законченными задачами.
         offers: Vec<Offer>,
     }
 
-    /// К чему идёт помощник, пока задача не закончена. Времени здесь нет: из-за него чат уходил бы
-    /// на телефон каждую секунду.
     struct Goal {
         text: String,
         plan: Vec<Point>,
-        /// Сколько действий уже сделано.
         steps: usize,
-        /// Работа прервалась. Продолжить её просит `Resume`.
         paused: bool,
     }
 
@@ -255,29 +236,20 @@ wire! {
         done: bool,
     }
 
-    /// Что сделать с законченной задачей: вернуть файлы или запомнить, как её делать.
     struct Offer {
-        /// Под каким куском переписки это показать.
         after: usize,
-        /// Номер задачи для просьбы `Undo`.
         task: String,
-        /// Сколько файлов можно вернуть. Ноль значит, что кнопка не нужна.
         files: usize,
-        /// Файлы уже вернули, об этом стоит написать вместо кнопки.
         done: bool,
-        /// Чего вернуть не получится. Показать рядом с кнопкой.
         note: String,
-        /// Показать кнопку «Запомнить, как это делать». Она отправляет обычное сообщение «Запомни, как это делать».
         teach: bool,
     }
 
-    /// Что происходит в чате прямо сейчас.
     struct Doing {
         busy: bool,
         text: Option<String>,
         helpers: Vec<Helper>,
         ask: Option<Ask>,
-        /// Дополнение, которое помощник ещё не прочитал.
         waiting: Option<String>,
     }
 
@@ -293,15 +265,12 @@ wire! {
         id: u64,
         title: String,
         detail: String,
-        /// Чем опасно. Такое разрешают только один раз.
         danger: Option<String>,
-        /// Что ещё можно разрешить заодно.
         more: Option<String>,
         place: String,
         change: Vec<DiffLine>,
     }
 
-    /// Строка правки. Без стороны — пропуск.
     struct DiffLine {
         side: Option<Side>,
         text: String,
@@ -336,9 +305,7 @@ wire! {
 
     known Outcome { Ok, Failed, Denied }
 
-    /// О чём телефон просит компьютер.
     union Order by "do" {
-        /// Без чата — начать новый. `files` называет то, что уже отправлено через `/file`.
         Send {
             chat: String,
             project: String,
@@ -349,9 +316,7 @@ wire! {
         Edit { chat: String, index: usize, text: String },
         Retry { chat: String },
         Stop { chat: String },
-        /// Продолжить прерванную задачу с того же места.
         Resume { chat: String },
-        /// Вернуть файлы, какими они были до задачи. Итог придёт в чат ответом помощника.
         Undo { chat: String, task: String },
         Decide { question: u64, answer: Verdict },
         Rename { chat: String, title: String },
@@ -359,25 +324,18 @@ wire! {
         Move { chat: String, project: String },
         Delete { chat: String },
         Model { id: String },
-        /// Запустить или остановить модель.
         Engine { on: bool },
         Set { mode: Option<Mode>, think: Option<bool>, web: Option<bool> },
-        /// Скачать на компьютер модель, которая разбирает речь.
         Voice,
-        /// Не выключать и не усыплять компьютер.
         Stay,
-        /// Файл сохранён на телефоне или не нужен.
         Parcel { id: String },
-        /// Отправленные файлы передумали прикладывать.
         Discard { files: Vec<String> },
     }
 
     enum Verdict { Deny, Once, More }
 
     struct Done {
-        /// В каком чате продолжать.
         chat: String,
-        /// Что вернуть в поле ввода.
         text: String,
     }
 
@@ -391,7 +349,6 @@ wire! {
         pc: String,
     }
 
-    /// Чем телефон назовётся, когда придёт не из дома. Пустое имя запрещает ему это.
     struct Away {
         id: String,
     }
@@ -409,17 +366,13 @@ wire! {
     }
 }
 
-// Сервер собирает эту строку из готовых кусков, поэтому сам тип нужен только проверкам.
 #[cfg(test)]
 wire! {
-    /// Строка из `/live`: что изменилось с прошлой строки. Пустая значит, что связь жива.
     struct News {
         home: Option<Home>,
         chat: Option<Head>,
-        /// С какого куска заменить переписку.
         from: usize,
         items: Vec<Vec<Item>>,
-        /// Открытого чата больше нет.
         gone: bool,
     }
 }

@@ -1,8 +1,3 @@
-//! Журнал правок: какими были файлы до каждой задачи и как это вернуть.
-//!
-//! Лежит в `Data/undo/<чат>/<задача>`: строки `steps.jsonl` и рядом копии прежних файлов. Сначала на диск
-//! ложится копия, потом строка о том, что будет сделано, и только потом меняется сам файл. Поэтому сбой
-//! в любом месте ничего не теряет.
 mod bin;
 
 use crate::platform::relocate;
@@ -22,9 +17,7 @@ use std::{
 };
 
 const STEPS: &str = "steps.jsonl";
-/// Файл больше этого не копируется, и о замене такого файла спрашивают в любом режиме.
 const LARGEST: u64 = 100 * 1024 * 1024;
-/// Удалённое и так лежит в корзине. Своя копия надёжнее, но только пока файл небольшой.
 const SMALL: u64 = 20 * 1024 * 1024;
 const ROOM: u64 = 1024 * 1024 * 1024;
 const LIVES: Duration = Duration::from_secs(30 * 24 * 3600);
@@ -35,7 +28,6 @@ pub fn too_large(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() > LARGEST)
 }
 
-/// По отпечатку видно, что с тех пор файл никто не менял.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Print {
     size: u64,
@@ -47,7 +39,6 @@ impl Print {
         Self { size: bytes.len() as u64, hash: format!("{:x}", Sha256::digest(bytes)) }
     }
 
-    /// `None` — такого файла нет.
     fn read(path: &Path) -> Result<Option<Self>> {
         let meta = match fs::metadata(path) {
             Ok(meta) => meta,
@@ -62,7 +53,6 @@ impl Print {
     }
 }
 
-/// Что было на этом месте раньше.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Old {
@@ -84,7 +74,6 @@ enum Deed {
 struct Step {
     id: usize,
     deed: Deed,
-    /// Папки, которых до этого не было. Самая глубокая первой.
     dirs: Vec<PathBuf>,
     #[serde(skip)]
     back: bool,
@@ -102,7 +91,6 @@ impl Step {
         !self.back && *self.old() != Old::Lost
     }
 
-    /// Где файл окажется, когда всё вернётся.
     fn home(&self) -> &Path {
         match &self.deed {
             Deed::Put { path, .. } | Deed::Gone { path, .. } => path,
@@ -128,12 +116,9 @@ impl Step {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Line {
-    /// Просьба, с которой началась задача.
     About(String),
     Step(Step),
-    /// Шаг возвращён.
     Back(usize),
-    /// Шаг так и не выполнился.
     Void(usize),
 }
 
@@ -164,16 +149,11 @@ impl Task {
     }
 }
 
-/// Что станет с файлом, когда всё вернётся.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fate {
-    /// Снова прежнее содержимое.
     Rewritten,
-    /// Удалённый снова на месте.
     Returned,
-    /// Снова на прежнем месте или с прежним именем.
     Moved,
-    /// Его создал помощник: теперь в корзине.
     Binned,
 }
 
@@ -184,23 +164,18 @@ fn settle(files: &mut Files, step: &Step) {
     files.push((step.home().to_owned(), step.fate()));
 }
 
-/// Что можно вернуть в одной задаче.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outlook {
     pub about: String,
     pub files: Files,
-    /// Прежнее содержимое не сохранилось.
     pub lost: Vec<PathBuf>,
-    /// Стёрто мимо корзины, как и просили.
     pub erased: Vec<PathBuf>,
-    /// Что-то уже возвращали.
     pub done: bool,
 }
 
 #[derive(Debug, Default)]
 pub struct Report {
     pub files: Files,
-    /// Что не вернулось и почему.
     pub kept: Vec<(PathBuf, String)>,
 }
 
@@ -209,7 +184,6 @@ type Tasks = BTreeMap<i64, Task>;
 #[derive(Clone)]
 pub struct Journal {
     root: PathBuf,
-    /// Прочитанное с диска.
     book: Arc<Mutex<HashMap<String, Tasks>>>,
     edition: Arc<AtomicU64>,
 }
@@ -228,7 +202,6 @@ impl Journal {
         Self { root, book: Arc::default(), edition: Arc::default() }
     }
 
-    /// Растёт с каждой записью: пока число прежнее, и ответы журнала прежние.
     pub fn edition(&self) -> u64 {
         self.edition.load(Ordering::Acquire)
     }
@@ -251,7 +224,6 @@ impl Journal {
         Trail(Some(Place { journal: self.clone(), chat, task, about }))
     }
 
-    /// Последняя задача чата, в которой ещё есть что вернуть.
     pub fn latest(&self, chat: &str) -> Option<i64> {
         self.with(chat, |tasks| {
             let mut fresh = tasks.iter().rev();
@@ -259,7 +231,6 @@ impl Journal {
         })
     }
 
-    /// Последняя задача, в которой что-то стёрли насовсем.
     pub fn erased(&self, chat: &str) -> Option<i64> {
         let forever = |step: &Step| matches!(&step.deed, Deed::Gone { old: Old::Lost, .. });
         self.with(chat, |tasks| {
@@ -288,7 +259,6 @@ impl Journal {
         })
     }
 
-    /// Возвращает файлы, начиная с последней правки. Что изменилось без помощника, остаётся как есть.
     pub fn revert(&self, chat: &str, task: i64) -> Result<Report> {
         let place = Place { journal: self.clone(), chat: chat.to_owned(), task, about: String::new() };
         let steps = self.with(chat, |tasks| tasks.get(&task).map(|task| task.steps.clone()));
@@ -319,7 +289,6 @@ impl Journal {
         let _ = fs::remove_dir_all(self.root.join(chat));
     }
 
-    /// Убирает старое и то, что не помещается. Последняя задача остаётся всегда.
     pub fn tidy(&self) {
         let mut all: Vec<_> = folders(&self.root)
             .flat_map(|chat| folders(&chat))
@@ -347,16 +316,12 @@ impl Journal {
 
 #[derive(Clone, Copy)]
 pub enum Change<'a> {
-    /// Записать файл с таким содержимым.
     Put(&'a Path, &'a [u8]),
     Move(&'a Path, &'a Path),
-    /// Отправить в корзину.
     Delete(&'a Path),
-    /// Стереть мимо корзины. Копия не нужна: просили, чтобы не осталось ничего.
     Erase(&'a Path),
 }
 
-/// Куда записывает правки одна задача. Пустой ничего не записывает.
 #[derive(Clone, Default)]
 pub struct Trail(Option<Place>);
 
@@ -369,8 +334,6 @@ struct Place {
 }
 
 impl Trail {
-    /// Запоминает прежнее состояние и только потом меняет. Не вышло запомнить — ничего не меняет.
-    /// `false` значит, что прежнее содержимое не сохранилось: файл слишком большой.
     pub fn change(&self, change: Change, act: impl FnOnce() -> Result<()>) -> Result<bool> {
         let Some(place) = &self.0 else { return act().map(|()| true) };
         let step = place
@@ -399,7 +362,6 @@ impl Place {
 
     fn write(&self, line: Line) -> Result<()> {
         let mut file = File::options().create(true).append(true).open(self.dir().join(STEPS))?;
-        // Перенос строки впереди: оборванная сбоем запись не испортит следующую.
         file.write_all(format!("\n{}", serde_json::to_string(&line)?).as_bytes())?;
         file.sync_all()?;
         self.journal.with(&self.chat, |tasks| tasks.entry(self.task).or_default().apply(line));
@@ -407,7 +369,6 @@ impl Place {
         Ok(())
     }
 
-    /// Убирает прежние копии стёртого насовсем, иначе «верни как было» достало бы их.
     fn purge(&self, path: &Path) {
         let copied = |step: &&Step| matches!(step.old(), Old::Copy(_)) && step.home().starts_with(path);
         let stale: Vec<_> = self.journal.with(&self.chat, |tasks| {
@@ -442,7 +403,6 @@ impl Place {
             }
             let copy = self.copy(id);
             fs::copy(path, &copy)?;
-            // Копию файла «только для чтения» открыть на запись нельзя, её допишет сама система.
             if let Ok(file) = File::options().write(true).open(&copy) {
                 file.sync_all()?;
             }
@@ -477,17 +437,14 @@ impl Place {
     }
 }
 
-/// Папки, которые придётся создать, чтобы положить сюда файл.
 fn missing(path: &Path) -> Vec<PathBuf> {
     path.ancestors().skip(1).take_while(|dir| !dir.exists()).map(Path::to_owned).collect()
 }
 
 fn clear(dirs: &[PathBuf]) {
-    // Непустую папку система удалить не даст.
     dirs.iter().for_each(|dir| _ = fs::remove_dir(dir));
 }
 
-/// Возвращает файл на место. Если прежней папки уже нет, создаёт её.
 fn settled(path: &Path, act: impl FnOnce() -> Result<()>) -> Result<bool> {
     let dirs = missing(path);
     let made = path.parent().map_or(Ok(()), fs::create_dir_all).context("не удалось создать папку");
@@ -503,7 +460,6 @@ fn restore(copy: &Path, path: &Path) -> Result<()> {
     done.context("файл занят другой программой или закрыт для записи")
 }
 
-/// `false` — всё уже было как раньше.
 fn undo(copy: &Path, step: &Step) -> Result<bool> {
     match &step.deed {
         Deed::Put { path, old: Old::Nothing, new } => match Print::read(path)? {

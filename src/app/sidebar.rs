@@ -105,7 +105,6 @@ impl App {
             .show_separator_line(false)
             .frame(Frame::new().fill(theme::c().side))
             .show(ctx, |ui| {
-                // Панель выезжает целиком, а не сжимается: её содержимое всегда полной ширины.
                 let room = ui.max_rect();
                 let left = pos2(room.right() - full, room.top());
                 let place = Rect::from_min_size(left, vec2(full, room.height())).shrink(8.);

@@ -1,4 +1,3 @@
-//! Судья: что сделает команда PowerShell. Разбирает её сам PowerShell, решает по фактам Rust.
 mod calls;
 mod cmdlets;
 mod facts;
@@ -17,7 +16,6 @@ pub use programs::runs;
 use std::path::Path;
 pub use verdict::{Closed, Level, Opens, Verdict, named};
 
-/// Что сделает команда. Ошибка — команда написана неверно, запускать её незачем.
 pub fn weigh(script: &str, dir: &Path, places: &Places) -> Result<Verdict> {
     let unknown = |deed| Ok(verdict::decide(&[deed], dir, places));
     if !cfg!(windows) {

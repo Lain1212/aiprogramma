@@ -117,7 +117,6 @@ impl App {
     }
 }
 
-/// Что можно сделать с законченной задачей.
 fn offered(ui: &mut Ui, offer: Offer, act: &mut Option<Act>) {
     ui.add_space(4.);
     ui.horizontal_wrapped(|ui| {

@@ -26,12 +26,10 @@ private const val SIDE = 2048
 
 fun decode(bytes: ByteArray): Bitmap? = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
 
-/** Уменьшенная картинка для карточки в поле ввода. */
 suspend fun small(bytes: ByteArray): Bitmap? = withContext(Dispatchers.Default) {
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = 4 })
 }
 
-/** Готовит снимок к отправке: поворачивает как надо и уменьшает. */
 suspend fun Context.shrink(photo: Uri): ByteArray? = withContext(Dispatchers.IO) {
     try {
         val source = ImageDecoder.createSource(contentResolver, photo)
@@ -48,12 +46,10 @@ suspend fun Context.shrink(photo: Uri): ByteArray? = withContext(Dispatchers.IO)
         }
         ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
     } catch (_: Exception) {
-        // Картинку могло прислать чужое приложение, и сломаться она может по-разному.
         null
     }
 }
 
-/** Куда камера положит снимок. Прошлые больше не нужны. */
 fun Context.shot(): Uri {
     val folder = File(cacheDir, "shots").apply { deleteRecursively(); mkdirs() }
     val file = File(folder, "${System.currentTimeMillis()}.jpg")
@@ -63,7 +59,6 @@ fun Context.shot(): Uri {
 private const val RATE = 16_000
 private const val LONGEST = 180
 
-/** Пишет голос так, как его ждёт компьютер: 16 кГц, один канал. */
 class Recorder {
     private val loudness = MutableStateFlow(0f)
 
@@ -79,13 +74,11 @@ class Recorder {
         on = false
     }
 
-    /** Закончить и забыть записанное. */
     fun cancel() {
         dropped = true
         on = false
     }
 
-    /** Пишет до [stop]. Пусто — запись отменили, `null` — микрофон занят или недоступен. */
     @SuppressLint("MissingPermission")
     suspend fun record(): ByteArray? = withContext(Dispatchers.IO) {
         on = true
@@ -125,7 +118,6 @@ class Recorder {
     }
 }
 
-/** Громкость от 0 до 1: тише −50 дБ не слышно, громче −10 дБ уже крик. */
 internal fun loud(samples: ShortArray, count: Int): Float {
     var sum = 0.0
     for (index in 0 until count) sum += samples[index].toDouble() * samples[index]

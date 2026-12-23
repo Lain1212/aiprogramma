@@ -80,7 +80,6 @@ pub struct Aim {
 }
 
 impl Aim {
-    // В окошке сайта может идти отсчёт времени, поэтому цифры в его тексте не сравниваются.
     fn same(&self, other: &Self) -> bool {
         let steady = |aim: &Self| Self { about: aim.about.replace(|c: char| c.is_ascii_digit(), ""), ..aim.clone() };
         steady(self) == steady(other)

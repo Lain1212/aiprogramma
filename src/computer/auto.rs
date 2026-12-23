@@ -135,7 +135,6 @@ impl Rect {
     }
 }
 
-// В Calc драйвер 0.33.1 видит только полосы прокрутки и ярлыки листов, ячейки лежат между ними.
 fn calc_cell(elements: &[Value], surface: &Value, x: u32, y: u32) -> Option<()> {
     let bounds = &surface["window_bounds"];
     let frame = Rect::from_element(&surface["window_surface"])?;
@@ -153,7 +152,6 @@ fn calc_cell(elements: &[Value], surface: &Value, x: u32, y: u32) -> Option<()> 
     {
         return None;
     }
-    // Драйвер масштабирует обе оси по ширине и может срезать пиксель с каждого края окна.
     let x = frame.x + (i64::from(x) * frame.w + sw / 2) / sw;
     let y = frame.y + (i64::from(y) * frame.w + sw / 2) / sw;
     let mut bars = elements

@@ -45,7 +45,6 @@ mod imp {
             Self { header, samples }
         }
         fn done(&self) -> bool {
-            // SAFETY: заголовок жив, поле меняет драйвер звука из своего потока.
             unsafe { read_volatile(&raw const self.header.dwFlags) & WHDR_DONE != 0 }
         }
     }
@@ -59,7 +58,6 @@ mod imp {
     impl Microphone {
         pub fn open(rate: u32) -> Result<Self> {
             let mut device = null_mut();
-            // SAFETY: устройство и формат живут до конца вызова, обратных вызовов нет.
             let code = unsafe {
                 waveInOpen(&mut device, WAVE_MAPPER, &format(rate), 0, 0, CALLBACK_NULL)
             };
@@ -75,20 +73,17 @@ mod imp {
             let mut mic = Self { device, blocks: VecDeque::new(), fresh: Instant::now() };
             for _ in 0..40 {
                 let mut block = Block::new(vec![0; rate as usize / 20]);
-                // SAFETY: блок лежит в куче и живёт, пока его не вернёт драйвер, см. Drop.
                 let code = unsafe { waveInPrepareHeader(device, &mut *block.header, SIZE) };
                 ensure!(code == 0, "Микрофон не принял настройки");
                 mic.blocks.push_back(block);
                 mic.give()?;
             }
-            // SAFETY: устройство открыто.
             ensure!(unsafe { waveInStart(device) } == 0, "Микрофон не включился");
             Ok(mic)
         }
 
         fn give(&mut self) -> Result<()> {
             let block = self.blocks.back_mut().context("Нет буфера")?;
-            // SAFETY: блок подготовлен и сейчас не у драйвера.
             let code = unsafe { waveInAddBuffer(self.device, &mut *block.header, SIZE) };
             ensure!(code == 0, "Микрофон отключился");
             Ok(())
@@ -111,7 +106,6 @@ mod imp {
 
     impl Drop for Microphone {
         fn drop(&mut self) {
-            // SAFETY: после waveInReset драйвер вернул все блоки, их можно освободить.
             unsafe {
                 waveInReset(self.device);
                 for block in &mut self.blocks {
@@ -131,7 +125,6 @@ mod imp {
     impl Speaker {
         pub fn open(rate: u32) -> Result<Self> {
             let mut device = null_mut();
-            // SAFETY: см. Microphone::open.
             let code = unsafe {
                 waveOutOpen(&mut device, WAVE_MAPPER, &format(rate), 0, 0, CALLBACK_NULL)
             };
@@ -150,7 +143,6 @@ mod imp {
                     break;
                 }
                 let mut block = Block::new(part.to_vec());
-                // SAFETY: блок лежит в куче и живёт до waveOutUnprepareHeader.
                 let code = unsafe {
                     waveOutPrepareHeader(self.device, &mut *block.header, SIZE);
                     waveOutWrite(self.device, &mut *block.header, SIZE)
@@ -169,7 +161,6 @@ mod imp {
             let start = Instant::now();
             while self.blocks.len() > keep && start.elapsed() < LOST {
                 if !go() {
-                    // SAFETY: устройство открыто, вызов возвращает все блоки.
                     unsafe { waveOutReset(self.device) };
                 }
                 match self.blocks.front().is_some_and(Block::done) {
@@ -181,7 +172,6 @@ mod imp {
 
         fn free(&mut self) {
             if let Some(mut block) = self.blocks.pop_front() {
-                // SAFETY: блок уже вернулся от драйвера.
                 unsafe { waveOutUnprepareHeader(self.device, &mut *block.header, SIZE) };
             }
         }
@@ -189,12 +179,10 @@ mod imp {
 
     impl Drop for Speaker {
         fn drop(&mut self) {
-            // SAFETY: после waveOutReset все блоки свободны.
             unsafe { waveOutReset(self.device) };
             while !self.blocks.is_empty() {
                 self.free();
             }
-            // SAFETY: блоков у драйвера не осталось.
             unsafe { waveOutClose(self.device) };
         }
     }

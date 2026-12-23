@@ -84,7 +84,6 @@ import app.localpc.data.Verdict
 import app.localpc.data.words
 import kotlinx.coroutines.launch
 
-/** Что нажимают внутри чата. */
 class Hands(
     val session: Session,
     val picture: (String) -> Unit,
@@ -103,7 +102,6 @@ fun Feed(thread: Thread, hands: Hands, free: Boolean, modifier: Modifier = Modif
             if (moving || !more) follow = !more
         }
     }
-    // Клавиатура поднимает низ экрана, и лента поднимается вместе с ней.
     val height by remember { derivedStateOf { list.layoutInfo.viewportSize.height } }
     LaunchedEffect(thread, height) { if (follow && !list.isScrollInProgress) list.scrollToItem(count - 1, FAR) }
     Box(modifier) {
@@ -238,7 +236,6 @@ internal fun Caret(open: Boolean) {
     Glyph(Icons.CaretRight, 13.dp, shades.weak, modifier = Modifier.rotate(turn))
 }
 
-/** Заголовок, под которым раскрывается содержимое. */
 @Composable
 private fun Fold(open: Boolean, toggle: () -> Unit, head: @Composable () -> Unit, body: @Composable () -> Unit) {
     Column {
@@ -258,7 +255,6 @@ private fun Fold(open: Boolean, toggle: () -> Unit, head: @Composable () -> Unit
     }
 }
 
-/** Полоса слева показывает, что это ход работы, а не ответ. */
 @Composable
 private fun Threaded(content: @Composable () -> Unit) {
     Box(Modifier.padding(start = 9.dp, top = 6.dp, bottom = 4.dp).rail(shades.line, 1.5.dp).padding(start = 17.5.dp)) { content() }
@@ -423,7 +419,6 @@ private fun Change(lines: List<DiffLine>) {
     }
 }
 
-/** Блик, который пробегает по словам, пока идёт работа. */
 @Composable
 fun Shimmer(text: String, modifier: Modifier = Modifier, style: TextStyle = Type.small) {
     val run by rememberInfiniteTransition(label = "shimmer").animateFloat(
@@ -440,7 +435,6 @@ fun Shimmer(text: String, modifier: Modifier = Modifier, style: TextStyle = Type
     Text(text, modifier, style = style.copy(brush = brush))
 }
 
-/** Что происходит прямо сейчас. */
 @Composable
 private fun Now(doing: Doing, session: Session) {
     if (!doing.busy) return
@@ -489,12 +483,10 @@ private fun Now(doing: Doing, session: Session) {
     }
 }
 
-/** Помощник спрашивает разрешения. */
 @Composable
 private fun Question(ask: Ask, session: Session) {
     val shape = RoundedCornerShape(20.dp)
     val danger = ask.danger != null
-    // Второе нажатие по тому же вопросу ничего не значит.
     var answered by remember(ask.id) { mutableStateOf(false) }
     fun answer(verdict: Verdict) {
         answered = true

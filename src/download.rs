@@ -62,8 +62,6 @@ impl Partial {
 static TAKEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static FREE: Condvar = Condvar::new();
 
-/// Право писать файл. Один и тот же файл бывает нужен двум загрузкам сразу: у обычной модели и
-/// модели без цензуры общее зрение. Вторая подождёт первую и возьмёт готовое.
 struct Turn(PathBuf);
 
 impl Turn {

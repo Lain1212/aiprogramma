@@ -102,7 +102,6 @@ jobs:
       - name: Pass the exam
         shell: pwsh
         run: |
-          # Хранилище моделей изредка отдаёт файл в десятки раз медленнее обычного. Новое соединение это лечит.
           function Get-File($name, $url) {
             foreach ($try in 1..15) {
               $slow = if ($try -lt 15) { '--speed-limit', '6000000', '--speed-time', '20' } else { @() }
@@ -122,7 +121,6 @@ jobs:
           $env:TEST_MMPROJ = "$PWD/mmproj.gguf"
           [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
           ./front.ps1
-          # Программа оконная, сам PowerShell её не ждёт.
           $test = Start-Process ./tests.exe 'exam_of_a_real_model --ignored --nocapture' -NoNewWindow -PassThru
           $null = $test.Handle
           $test.WaitForExit()

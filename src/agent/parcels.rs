@@ -1,4 +1,3 @@
-//! Файлы, которые помощник предложил телефону. Сам он их не отправляет: телефон спросит владельца.
 use super::Output;
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -21,7 +20,6 @@ pub struct Parcel {
 
 #[derive(Default)]
 pub struct Parcels {
-    /// Приложение на телефоне сейчас на экране.
     pub open: bool,
     list: Vec<Parcel>,
 }
@@ -54,7 +52,6 @@ impl Parcels {
         self.list.iter().filter(|parcel| parcel.since.elapsed() < LIVES)
     }
 
-    /// Телефон забрал файл или отказался от него.
     pub fn settle(&mut self, id: &str) {
         self.list.retain(|parcel| parcel.id != id);
     }

@@ -317,7 +317,6 @@ fn swap(fresh: &Path, place: &Path, old: &Path) -> Result<()> {
     Ok(())
 }
 
-// Антивирус Windows держит только что записанные файлы, и переименование удаётся не сразу.
 fn shift(from: &Path, to: &Path) -> io::Result<()> {
     for _ in 0..20 {
         if fs::rename(from, to).is_ok() {

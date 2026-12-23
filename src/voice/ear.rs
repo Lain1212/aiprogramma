@@ -112,7 +112,6 @@ impl Ear {
     }
 }
 
-/// Делит запись на фразы: длинную движок целиком не разберёт.
 pub fn phrases(samples: &[i16], patience: Patience) -> Vec<Vec<i16>> {
     let mut ear = Ear::new(patience);
     let mut found = Vec::new();

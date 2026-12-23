@@ -19,7 +19,6 @@ use std::{
 };
 
 const PROGRAM: Asset = Asset {
-    // Сборка без «portable» собрана под процессор сервера и на других падает.
     name: "audio-v0.9.9-bin-windows-x64-cpu-portable.zip",
     url: "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.9/audio-v0.9.9-bin-windows-x64-cpu-portable.zip",
     bytes: 42_075_187,
@@ -40,7 +39,6 @@ const MOUTH: Asset = Asset {
 const ASSETS: [&Asset; 3] = [&PROGRAM, &EARS, &MOUTH];
 
 const EXE: &str = "audiocpp_server.exe";
-// Движок держит запас памяти под каждую длину фразы и возвращает его, только когда выгружает модель.
 const REST: Duration = Duration::from_secs(60);
 
 pub fn megabytes() -> u64 {

@@ -1,15 +1,10 @@
-//! Выделенный текст чужой программы: взять и вставить ответ на его место. Windows не умеет
-//! спрашивать о выделенном у любой программы, поэтому оно копируется, а прежний буфер обмена
-//! сразу возвращается.
 use anyhow::Result;
 
-/// Откуда вызвали строку и что там было выделено.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Grabbed {
     pub text: String,
     pub program: String,
     pub window: isize,
-    /// Рабочая часть экрана, где открыта программа: слева, сверху, ширина, высота.
     pub area: [i32; 4],
 }
 
@@ -56,30 +51,24 @@ mod imp {
         true
     }
 
-    /// Пока держат Ctrl и Alt, любая наша клавиша превратится в чужое сочетание.
     fn released() -> bool {
         let keys = [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN, VK_SPACE];
-        // SAFETY: функция без указателей.
         wait(1500, || keys.iter().all(|key| unsafe { GetAsyncKeyState((*key).into()) } >= 0))
     }
 
     fn press(modifier: VIRTUAL_KEY, key: VIRTUAL_KEY) {
         let input = |key: VIRTUAL_KEY, up: bool| {
             let far = if key == VK_INSERT { KEYEVENTF_EXTENDEDKEY } else { 0 };
-            // SAFETY: функция без указателей.
             let code = unsafe { MapVirtualKeyW(key.into(), MAPVK_VK_TO_VSC) } as u16;
             let flags = far | if up { KEYEVENTF_KEYUP } else { 0 };
             let ki = KEYBDINPUT { wVk: key, wScan: code, dwFlags: flags, time: 0, dwExtraInfo: 0 };
             INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }
         };
         let keys = [input(modifier, false), input(key, false), input(key, true), input(modifier, true)];
-        // SAFETY: длина и размер элемента совпадают с массивом.
         unsafe { SendInput(keys.len() as u32, keys.as_ptr(), size_of::<INPUT>() as i32) };
     }
 
-    /// Открывает буфер обмена, даже если его на мгновение заняла другая программа.
     fn opened<T>(work: impl FnOnce() -> T) -> Option<T> {
-        // SAFETY: буфер закрывается сразу после работы с ним.
         unsafe {
             wait(300, || OpenClipboard(null_mut()) != 0).then(|| {
                 let result = work();
@@ -89,17 +78,14 @@ mod imp {
         }
     }
 
-    /// Всё, что лежало в буфере обмена до нас.
     struct Kept(Vec<(u32, Vec<u8>)>);
 
     impl Kept {
         fn take() -> Self {
-            // Картинки, метафайлы и палитры хранятся не в памяти, и Windows сама соберёт их из других форматов.
             let plain = |format: u32| !matches!(format, 2 | 3 | 9 | 14 | 0x80..=0x8E | 0x200..=0x3FF);
             let read = || {
                 let (mut all, mut format) = (Vec::new(), 0);
                 loop {
-                    // SAFETY: буфер открыт нами, память читается под замком и в пределах своего размера.
                     unsafe {
                         format = EnumClipboardFormats(format);
                         if format == 0 {
@@ -120,7 +106,6 @@ mod imp {
 
         fn give_back(self) {
             opened(|| {
-                // SAFETY: буфер открыт нами. Память, которую он принял, принадлежит ему.
                 unsafe {
                     EmptyClipboard();
                     for (format, bytes) in &self.0 {
@@ -142,10 +127,8 @@ mod imp {
 
     fn selected() -> Option<String> {
         let kept = Kept::take();
-        // SAFETY: функция без параметров.
         let count = || unsafe { GetClipboardSequenceNumber() };
         let before = count();
-        // Ctrl+C в консоли прервал бы работу, а Ctrl+Insert только копирует.
         press(VK_CONTROL, VK_INSERT);
         if !wait(400, || count() != before) {
             return None;
@@ -158,7 +141,6 @@ mod imp {
 
     fn area(window: HWND) -> [i32; 4] {
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        // SAFETY: размер структуры записан в ней самой.
         unsafe { GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut info) };
         let work = info.rcWork;
         [work.left, work.top, work.right - work.left, work.bottom - work.top]
@@ -166,14 +148,12 @@ mod imp {
 
     fn named(window: HWND) -> String {
         let mut text = [0u16; 200];
-        // SAFETY: длина буфера передана вместе с ним.
         let length = unsafe { GetWindowTextW(window, text.as_mut_ptr(), text.len() as i32) };
         String::from_utf16_lossy(&text[..length.max(0) as usize])
     }
 
     pub fn grab() -> Grabbed {
         let mut owner = 0;
-        // SAFETY: номер процесса пишется в свою переменную, несуществующее окно ничего не меняет.
         let window = unsafe {
             let window = GetForegroundWindow();
             GetWindowThreadProcessId(window, &mut owner);
@@ -191,7 +171,6 @@ mod imp {
 
     pub fn paste(window: isize, text: &str) -> Result<()> {
         let target = window as HWND;
-        // SAFETY: несуществующее окно эти функции просто не находят.
         let front = || unsafe { GetForegroundWindow() } == target;
         unsafe { SetForegroundWindow(target) };
         let ready = wait(1000, front) && released();
@@ -202,7 +181,6 @@ mod imp {
             .context("Буфер обмена занят другой программой")?;
         ensure!(ready, "Программа не вышла вперёд. Ответ скопирован, вставьте его сами: Ctrl+V");
         press(VK_SHIFT, VK_INSERT);
-        // Программа забирает текст, когда ей удобно, и об этом не сообщает.
         sleep(Duration::from_millis(500));
         kept.give_back();
         Ok(())

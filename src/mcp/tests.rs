@@ -223,7 +223,6 @@ fn a_server_from_a_plugin_waits_for_permission() {
     assert!(room.servers.list().is_empty());
 }
 
-/// `npx` и похожие в Windows — файлы `.cmd`. Аргументы не должны превратиться в команды.
 #[cfg(windows)]
 #[test]
 fn a_script_gets_its_arguments_untouched() {

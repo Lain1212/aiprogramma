@@ -26,7 +26,6 @@ struct Pace {
     seconds: f32,
 }
 
-/// Способ, от которого движок падал. Настоящей скорости у него нет.
 const HOPELESS: Pace = Pace { tokens: 1000., seconds: 1e9 };
 
 impl Pace {
@@ -46,7 +45,6 @@ impl Pace {
 
 type Speeds = BTreeMap<String, Pace>;
 
-/// Способ запуска, который может оказаться быстрее или медленнее: решает замер на этом компьютере.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Way {
     pub draft: bool,

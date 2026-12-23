@@ -1,4 +1,3 @@
-//! Решение по фактам: нужен ли вопрос, с какими правами выполнять и как рассказать об этом человеку.
 use super::{
     facts::{Deed, ERASES, SECRET, SYSTEM},
     programs::{key, spoken},
@@ -11,29 +10,20 @@ const PLUGIN: &str = "Запускает код из плагина";
 const SENDS: &str = "Отправляет данные в интернет";
 const UNSEEN: &str = "Обращается к адресу, которого заранее не видно";
 
-/// От безобидного к опасному.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
-    /// Только смотрит, вопрос не нужен.
     #[default]
     Free,
-    /// Всё понято и безобидно, как обычная запись файла.
     Known,
-    /// Понятно не всё. Без вопроса — только с урезанными правами.
     Caged,
-    /// С урезанными правами не заработает.
     Outside,
-    /// Непонятно главное, спрашивать всегда.
     Hidden,
-    /// Понятно и опасно, спрашивать всегда.
     Danger,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Closed {
-    /// Переписка и настройки самого приложения.
     Own,
-    /// Профиль браузера.
     Logins,
 }
 
@@ -48,20 +38,14 @@ pub enum Opens {
 #[derive(Clone, Debug, Default)]
 pub struct Verdict {
     pub level: Level,
-    /// Почему нужен вопрос.
     pub why: &'static str,
     pub closed: Option<Closed>,
-    /// Что команда сделает, если это видно целиком. Иначе пусто.
     pub story: String,
-    /// Программы, которым можно поверить до конца задачи.
     pub programs: Vec<String>,
-    /// Кроме этих программ, в команде всё понятно.
     pub clear: bool,
-    /// Запускает программы, а не только команды самого PowerShell.
     pub runs: bool,
     pub alters: bool,
     pub opens: Opens,
-    /// Куда можно писать с урезанными правами.
     pub folders: Vec<PathBuf>,
 }
 
@@ -70,7 +54,6 @@ struct Scale<'a> {
     dir: &'a Path,
     all: Verdict,
     stories: Vec<(Level, String)>,
-    /// Самое важное из того, о чём рассказать нечего.
     silent: Option<Level>,
     writes: Vec<PathBuf>,
     plugin: bool,
@@ -154,7 +137,6 @@ impl Scale<'_> {
         }
     }
 
-    /// Закрытые места: их не открывает даже разрешение.
     fn guard(&mut self, path: &Path) {
         if policy::profile(path) || policy::logins(path) {
             self.all.closed = Some(Closed::Logins);
@@ -174,7 +156,6 @@ impl Scale<'_> {
                 match self.places.read(&whole(spot)) {
                     Risk::Danger(why) => self.tell(Level::Danger, why, full),
                     _ if deep && policy::holds_secrets(&spot.path) => self.tell(Level::Danger, SECRET, full),
-                    // Своя папка из клетки не видна.
                     _ if deep && inside(&real(crate::paths::root()), &spot.path) => self.hush(Level::Caged, ""),
                     Risk::Ask => self.tell(Level::Known, "", short),
                     Risk::Free => (),
@@ -268,7 +249,6 @@ impl Scale<'_> {
         }
     }
 
-    /// Пути, которые передают программе: что она с ними сделает, неизвестно.
     fn words(&mut self, name: &str, args: &[String], dir: Option<&Path>) {
         let dir = dir.unwrap_or(self.dir);
         for text in std::iter::once(name).chain(args.iter().map(String::as_str)) {
@@ -287,7 +267,6 @@ impl Scale<'_> {
         inside(&path, &std::env::temp_dir()) && !inside(&path, &self.places.workspace)
     }
 
-    /// Путь для рассказа: внутри рабочей папки короткий.
     fn shown(&self, spot: &Spot, full: bool) -> String {
         let path = whole(spot);
         let short = path.strip_prefix(&self.places.workspace).ok().filter(|_| !full);
@@ -305,7 +284,6 @@ impl Scale<'_> {
             let told: Vec<_> = self.stories.iter().filter(|(level, _)| *level >= floor).map(|(_, story)| story).collect();
             self.all.story = joined(&told);
         }
-        // Программа, которая только смотрит, рядом с чем-то ещё от него уже не отделена.
         if self.all.runs && self.all.level == Level::Known {
             self.raise(Level::Caged, "");
         }
@@ -347,12 +325,10 @@ fn joined(stories: &[&String]) -> String {
     }
 }
 
-/// Все пути, которые можно разглядеть в произвольном тексте. С `bare` — и просто имена того, что лежит в `dir`.
 pub fn named(text: &str, dir: &Path, bare: bool) -> Vec<PathBuf> {
     let text = expanded(text).replace("$HOME", "~").replace(r"\\", r"\");
     let quote = |c: char| "'\"`«»\n".contains(c);
     let edge = |c: char| c.is_whitespace() || quote(c) || "=(),;|&<>".contains(c);
-    // Путь с пробелами: в кавычках целиком или от буквы диска до конца строки.
     let drives = text.match_indices([':']).filter_map(|(at, _)| {
         let letter = text[..at].chars().next_back().filter(char::is_ascii_alphabetic)?;
         let start = at - letter.len_utf8();
@@ -377,7 +353,6 @@ pub fn named(text: &str, dir: &Path, bare: bool) -> Vec<PathBuf> {
     found
 }
 
-/// Подставляет переменные вида %USERPROFILE%.
 fn expanded(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;

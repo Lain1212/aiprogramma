@@ -1,4 +1,3 @@
-//! Как рассказать о работе помощника. Окно и телефон показывают одно и то же.
 use super::Desk;
 use crate::{
     agent::{State, context, recap},
@@ -8,10 +7,8 @@ use crate::{
 };
 use std::ops::Range;
 
-/// Короткий текст перед действием — это план, а не ответ.
 pub const ASIDE: usize = 500;
 
-/// Шаги законченной задачи, свёрнутые в одну строку.
 pub struct Work {
     pub steps: Range<usize>,
     pub title: String,
@@ -57,15 +54,12 @@ pub fn thoughts(message: &ChatMessage, busy: bool) -> String {
     }
 }
 
-/// Задача, к которой идёт помощник.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Goal {
     pub text: String,
-    /// Пункты плана. `true` — сделано.
     pub points: Vec<(String, bool)>,
     pub steps: usize,
     pub seconds: f32,
-    /// Работа прервалась, продолжить её может `Desk::resume`.
     pub paused: bool,
 }
 
@@ -79,7 +73,6 @@ impl Goal {
     }
 }
 
-/// Цель чата, пока она не достигнута. У простого разговора её нет.
 pub fn goal(desk: &Desk, chat: &ChatThread) -> Option<Goal> {
     let paused = desk.interrupted(&chat.id);
     let plan = recap::plan(&chat.messages);
@@ -99,7 +92,6 @@ pub fn goal(desk: &Desk, chat: &ChatThread) -> Option<Goal> {
     })
 }
 
-/// Чем помощник занят прямо сейчас. Пока печатается ответ, говорить нечего.
 pub fn activity(desk: &Desk) -> Option<String> {
     let agent = &desk.agent;
     let chat = desk.chat(&agent.chat_id)?;
@@ -125,13 +117,11 @@ pub fn activity(desk: &Desk) -> Option<String> {
     })
 }
 
-/// Вызов, на который отвечает это сообщение.
 pub fn call_of(messages: &[ChatMessage], index: usize) -> Option<&ToolCall> {
     let id = &messages[index].tool.as_ref()?.call_id;
     messages[..index].iter().rev().take(20).flat_map(|m| &m.calls).find(|c| c.id == *id)
 }
 
-/// Что вызов поменял в файле.
 pub fn change_of(call: &ToolCall) -> Option<Diff> {
     let arguments: serde_json::Value = serde_json::from_str(&call.arguments).ok()?;
     let text = |key: &str| arguments[key].as_str().unwrap_or_default();

@@ -59,18 +59,13 @@ pub enum Tool {
     Edit { path: PathBuf, old: String, new: String, all: bool },
     List { path: PathBuf, find: String, text: String },
     Move { from: PathBuf, to: PathBuf },
-    /// `forever` — мимо корзины.
     Delete { path: PathBuf, forever: bool },
-    /// Вернуть файлы, какими они были до задачи. Какой, решает `undo::aim`.
     Undo { task: i64, about: String, files: String },
-    /// Предложить файл телефону.
     Hand { path: PathBuf },
     Remember { note: String },
-    /// Найти в прошлых чатах или дочитать найденное.
     Recall { query: String, number: Option<usize> },
     Schedule(Step),
     Open { name: String },
-    /// Открыть файл или папку, как двойным щелчком.
     Show { path: PathBuf },
     Site { url: String },
     Search { query: String },
@@ -78,7 +73,6 @@ pub enum Tool {
     Play { query: String, latest: bool },
     Helpers { tasks: Vec<String> },
     Skill { name: String },
-    /// Сохранить навык. Проверенные вызовы добавляет `lesson::compose`.
     Learn(Box<Lesson>),
     Plan(Plan),
     Window { name: String, order: Arrange },
@@ -424,7 +418,6 @@ impl<'de> Deserialize<'de> for Tasks {
     }
 }
 
-/// Шаги приходят и текстом, и списком.
 #[derive(Default)]
 struct Steps(String);
 
@@ -499,7 +492,6 @@ struct Args {
     at: String,
     repeat: String,
     every_minutes: Num,
-    /// Раньше поле называлось then.
     #[serde(alias = "then")]
     pc_after: String,
     id: Num,
@@ -555,7 +547,6 @@ fn browse(a: Args) -> Result<Action> {
 
 pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
     let raw = if call.arguments.trim().is_empty() { "{}" } else { &call.arguments };
-    // Через Value повтор одного поля не считается ошибкой.
     let a: Args = serde_json::from_str::<Value>(raw).and_then(serde_json::from_value).map_err(|e| anyhow!("Ошибка в аргументах: {e}"))?;
     let path = |s: &str| files::resolve(s, workspace);
     let window = || Ok::<_, anyhow::Error>(a.window_id.get::<u64>("window_id")?.unwrap_or(0));
@@ -716,7 +707,6 @@ fn opening(name: &str, aim: &str, workspace: &Path) -> Result<Tool> {
     let quoted = |text: &str| format!("'{}'", platform::quoted(text));
     let start = |command: String| Tool::Command { command, dir: workspace.to_owned(), seconds: 30 };
     Ok(match app.filter(|app| *app != "explorer") {
-        // Запуск программы — это команда, и решает о нём судья.
         _ if judge::runs(&path) => start(format!("Start-Process {}", quoted(&path.display().to_string()))),
         Some(app) => {
             let given = quoted(&format!("\"{}\"", path.display()));
@@ -772,7 +762,6 @@ impl Tool {
 
     pub fn risk(&self, places: &Places) -> Risk {
         match self {
-            // Команду сначала разбирает судья.
             Self::Command { .. } => Risk::Ask,
             Self::Read { path, .. } | Self::List { path, .. } | Self::Hand { path } | Self::Show { path } => {
                 places.read(path)
@@ -1005,7 +994,6 @@ fn open(name: &str, cancel: &AtomicBool) -> Result<Output> {
 fn show(path: &Path, cancel: &AtomicBool) -> Result<Output> {
     ensure!(path.exists(), files::absent("Нет", path));
     platform::show(path)?;
-    // Программы часто пишут в заголовке имя без расширения.
     let name = if path.is_dir() { path.file_name() } else { path.file_stem() };
     let name = name.map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
     Ok(match computer::appeared(name.trim_end_matches(['\\', '/']), cancel)? {
@@ -1136,7 +1124,6 @@ mod tests {
                     _ => json!("текст"),
                 };
             }
-            // Нужно хотя бы одно: программа или файл. Обязательным нельзя назвать ни то ни другое.
             if name == "open_app" {
                 assert!(get(name, args.clone()).is_err());
                 args["name"] = json!("текст");

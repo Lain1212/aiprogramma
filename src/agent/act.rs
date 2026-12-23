@@ -27,16 +27,13 @@ use std::{
     thread,
 };
 
-/// Столько вызовов в одном ходе. Ход побольше не ужать, когда место в памяти модели кончается.
 pub(super) const PORTION: usize = 16;
-/// Столько пропущенных вызовов называется по одному.
 const SHOWN: usize = 12;
 const FAILED: &str = "Не выполнялось: предыдущий шаг не удался.";
 pub(super) const PRIVATE: &str = "Это служебная папка приложения: переписка, настройки, журнал. Ответа на задачу там нет, а всё важное из разговора у тебя уже есть";
 pub(super) const LOGINS: &str = "Профиль браузера закрыт: в нём пароли и входы пользователя. Не читай его, не копируй и не запускай браузер заново";
 const ROBOT: &str = "Проверку «я не робот» проходит только пользователь. Попроси его сделать это в окне браузера и остановись";
 
-/// Действия: спросить разрешение, выполнить и рассказать модели, что вышло.
 impl Agent {
     pub(super) fn next(&mut self, chat: &mut ChatThread, env: &Env) {
         if self.heed(chat, env) {
@@ -116,7 +113,6 @@ impl Agent {
         self.generate(chat, env);
     }
 
-    /// Следующий вызов. Остаток длинного ответа идёт новым ходом, модель для этого не спрашивают.
     fn upcoming(&mut self, chat: &mut ChatThread) -> Option<ToolCall> {
         if self.turn.queue.is_empty() && !self.turn.later.is_empty() {
             chat.push(ChatMessage::new(Role::Assistant, ""));
@@ -125,7 +121,6 @@ impl Agent {
         self.turn.queue.front().cloned()
     }
 
-    /// Записывает в последнее сообщение вызовы, которые пойдут этим ходом.
     pub(super) fn deal(&mut self, chat: &mut ChatThread) {
         let Some(last) = chat.messages.last_mut() else { return };
         let count = self.turn.later.len().min(PORTION);
@@ -133,7 +128,6 @@ impl Agent {
         self.turn.queue = last.calls.clone().into();
     }
 
-    /// Вызов отклонён без вопроса. Истина — таких слишком много, и дальше задача уже идёт иначе.
     pub(super) fn rejected(&mut self, chat: &mut ChatThread, env: &Env, title: &str, error: &Error) -> bool {
         self.turn.halt = Some(FAILED);
         self.turn.bad += 1;
@@ -392,7 +386,6 @@ impl Agent {
         self.turn.smooth = seen.verified;
         let whole_screen = matches!(action, DesktopAction::Screenshot { window_id: None });
         let image = seen.image.and_then(|bytes| {
-            // По точкам снимка окна модель кликает, его размер менять нельзя.
             if whole_screen { crate::images::shrink(&bytes).ok() } else { Some(bytes) }
         });
         if seen.window.is_some() || !action.read_only() {
@@ -459,7 +452,6 @@ impl Agent {
         }
         let useful = fruitful && !self.turn.watch.old();
         self.record(chat, env, &title, output, false);
-        // Если страница сменилась, та же кнопка на ней уже другая.
         let moved = acted && self.turn.halt.is_some();
         let looked = !moved && nature != Nature::Changes;
         let needed = self.pressed(&call, &title, &said, acted && changed && !moved, looked);
@@ -479,7 +471,6 @@ impl Agent {
         }
     }
 
-    /// Осмотр сразу после подтверждённого действия — лишняя проверка, долго думать над ней незачем.
     fn reassure(&mut self, output: &mut Output) {
         let checks = self.turn.queue.front().is_some_and(|call| {
             let page = call.name == kinds::BROWSER && call.arguments.contains("\"look\"");
@@ -494,7 +485,6 @@ impl Agent {
         self.turn.proven = self.turn.smooth && !checks;
     }
 
-    /// Сравнивает долгие поиски с задачей. `true` — этот путь исчерпан.
     fn advise(
         &mut self,
         chat: &ChatThread,
@@ -524,7 +514,6 @@ impl Agent {
         let mut message = ChatMessage::new(Role::Tool, out.text);
         message.looked = out.looked;
         let vision = self.host.ready().is_some_and(|r| r.vision);
-        // Снимок окна нужен модели, а картинку от сервера просил показать пользователь.
         if let Some(bytes) = out.image.filter(|_| vision || foreign::named(&call.name))
             && let Ok(name) = env.store.save_image(&bytes)
         {
@@ -563,7 +552,6 @@ impl Agent {
     }
 }
 
-/// Инструмент и то, к чему он относится: «write_file C:\Отчёт.txt».
 fn aimed(call: &ToolCall) -> String {
     const MAIN: [&str; 9] = ["path", "from", "command", "url", "query", "name", "what", "text", "key"];
     let given: Value = serde_json::from_str(&call.arguments).unwrap_or_default();
@@ -582,7 +570,6 @@ pub(super) fn given(messages: &[ChatMessage], url: &str) -> bool {
     sources.rev().any(|m| crate::web::mentioned(url, &m.content) && !retold(m))
 }
 
-/// Узнаёт о том, что модель не назвала сама, чтобы в вопросе было видно, что произойдёт.
 fn prepared(tool: Tool, env: &Env, chat: &ChatThread) -> Result<Tool> {
     match tool {
         Tool::Undo { .. } => undo::latest(chat, env),
@@ -591,7 +578,6 @@ fn prepared(tool: Tool, env: &Env, chat: &ChatThread) -> Result<Tool> {
     }
 }
 
-/// Что выключено в настройках и куда модели нельзя, решается здесь, а не в самих инструментах.
 fn permitted(tool: &Tool, env: &Env, chat: &ChatThread) -> Result<()> {
     let settings = env.settings;
     let looks = matches!(tool, Tool::Search { .. } | Tool::Page { .. });

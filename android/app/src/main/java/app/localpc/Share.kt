@@ -5,15 +5,12 @@ import android.content.Intent
 import android.net.Uri
 import androidx.core.content.IntentCompat
 
-/** То, чем поделились из другого приложения. [lost] — что из присланного взять не вышло. */
 data class Shared(val text: String, val files: List<Uri>, val lost: String? = null)
 
 private const val LONGEST = 90_000
 
-/** Читает «Поделиться». Прислать его может любое приложение, поэтому здесь ничему не верят на слово. */
 fun Intent.shared(context: Context): Shared? {
     if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return null
-    // Из списка недавних приходит то, что уже приносили.
     if (flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
     val text = attempt { getCharSequenceExtra(Intent.EXTRA_TEXT) }
         ?: attempt { getCharSequenceArrayListExtra(Intent.EXTRA_TEXT) }?.joinToString("\n")
@@ -33,7 +30,6 @@ fun Intent.shared(context: Context): Shared? {
     return Shared(words.take(LONGEST), files, lost)
 }
 
-/** Файл чужой, и доступ к нему дал тот, кто делится. Иначе нас могли бы попросить отдать свои же файлы. */
 internal fun Uri.foreign(own: String): Boolean {
     val owner = authority?.substringAfterLast('@').orEmpty()
     return scheme == "content" && owner.isNotEmpty() && owner != own && !owner.startsWith("$own.")

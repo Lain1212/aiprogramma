@@ -1,4 +1,3 @@
-//! Принимает телефоны и отвечает им. Чаты он не трогает: просит об этом окно.
 use super::{
     Call, Shared,
     http::{self, Request, Stream},
@@ -71,7 +70,6 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        // Поток ждёт следующего гостя: пусть дождётся и увидит, что пора закрываться.
         let _ = TcpStream::connect_timeout(
             &(Ipv4Addr::LOCALHOST, self.port).into(),
             Duration::from_millis(300),
@@ -88,7 +86,6 @@ fn welcome(stream: TcpStream, shared: &Shared, stop: &AtomicBool) -> Result<()> 
     let mut rest = Vec::new();
     loop {
         let Some(request) = http::read(&mut stream, &mut rest)? else { return Ok(()) };
-        // Пока ждали просьбу, доступ могли выключить.
         if stop.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -99,7 +96,6 @@ fn welcome(stream: TcpStream, shared: &Shared, stop: &AtomicBool) -> Result<()> 
             let whole = kept.is_ok();
             reply(&mut stream, kept)?;
             if !whole {
-                // Остаток файла мог застрять в соединении.
                 return Ok(());
             }
             continue;
@@ -150,7 +146,6 @@ fn pair(shared: &Shared, body: &[u8]) -> Result<Welcome> {
     Ok(Welcome { key, pc: shared.name.clone() })
 }
 
-/// Принимает файл сразу на диск: в памяти ему не место.
 fn take<S: Read + Write>(
     stream: &mut S,
     rest: &mut Vec<u8>,
@@ -169,7 +164,6 @@ fn take<S: Read + Write>(
 
 type Body = Box<dyn Read>;
 
-/// То, что телефон забирает целиком: картинка, снимок экрана или предложенный файл.
 fn thing(shared: &Shared, path: &str) -> Result<(&'static str, u64, Body)> {
     if let Some(id) = path.strip_prefix("/parcel/") {
         let path = shared.ask(|back| Call::Parcel(id.to_owned(), back))?;
@@ -216,11 +210,9 @@ fn answer(shared: &Shared, request: &Request, body: &[u8]) -> Result<Value> {
     Ok(done?)
 }
 
-/// Пока жив, окно готовит для телефона этот чат.
 struct Watch<'a> {
     shared: &'a Shared,
     chat: String,
-    /// Приложение на экране, а не слушает из кармана.
     open: bool,
 }
 

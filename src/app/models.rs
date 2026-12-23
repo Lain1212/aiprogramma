@@ -230,7 +230,6 @@ impl App {
         }
     }
 
-    /// Файлы, которые пользователь показал сам. Диск с ними могли отключить, поэтому список не чистится сам.
     fn own_models(&mut self, hub: &mut Hub, ui: &mut Ui) {
         for path in hub.desk.settings.models.clone() {
             ui.horizontal(|ui| {

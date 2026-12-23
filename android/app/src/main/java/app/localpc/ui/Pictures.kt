@@ -49,7 +49,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Картинка из чата. Хранится на компьютере, телефон берёт её по имени. */
 @Composable
 fun Picture(session: Session, name: String, side: Dp, modifier: Modifier = Modifier, open: (String) -> Unit) {
     val picture by produceState<Bitmap?>(null, name) { value = session.picture(name) }
@@ -72,7 +71,6 @@ fun PictureViewer(session: Session, name: String, close: () -> Unit) {
     Dark(close) { picture?.let { Zoomed(it, close) } ?: Singularity(44.dp, Modifier.align(Alignment.Center)) }
 }
 
-/** Экран компьютера. Обновляется сам, пока открыт. */
 @Composable
 fun ScreenViewer(session: Session, ask: (ByteArray) -> Unit, close: () -> Unit) {
     var bytes by remember { mutableStateOf<ByteArray?>(null) }
@@ -115,7 +113,6 @@ private fun Dark(close: () -> Unit, content: @Composable BoxScope.() -> Unit) {
     }
 }
 
-/** Два пальца приближают, двойное касание приближает и возвращает. */
 @Composable
 private fun Zoomed(picture: Bitmap, tap: (() -> Unit)?) {
     var scale by remember { mutableFloatStateOf(1f) }

@@ -67,13 +67,10 @@ import app.localpc.data.weigh
 
 private val CARD = RoundedCornerShape(14.dp)
 
-/** Только то, что можно прочитать как файл: заметки и таблицы из облака так не отдаются. */
 class PickFiles : OpenMultipleDocuments() {
     override fun createIntent(context: Context, input: Array<String>): Intent =
         super.createIntent(context, input).addCategory(Intent.CATEGORY_OPENABLE)
 }
-
-// Что приложено к сообщению
 
 @Composable
 fun Luggage(draft: Draft, modern: Boolean) {
@@ -133,7 +130,6 @@ private fun Photo(item: Cargo, draft: Draft) {
 private fun BoxScope.Veil(modifier: Modifier = Modifier, content: @Composable () -> Unit) =
     Box(modifier.matchParentSize().background(Color.Black.copy(alpha = .45f)), contentAlignment = Alignment.Center) { content() }
 
-/** Какая часть пройдена. Пока это неизвестно, кольцо просто крутится. */
 @Composable
 private fun Ring(part: Float?) {
     if (part == null) return Singularity(26.dp)
@@ -196,8 +192,6 @@ private fun Bar(part: Float, modifier: Modifier = Modifier) {
         Box(Modifier.fillMaxWidth(part).fillMaxHeight().background(shades.accent))
     }
 }
-
-// Что предлагает компьютер
 
 @Composable
 fun ParcelCards(session: Session, view: View) {
@@ -312,16 +306,12 @@ private fun Context.share(uri: Uri, name: String) {
         .putExtra(Intent.EXTRA_STREAM, uri)
         .putExtra(Intent.EXTRA_TITLE, name)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    // Себе отправлять незачем: файл и так с этого компьютера.
     val own = arrayOf(ComponentName(this, MainActivity::class.java))
     startActivity(Intent.createChooser(send, null).putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, own))
 }
 
-// Файлы в отправленных сообщениях
-
 private val PATH = Regex("^\"((?:[A-Za-z]:|/|\\\\\\\\).*[/\\\\]([^/\\\\]+))\"$")
 
-/** Отделяет от слов файлы, которые компьютер дописал в конец сообщения. */
 internal fun parted(text: String): Pair<String, List<String>> {
     val lines = text.lines()
     val files = lines.takeLastWhile { PATH.matches(it) }
@@ -340,11 +330,8 @@ fun Enclosed(name: String) {
     }
 }
 
-// «Поделиться» из других приложений
-
 private val LINK = Regex("https?://\\S+")
 
-/** Что с присланным обычно делают. Дальше решает помощник. */
 internal fun ideas(draft: Draft, modern: Boolean): List<Pair<String, String>> = buildList {
     val text = draft.text.text
     when {
@@ -368,7 +355,6 @@ internal fun ideas(draft: Draft, modern: Boolean): List<Pair<String, String>> = 
 
 private const val DESK = "На рабочий стол"
 
-/** Куда отправить присланное и что с ним сделать. Одно нажатие, и оно на компьютере. */
 @Composable
 fun Gift(session: Session, view: View, draft: Draft) {
     if (!draft.shared || draft.empty || draft.leaving || view.sending) return

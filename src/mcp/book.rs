@@ -1,5 +1,3 @@
-//! Что лежит на диске: `servers.json` с настройками и рядом список инструментов,
-//! чтобы не запускать серверы ради него.
 use super::{
     client::Era,
     config::{Config, clean, unfold},
@@ -20,18 +18,15 @@ const CACHE: &str = "server-tools.json";
 const SERVERS: &str = "mcpServers";
 const PLUGINS: &str = "plugins";
 
-/// Что пользователь решил о сервере из плагина. Сами настройки остаются в плагине.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Grant {
     pub on: bool,
     pub trusted: bool,
     pub off: BTreeSet<String>,
-    /// Какую именно команду он разрешил. Другую нужно разрешать заново.
     pub print: String,
 }
 
-/// Что сервер рассказал о себе в прошлый раз.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Known {
     pub era: Era,
@@ -42,7 +37,6 @@ pub struct Known {
 pub struct Book {
     pub own: BTreeMap<String, Config>,
     pub grants: BTreeMap<String, Grant>,
-    /// Почему файл не читается. Пока это так, поверх него ничего не пишем.
     pub broken: Option<String>,
     rest: Map<String, Value>,
     place: PathBuf,
@@ -56,7 +50,6 @@ impl Book {
         book
     }
 
-    /// Файл можно править руками. `true`, если в нём что-то новое.
     pub fn reread(&mut self) -> bool {
         let seen = fs::metadata(&self.place).and_then(|meta| meta.modified()).ok();
         if seen == self.seen {
@@ -88,7 +81,6 @@ impl Book {
             own.insert(name.clone(), Config::read(value).with_context(|| format!("Сервер {name}"))?);
         }
         if rest.remove(SERVERS).is_none() {
-            // Целиком вставленный чужой кусок без mcpServers: дальше он будет храниться в общем виде.
             rest.clear();
         }
         self.grants = grants.context("Раздел plugins")?.unwrap_or_default();
@@ -96,7 +88,6 @@ impl Book {
         Ok(())
     }
 
-    /// Испорченный файл человек ещё может поправить, затирать его нельзя.
     pub fn whole(&self) -> Result<()> {
         ensure!(self.broken.is_none(), "{}", self.broken.as_deref().unwrap_or_default());
         Ok(())
@@ -120,7 +111,6 @@ impl Book {
         serde_json::from_slice(&bytes).unwrap_or_default()
     }
 
-    /// Неудача не страшна: список просто спросят у серверов ещё раз.
     pub fn remember(&self, known: &BTreeMap<String, Known>) {
         if let Ok(bytes) = serde_json::to_vec(known) {
             let _ = write_atomic(&self.place.with_file_name(CACHE), &bytes);

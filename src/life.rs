@@ -1,4 +1,3 @@
-//! Жизнь программы: помощник работает всё время, а окно приходит и уходит.
 use crate::{
     app,
     front::{Front, Wish},
@@ -38,7 +37,6 @@ pub fn run() -> Result<()> {
     shown
 }
 
-/// Открывает окно, когда его просят. Заканчивается вместе с программой.
 fn show(hub: &Shared, bell: &Bell, front: &Front, mut small: bool) -> Result<()> {
     let trouble = |e: eframe::Error| anyhow::anyhow!("Окно не открылось: {e}");
     loop {
@@ -107,16 +105,13 @@ mod tests {
 
     fn find(title: &str) -> HWND {
         let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
-        // SAFETY: строка завершена нулём.
         unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) }
     }
 
     fn close() {
-        // SAFETY: сообщение уходит в окно этой проверки.
         unsafe { PostMessageW(find(presence::TITLE), WM_CLOSE, 0, 0) };
     }
 
-    /// Закрывает программу, чем бы ни кончилась проверка: иначе главный поток ждал бы вечно.
     struct Leave(Front);
 
     impl Drop for Leave {

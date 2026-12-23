@@ -3,15 +3,12 @@ use std::{
     time::Duration,
 };
 
-/// Звонок, на который просыпается помощник.
 #[derive(Clone, Default)]
 pub struct Bell(Arc<(Mutex<Rung>, Condvar)>);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rung {
-    /// Нужно посмотреть, что нового.
     pub look: bool,
-    /// Что-то точно произошло: это должно быть видно в окне.
     pub news: bool,
     pub over: bool,
 }
@@ -26,12 +23,10 @@ impl Bell {
         self.0.1.notify_all();
     }
 
-    /// Снаружи пришло новое: ответ модели, звук, телефон, загрузка.
     pub fn ring(&self) {
         self.change(|rung| (rung.look, rung.news) = (true, true));
     }
 
-    /// Окно могло что-то поменять. Само оно это уже видит.
     pub fn nudge(&self) {
         self.change(|rung| rung.look = true);
     }

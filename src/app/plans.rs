@@ -92,7 +92,6 @@ impl App {
         section(ui, "Когда компьютер включается", "", |ui| self.autostart_switch(hub, ui));
     }
 
-    /// Напоминания поверх любой страницы.
     pub(super) fn cards(&mut self, hub: &mut Hub, ctx: &egui::Context) {
         if hub.plans.cards.is_empty() && hub.plans.leaving.is_none() {
             return;

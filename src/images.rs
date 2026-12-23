@@ -37,7 +37,6 @@ pub fn from_rgba(width: usize, height: usize, rgba: Vec<u8>) -> Result<Vec<u8>> 
     shrink(&out.into_inner())
 }
 
-/// Снимок для телефона: размер важнее точности.
 pub fn photo(width: u32, height: u32, rgba: Vec<u8>) -> Result<Vec<u8>> {
     let picture = image::RgbaImage::from_raw(width, height, rgba).context("Повреждён снимок")?;
     let mut picture = image::DynamicImage::from(picture);

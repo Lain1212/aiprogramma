@@ -62,12 +62,9 @@ pub struct Output {
     pub image: Option<Vec<u8>>,
     pub failed: bool,
     pub observation: bool,
-    /// Действие подтверждено, разбирать в ответе нечего.
     pub settled: bool,
-    /// Команда ничего не меняла.
     pub looked: bool,
     pub changed: bool,
-    /// Это ещё не ответ: сначала агент решает, что делать дальше.
     pub aside: Option<Aside>,
 }
 
@@ -83,20 +80,17 @@ impl Output {
 
 #[derive(Clone, Debug)]
 pub struct Question {
-    /// Чтобы ответ на прошлый вопрос не разрешил следующее действие.
     pub id: u64,
     pub title: String,
     pub detail: String,
     pub danger: Option<&'static str>,
     pub window: bool,
     tool: Tool,
-    /// Заголовок рассказывает, что сделает команда, а не повторяет её.
     told: bool,
     replaces: bool,
 }
 
 impl Question {
-    /// Где и что поменяется: место, было, станет.
     pub fn change(&self) -> Option<(String, Cow<'_, str>, Cow<'_, str>)> {
         match &self.tool {
             Tool::Edit { path, old, new, .. } => {
@@ -157,10 +151,8 @@ pub struct Env<'a> {
     pub settings: &'a AppSettings,
     pub store: &'a AppStore,
     pub skills: &'a [Skill],
-    /// Навыки, о которых этому чату сказано в самом начале. Посреди разговора список не меняется.
     pub listed: &'a [Skill],
     pub project: Option<&'a Project>,
-    /// Остальные чаты: в них можно искать прошлые разговоры.
     pub others: [&'a [ChatThread]; 3],
 }
 
@@ -184,9 +176,7 @@ struct Turn {
     repeats: HashMap<u64, usize>,
     errors: HashMap<String, usize>,
     queue: VecDeque<ToolCall>,
-    /// Вызовы из того же ответа, которым не хватило места в этом ходе.
     later: VecDeque<ToolCall>,
-    /// Вызов, на котором ответ оборвался.
     torn: Option<String>,
     snapshot: Option<String>,
     target: String,
@@ -202,9 +192,7 @@ struct Turn {
     thinking: Option<Instant>,
     started: Option<Instant>,
     trail: Trail,
-    /// Модель в этой задаче не участвует: ответ — это итог последнего действия.
     alone: bool,
-    /// Движок упал, и об этом ещё не сказано в чате.
     fell: bool,
 }
 
@@ -234,7 +222,6 @@ pub struct Agent {
     pub servers: Servers,
     offer: Arc<Offer>,
     pub stopped: bool,
-    /// Появился новый навык: стол должен его подключить.
     pub learned: bool,
     questions: u64,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -281,7 +268,6 @@ impl Agent {
         matches!(self.state, State::Idle)
     }
 
-    /// До конца этой задачи обычные действия не требуют вопросов.
     pub fn trust(&mut self) {
         self.turn.granted = true;
     }
@@ -295,7 +281,6 @@ impl Agent {
         self.warmed = None;
     }
 
-    /// Берётся за последнее сообщение чата или продолжает работу, которую прервали.
     pub fn begin(&mut self, chat: &mut ChatThread, env: &Env) {
         self.chat_id = chat.id.clone();
         self.stopped = false;
@@ -325,7 +310,6 @@ impl Agent {
         self.generate(chat, env);
     }
 
-    /// Список чужих инструментов меняется только между задачами: иначе модель перечитывала бы разговор заново.
     fn survey(&mut self) {
         self.servers.tend();
         let offer = self.servers.offer();
@@ -343,7 +327,6 @@ impl Agent {
         self.record(chat, env, &tool.title(), taught(env.skills, &skill.name), false);
     }
 
-    /// Вызов, который за модель сделало приложение.
     fn pose(&mut self, chat: &mut ChatThread, name: &str, arguments: String) {
         let id = uuid::Uuid::new_v4().to_string();
         let call = ToolCall { id, name: name.into(), arguments };

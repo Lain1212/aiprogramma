@@ -23,7 +23,6 @@ private const val BEACON = 47821
 private const val CALL = "localpc?"
 private const val REPLY = "localpc!"
 
-/** Ищет компьютер в домашней сети: по прежним адресам и криком «отзовись». */
 class Finder(context: Context) {
     private val networks = context.getSystemService(ConnectivityManager::class.java)
 
@@ -32,7 +31,6 @@ class Finder(context: Context) {
         networks.getNetworkCapabilities(network)?.let { network to it }
     }
 
-    /** Домашняя сеть напрямую, мимо VPN, а затем как получится. */
     private fun ways(): List<Network?> {
         val home = all().filter { (_, able) ->
             !able.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
@@ -48,14 +46,11 @@ class Finder(context: Context) {
     val wifi: Boolean
         get() = ways().size > 1
 
-    /** Без Wi-Fi домашней сети нет, долго искать незачем. */
     suspend fun find(computer: Computer, patience: Long? = null): Line? =
         race(computer.hosts, computer.port, computer.print, computer.key, patience ?: if (wifi) 6_000 else 2_500)
 
-    /** Человек рядом и ждёт, а Windows как раз может спрашивать его про доступ к сети. */
     suspend fun find(invite: Invite): Line? = race(invite.hosts, invite.port, invite.print, "", 15_000)
 
-    /** Пробует всё сразу, пока кто-нибудь не ответит. */
     private suspend fun race(hosts: List<String>, port: Int, print: String, key: String, patience: Long): Line? {
         val ways = ways()
         val clients = ways.associateWith { client(print, it?.socketFactory) }
@@ -92,9 +87,7 @@ class Finder(context: Context) {
                         for (target in targets(way)) {
                             try {
                                 socket.send(DatagramPacket(call, call.size, target, BEACON))
-                            } catch (_: IOException) {
-                                // Не всякая сеть пускает широковещательный запрос.
-                            }
+                            } catch (_: IOException) {}
                         }
                         val packet = DatagramPacket(ByteArray(64), 64)
                         try {
@@ -110,9 +103,7 @@ class Finder(context: Context) {
                         }
                     }
                 }
-            } catch (_: IOException) {
-                // В этой сети кричать нельзя, остаются прежние адреса.
-            }
+            } catch (_: IOException) {}
         }
 
     private fun targets(way: Network?): List<InetAddress> {

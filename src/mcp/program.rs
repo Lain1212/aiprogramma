@@ -1,4 +1,3 @@
-//! Как найти и запустить программу сервера. `npx` и похожие — это `.cmd`, их ищут так же, как сама Windows.
 use anyhow::{Context, Result, bail};
 use std::{
     ffi::{OsStr, OsString},
@@ -8,7 +7,6 @@ use std::{
 
 const WINDOWS: [&str; 4] = ["com", "exe", "bat", "cmd"];
 
-/// Полный путь к программе. С полным путём Rust сам безопасно передаёт аргументы файлам `.cmd`.
 pub fn find(name: &str, path: &OsStr, endings: &[&str]) -> Option<PathBuf> {
     let own = Path::new(name);
     let ending = own.extension().map(|x| x.to_string_lossy().to_lowercase());
@@ -35,7 +33,6 @@ pub fn command(name: &str, args: &[String]) -> Result<Command> {
     Ok(command)
 }
 
-/// В инструкциях для Windows пишут `cmd /c npx …`. Обёртка не нужна и мешает понять, чего не хватает.
 fn unwrap<'a>(name: &'a str, args: &'a [String]) -> (&'a str, &'a [String]) {
     let shell = Path::new(name).file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case("cmd"));
     match args {
@@ -65,7 +62,6 @@ fn missing(name: &str) -> String {
     format!("На компьютере нет {what}, а сервер запускается через {name}. Установите {what} с сайта {from} и включите сервер ещё раз")
 }
 
-/// Ставит на место `${ИМЯ}`, `${ИМЯ:-запасное}` и `${env:ИМЯ}`.
 pub fn fill(text: &str, own: &dyn Fn(&str) -> Option<OsString>) -> Result<String> {
     let mut parts = text.split("${");
     let mut out = parts.next().unwrap_or_default().to_owned();
@@ -98,7 +94,6 @@ mod tests {
             fs::write(file, "").unwrap();
         }
         let path = std::env::join_paths([&first, &second]).unwrap();
-        // Файл без расширения рядом с npx.cmd — это скрипт для Linux, Windows его не запустит.
         assert_eq!(find("npx", &path, &WINDOWS), Some(second.join("npx.cmd")));
         assert_eq!(find("npx.cmd", &path, &WINDOWS), Some(second.join("npx.cmd")));
         assert_eq!(find("npx", &path, &[]), Some(first.join("npx")));

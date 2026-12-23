@@ -68,7 +68,6 @@ impl App {
                 }
             });
         });
-        // Промах мимо окна не должен стирать написанное.
         let blank = Project { id: project.id.clone(), ..Project::blank() };
         let same = project == blank || hub.desk.projects.contains(&project);
         let missed = modal.backdrop_response.clicked() && !same;

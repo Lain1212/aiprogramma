@@ -145,7 +145,6 @@ fn verify_signature(path: &Path, unsigned_pin: bool) -> Result<()> {
         ..Default::default()
     };
     let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-    // SAFETY: the UTF-16 path and both input structs outlive the synchronous call.
     let result =
         unsafe { WinVerifyTrust(std::ptr::null_mut(), &mut action, (&raw mut trust).cast()) };
     ensure!(

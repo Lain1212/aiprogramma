@@ -1,4 +1,3 @@
-//! Клетка: команда с урезанными правами. Пишет только в открытые ей папки, потомки выйти не могут.
 mod label;
 #[cfg(windows)]
 mod windows;
@@ -21,12 +20,10 @@ pub use system::Process;
 const MANY: usize = 50_000;
 const THREADS: usize = 4;
 
-/// Папки, на которых сейчас стоят отметки клетки.
 static OPEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static MARKED: AtomicBool = AtomicBool::new(false);
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 
-/// Открытые папки. Пока жива, другая команда в клетку не войдёт.
 pub struct Cage {
     open: MutexGuard<'static, Vec<PathBuf>>,
     token: system::Token,
@@ -36,12 +33,10 @@ fn journal() -> PathBuf {
     crate::paths::data().join("cage.json")
 }
 
-/// Временная папка команд в клетке.
 pub fn temp() -> PathBuf {
     std::env::temp_dir().join("LocalPC-Agent")
 }
 
-/// Готовит клетку, из которой можно писать только в `folders`, временную папку и кэши программ.
 pub fn enter(folders: &[PathBuf]) -> Result<Cage> {
     if let Some(drive) = system::unguarded() {
         bail!("подключён диск {drive}, на котором Windows не проверяет права");
@@ -75,7 +70,6 @@ impl Cage {
 }
 
 impl Drop for Cage {
-    /// Программа с отметкой клетки и запущенная вручную работала бы с урезанными правами.
     fn drop(&mut self) {
         let Ok(user) = system::user() else { return };
         for folder in self.open.iter() {
@@ -89,7 +83,6 @@ fn program(file: &Path) -> bool {
     file.extension().is_some_and(|kind| ["exe", "com", "scr"].iter().any(|one| kind.eq_ignore_ascii_case(one)))
 }
 
-/// Снимает все отметки. Вызывается, когда помощник закончил.
 pub fn close() {
     if !MARKED.swap(false, Ordering::AcqRel) {
         return;
@@ -102,7 +95,6 @@ pub fn close() {
     });
 }
 
-/// Убирает отметки, оставшиеся после сбоя или выключения.
 pub fn recover() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -135,7 +127,6 @@ fn remember(open: &[PathBuf]) {
     }
 }
 
-/// Переписку и настройки приложения из клетки не видно. Папка закрывается первой: новые файлы в ней закрыты сразу.
 fn hide() -> Result<()> {
     if HIDDEN.load(Ordering::Acquire) {
         return Ok(());
@@ -148,7 +139,6 @@ fn hide() -> Result<()> {
     Ok(())
 }
 
-/// Проверяет, что папку можно открыть целиком и это не затронет лишнего.
 fn suitable(folder: &Path) -> Result<PathBuf> {
     let real = folder.canonicalize().with_context(|| format!("нет папки {}", folder.display()))?;
     let text = real.to_string_lossy();
@@ -164,7 +154,6 @@ fn suitable(folder: &Path) -> Result<PathBuf> {
     Ok(plain)
 }
 
-/// Всё, что лежит в папке, кроме ссылок, самого приложения и мест, откуда программы запускаются сами.
 fn files(folder: &Path, most: usize) -> Option<Vec<PathBuf>> {
     let root = crate::paths::root().canonicalize().unwrap_or_default();
     let own = |path: &Path| path.file_name() == root.file_name() && path.canonicalize().is_ok_and(|path| path == root);
@@ -199,7 +188,6 @@ fn each(files: &[PathBuf], work: impl Fn(&Path) + Sync) {
     });
 }
 
-/// Свои кэши: общие лежат в профиле пользователя, а туда из клетки не записать.
 fn variables() -> Vec<(OsString, OsString)> {
     let (cage, temp) = (crate::paths::cage(), temp());
     let caches = [
@@ -217,7 +205,6 @@ fn variables() -> Vec<(OsString, OsString)> {
         ("GOPATH", "go"),
         ("GRADLE_USER_HOME", "gradle"),
     ];
-    // Сервер сборки после команды не остаётся: клетка закрывается вместе с ней.
     let words = [("MSBUILDDISABLENODEREUSE", "1"), ("DOTNET_ADD_GLOBAL_TOOLS_TO_PATH", "false")];
     caches
         .into_iter()
@@ -227,7 +214,6 @@ fn variables() -> Vec<(OsString, OsString)> {
         .collect()
 }
 
-/// Строка вывода, из которой видно, что команде не дали что-то сделать.
 pub fn refusal(text: &str) -> Option<String> {
     let system = std::io::Error::from_raw_os_error(5).to_string();
     let system = system.split(" (").next().unwrap_or("").trim_end_matches('.').to_lowercase();
@@ -251,7 +237,6 @@ pub fn refusal(text: &str) -> Option<String> {
     Some(crate::text::clip(line.trim(), 300))
 }
 
-/// Вне Windows клетки нет: команда идёт только с разрешения.
 #[cfg(not(windows))]
 mod system {
     use super::*;

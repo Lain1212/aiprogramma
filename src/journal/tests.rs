@@ -74,7 +74,6 @@ fn a_task_goes_back_as_a_whole() {
     assert_eq!((d.text("a.txt"), d.text("c.txt")), ("раз".into(), "другая задача".into()));
     assert!(!d.at("новая").exists(), "папки, созданные заодно, тоже исчезают");
 
-    // После перезапуска помнится и то, что вернули, и то, что ещё можно вернуть.
     let again = Journal::new(d.dir.join("undo"));
     let outlook = again.outlook("чат", 1).unwrap();
     assert!(outlook.done && outlook.files.is_empty() && outlook.about == "просьба");
@@ -145,7 +144,6 @@ fn a_crash_between_the_copy_and_the_change_loses_nothing() {
     fs::write(d.at("a.txt"), "раз").unwrap();
     let path = d.at("a.txt");
     let trail = d.journal.trail("чат", 1, "просьба");
-    // Записали, что будет сделано, и на этом всё оборвалось.
     trail.0.as_ref().unwrap().note(Change::Put(&path, "два".as_bytes())).unwrap();
     let steps = d.dir.join("undo/чат/1").join(STEPS);
     File::options().append(true).open(&steps).unwrap().write_all(b"\n{\"step\":{\"id\"").unwrap();

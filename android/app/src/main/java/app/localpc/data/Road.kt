@@ -36,16 +36,10 @@ private const val HERE = "127.0.0.1"
 private const val PIECE = 64 * 1024
 private val ALPN = "localpc/1".toByteArray()
 
-/** Этим словом компьютер провожает телефон, которого не знает. */
 private const val STRANGER = "stranger"
 
-/** Дорога есть, а пройти по ней не вышло. Причина написана для человека. */
 class Blocked(message: String) : IOException(message)
 
-/**
- * Провод к компьютеру через интернет. Вход в него открыт на самом телефоне, поэтому [Line] ходит по нему
- * так же, как по домашней сети: с тем же отпечатком и тем же ключом.
- */
 class Road private constructor(context: Context, private val endpoint: Endpoint, private val door: Door) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val entrance = ServerSocket(0, 16, InetAddress.getByName(HERE))
@@ -79,18 +73,14 @@ class Road private constructor(context: Context, private val endpoint: Endpoint,
         }
     }
 
-    /** Сам iroh не узнает, что телефон перешёл с Wi-Fi на мобильную сеть. */
     private fun changed() {
         scope.launch {
             try {
                 endpoint.networkChange()
-            } catch (_: IllegalStateException) {
-                // Дорогу уже закрыли.
-            }
+            } catch (_: IllegalStateException) {}
         }
     }
 
-    /** Связь с компьютером, которая точно работает. */
     suspend fun line(computer: Computer): Line {
         val line = Line(HERE, entrance.localPort, client(computer.print, null), computer.key)
         val open = withContext(Dispatchers.IO) {
@@ -119,7 +109,6 @@ class Road private constructor(context: Context, private val endpoint: Endpoint,
                 "и включён доступ не из дома"
     }
 
-    /** Открытая связь, а если она оборвалась, то новая. */
     private suspend fun reach(): Connection = turn.withLock {
         if (refused) throw Blocked(why())
         wire?.takeIf { it.closeReason() == null } ?: EndpointId.fromString(door.id)
@@ -136,15 +125,12 @@ class Road private constructor(context: Context, private val endpoint: Endpoint,
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            // Обрыв заметит тот, кто ждёт ответа на этом соединении.
-        } finally {
+        } catch (_: Exception) {} finally {
             guests -= guest
             guest.close()
         }
     }
 
-    /** Чтение из сокета не отменить, его прерывает только закрытие. Поэтому кто закончил первым, закрывает всё. */
     private suspend fun exchange(guest: Socket, ask: SendStream, answer: RecvStream) = coroutineScope {
         val down = launch {
             try {
@@ -164,14 +150,11 @@ class Road private constructor(context: Context, private val endpoint: Endpoint,
                 if (size < 0) break
                 ask.writeAll(piece.copyOf(size))
             }
-        } catch (_: IOException) {
-            // Разговор закончен.
-        }
+        } catch (_: IOException) {}
         ask.finish()
         down.cancel()
     }
 
-    /** Закрывает связь и стирает ключ: он был только здесь. */
     fun close() {
         networks.unregisterNetworkCallback(changes)
         entrance.close()
@@ -189,7 +172,6 @@ class Road private constructor(context: Context, private val endpoint: Endpoint,
             IrohAndroid.installAndroidContext(context)
             val endpoint = EndpointBuilder().use { builder ->
                 builder.applyN0()
-                // Встречаемся там же, где ждёт компьютер: это может быть и свой ретранслятор.
                 RelayMode.customFromUrls(listOf(door.relay)).use(builder::relayMode)
                 builder.secretKey(secret)
                 builder.bind()
@@ -197,7 +179,6 @@ class Road private constructor(context: Context, private val endpoint: Endpoint,
             Road(context, endpoint, door)
         }
 
-        /** Новый секрет и имя, по которому компьютер узнает его владельца. */
         suspend fun secret(): Pair<ByteArray, String> = withContext(Dispatchers.IO) {
             SecretKey.generate().use { key -> key.toBytes() to key.`public`().use { it.toString() } }
         }

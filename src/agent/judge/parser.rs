@@ -1,4 +1,3 @@
-//! Отдельный PowerShell, который только разбирает команды. Запускается заранее и живёт, пока нужен.
 use super::tree::{Kind, Node};
 use crate::platform::{self, Process};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -19,7 +18,6 @@ const REST: Duration = Duration::from_secs(300);
 
 pub enum Answer {
     Tree(Node),
-    /// Ошибка в самой команде, словами PowerShell.
     Broken(String),
     Silent,
 }
@@ -37,7 +35,6 @@ fn slot() -> MutexGuard<'static, Option<Parser>> {
     PARSER.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Запускает разборщик, чтобы первая команда его не ждала.
 pub fn warm() {
     if cfg!(windows) {
         thread::spawn(|| {
@@ -70,7 +67,6 @@ pub fn parse(text: &str) -> Answer {
     }
 }
 
-/// Эти слова подключают чужой код уже при разборе.
 fn loads(text: &str) -> bool {
     let text = text.to_lowercase();
     let mut words = text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty());
@@ -82,7 +78,6 @@ fn loads(text: &str) -> bool {
 impl Parser {
     fn start() -> Option<Self> {
         let mut cmd = Command::new(platform::shell("").get_program());
-        // Без InputFormat PowerShell сам забирает строки, которые приходят на вход.
         cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-InputFormat", "None", "-Command"]);
         cmd.arg(include_str!("parser.ps1"));
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -110,7 +105,6 @@ impl Parser {
     }
 }
 
-/// Останавливает разборщик, если он давно не нужен.
 fn watch() {
     loop {
         thread::sleep(REST / 5);

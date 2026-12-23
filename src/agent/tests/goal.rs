@@ -1,4 +1,3 @@
-//! Длинные задачи: помощник идёт к цели, пока она не достигнута.
 use super::*;
 use crate::{
     chat::Finish,
@@ -6,7 +5,6 @@ use crate::{
 };
 
 impl Bench {
-    /// Делает шаг и возвращает следующий запрос. На просьбу выписать важное отвечает сама.
     fn step(&mut self, name: &str, args: Value) -> Value {
         self.call(name, args);
         loop {
@@ -22,7 +20,6 @@ impl Bench {
         self.step("write_file", json!({"path":format!("{name}.txt"),"content":"1"}))
     }
 
-    /// Модель хочет закончить, а её спрашивают, всё ли сделано.
     pub(super) fn verdict(&mut self, said: &str, left: &str, verdict: &str) {
         self.reply(said);
         let body = (self.asked)().expect("вопрос о цели");
@@ -31,7 +28,6 @@ impl Bench {
         self.reply(&json!({"left":left,"verdict":verdict}).to_string());
     }
 
-    /// Ответ модели обрывается: место кончилось.
     pub(super) fn cut(&mut self, text: &str) {
         self.out.send(Event::Delta(Delta::Text(text.into())));
         self.out.send(Event::Done(Ok(Reply { finish: Finish::Length, ..Reply::default() })));
@@ -77,7 +73,6 @@ fn hundreds_of_steps_reach_the_end() {
     assert_eq!(std::fs::read_dir(b.dir.join("work")).unwrap().count(), 300);
 }
 
-/// Иначе перед концом модель перечитывала бы весь разговор.
 #[test]
 fn the_question_about_the_goal_keeps_the_same_tools() {
     let mut b = Bench::new(Mode::Auto);
@@ -99,7 +94,6 @@ fn the_question_about_the_goal_keeps_the_same_tools() {
     assert_eq!(question["tools"], body["tools"]);
 }
 
-/// Конец последнего прочитанного модель сама не вспоминала и бросала чтение на полпути.
 #[test]
 fn the_question_about_the_goal_shows_the_last_thing_read() {
     let mut b = Bench::new(Mode::Auto);
@@ -161,7 +155,6 @@ fn files(names: std::ops::Range<usize>) -> Vec<(&'static str, Value)> {
     names.map(|i| ("write_file", json!({"path":format!("{i}.txt"),"content":"1"}))).collect()
 }
 
-/// Сколько вызовов в каждом ходе. Заодно проверяет, что у каждого есть ответ.
 fn portions(body: &Value) -> Vec<usize> {
     let messages = body["messages"].as_array().unwrap();
     let counts = messages.iter().filter_map(|m| m["tool_calls"].as_array()).map(Vec::len);
@@ -175,7 +168,6 @@ fn portions(body: &Value) -> Vec<usize> {
 #[test]
 fn every_call_of_a_long_answer_is_done() {
     let mut b = Bench::new(Mode::Auto);
-    // Места хватает: здесь переписка не ужимается.
     b.agent.ratio = 6.;
     b.say("Создай сорок файлов");
     b.out.send(Event::Delta(Delta::Text("Создаю".into())));
@@ -229,7 +221,6 @@ fn a_repeated_step_leads_to_another_way() {
     let body = b.step("list_files", json!({"path":"."}));
     assert!(last(&body).contains("Этот способ не ведёт к цели") && last(&body).contains("«Найди отчёт»"));
     assert_eq!(body["tool_choice"], Value::Null);
-    // Первый осмотр был полезен, а повторов модель больше не видит.
     assert_eq!(body["messages"].as_array().unwrap().len(), 4);
     let told = |m: &ChatMessage| m.notice.as_ref().is_some_and(|n| n.contains("другой способ"));
     assert!(b.chat.messages.iter().any(told));
@@ -269,7 +260,6 @@ fn three_empty_turns_end_honestly() {
     b.reply("Файла нет. Где он лежит?");
     assert!(b.quiet() && b.notice().is_empty() && !b.chat.goal.open);
 
-    // Удача прощает прошлые неудачи.
     b.say("Ещё");
     for i in 0..9 {
         b.step("read_file", json!({"path":"нет.txt","lines":i + 1}));
@@ -307,7 +297,6 @@ fn wrong_calls_and_silence_end_honestly_too() {
     assert!(b.quiet());
 }
 
-/// Запрет — не помеха, которую ищут, как обойти: через три попытки помощник честно останавливается.
 #[test]
 fn a_closed_door_is_not_stormed() {
     let mut b = Bench::new(Mode::Auto);
@@ -327,7 +316,6 @@ fn a_closed_door_is_not_stormed() {
     assert!(b.quiet() && b.chat.goal.missed);
 }
 
-/// После «нет» помощник не пробует добиться того же иначе.
 #[test]
 fn a_refused_danger_ends_the_task() {
     let mut b = Bench::new(Mode::Auto);
@@ -380,7 +368,6 @@ fn work_reported_too_early_goes_on() {
     b.verdict("Все восемь готовы", "", "done");
     assert!(b.quiet() && b.notice().is_empty());
 
-    // Осталось то же, а модель больше ничего не делает: пользователь узнаёт правду.
     b.say("Ещё десять");
     for i in 10..16 {
         b.write(i);
@@ -407,7 +394,6 @@ fn a_plan_is_written_down_and_checked() {
     b.reply("Готово");
     assert!(b.quiet(), "план выполнен, спрашивать не о чем");
 
-    // Одни планы без дела — это топтание на месте.
     b.say("Ещё");
     let told: Vec<_> = (0..10)
         .map(|i| last(&b.step("plan", json!({"left":[format!("пункт {i}")]}))))
@@ -480,7 +466,6 @@ fn interrupted_work_goes_on_from_the_same_place() {
         ("write_file", json!({"path":"2.txt","content":"1"})),
         ("write_file", json!({"path":"3.txt","content":"1"})),
     ]);
-    // Программа упала: что успело сохраниться, то и осталось.
     let mut chat = b.chat.clone();
     b.with(|a, c, _| a.stop(c, "Остановлено"));
     chat.push(ChatMessage::new(Role::Assistant, ""));
@@ -571,7 +556,6 @@ fn work_done_by_commands_is_not_a_circle() {
     }
 }
 
-/// Записывает в чат уже сделанное действие.
 pub(super) fn acted(chat: &mut ChatThread, name: &str, args: Value, title: &str, said: &str) {
     let id = uuid::Uuid::new_v4().to_string();
     let mut asked = ChatMessage::new(Role::Assistant, "");
@@ -605,7 +589,6 @@ fn a_huge_chat_fits_quickly_and_keeps_what_matters() {
     }
 }
 
-/// Слушает настоящую модель до конца ответа.
 pub(super) fn hear(b: &mut Bench) -> (String, Reply) {
     let start = Instant::now();
     let mut said = String::new();
@@ -673,7 +656,6 @@ fn review(n: usize, good: bool) -> String {
     format!("Отзыв. Товар: {what}.\n{story}\n{verdict}\n")
 }
 
-/// Какой отзыв читать следующим, написано только в самом отзыве, поэтому разом их не обработать.
 fn reviews(folder: &std::path::Path) -> Vec<(&'static str, bool)> {
     std::fs::create_dir_all(folder).unwrap();
     let kinds: Vec<_> = CHAIN.iter().enumerate().map(|(i, name)| (*name, i * 7 % 5 < 3)).collect();
@@ -696,7 +678,6 @@ const LONG: &str = "В папке reviews лежат отзывы. Начни с
     создай в папке results файл с тем же именем, внутри одно слово: хороший или плохой. В конце создай \
     results/total.txt и напиши в нём, сколько было хороших и сколько плохих.";
 
-/// Однажды модель прочитала двенадцать отзывов из двадцати и сказала «Готово», а проверка это пропустила.
 #[test]
 #[ignore = "Interactive Windows. Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
 fn half_done_task_with_a_real_model() {
@@ -804,7 +785,6 @@ fn long_task_with_a_real_model() {
     let actions = b.results().len();
     println!("ИТОГ длинная задача: верно {right} из {}, подсчёт {counted} ({total:?}), файлов {files}, действий {actions}, {spent}", kinds.len());
     println!("Последний ответ: {:?}", b.chat.messages.last().map(|m| (&m.content, &m.notice)));
-    // Подсчёт только печатается: в уме модель считает неровно, и к дороге до цели это не относится.
     assert!(right == kinds.len() && !total.is_empty() && files == kinds.len() + 1);
     assert!(actions > 30, "задача оказалась слишком короткой");
 }

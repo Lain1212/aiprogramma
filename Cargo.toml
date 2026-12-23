@@ -4,7 +4,6 @@ version = "0.5.0"
 edition = "2024"
 
 [features]
-# Рендер экранов в PNG для проверки вида: cargo test --features preview preview
 preview = ["dep:egui_kittest", "eframe/accesskit"]
 
 [dependencies]
@@ -29,7 +28,6 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 rfd = "0.15"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0", features = ["derive"] }
-# Модель заполняет поля в том порядке, в каком они записаны в схеме.
 serde_json = { version = "1.0", features = ["preserve_order"] }
 sha2 = "0.10"
 sysinfo = "0.37"

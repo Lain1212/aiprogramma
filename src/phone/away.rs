@@ -1,6 +1,3 @@
-//! Дорога к компьютеру не из дома. Телефон и компьютер находят друг друга через ретранслятор iroh, а потом
-//! по возможности соединяются напрямую. По этому проводу идёт тот же разговор, что и дома: сертификат
-//! и ключ телефона проверяет обычный сервер.
 use super::{Shared, lock, wire::Door};
 use crate::platform::write_atomic;
 use anyhow::{Context, Result, anyhow};
@@ -25,17 +22,13 @@ use tokio::{
 };
 
 pub const ALPN: &[u8] = b"localpc/1";
-/// По этому слову телефон понимает, что его больше не знают.
 pub const STRANGER: &str = "stranger";
 const GUESTS: usize = 16;
-/// Больше соединений сразу один телефон не открывает, а домашним тоже нужно место.
 const TALKS: u32 = 16;
-/// Сколько ждать ретранслятор, прежде чем сказать, что с ним не ладится.
 const PATIENCE: Duration = Duration::from_secs(20);
 const FAREWELL: Duration = Duration::from_secs(3);
 const PAUSES: (Duration, Duration) = (Duration::from_secs(5), Duration::from_secs(120));
 
-/// Можно ли сейчас дойти до компьютера не из дома.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Reach {
     #[default]
@@ -53,7 +46,6 @@ impl Reach {
         }
     }
 
-    /// Для окна. Пусто, если доступ выключен.
     pub fn words(&self) -> &str {
         match self {
             Self::Closed => "",
@@ -64,7 +56,6 @@ impl Reach {
     }
 }
 
-/// К какому серверу вести телефоны и через чей ретранслятор. Пустой адрес — общие.
 #[derive(Clone, PartialEq)]
 pub struct Wish {
     pub port: u16,
@@ -81,7 +72,6 @@ impl Away {
         Self { file: dir.join("away.key"), wish: None }
     }
 
-    /// Открывает дорогу, а `None` закрывает. Поток появляется, когда дорога понадобилась впервые.
     pub fn wish(&mut self, shared: &Arc<Shared>, wish: Option<Wish>) {
         if self.wish.is_none() && wish.is_none() {
             return;
@@ -121,7 +111,6 @@ fn run(file: &Path, shared: &Arc<Shared>, wishes: watch::Receiver<Option<Wish>>)
     }
 }
 
-/// Держит дорогу открытой, пока её просят. Отправитель пропадает вместе с приложением.
 async fn keep(file: &Path, shared: &Arc<Shared>, mut wishes: watch::Receiver<Option<Wish>>) {
     let mut pause = PAUSES.0;
     while wishes.has_changed().is_ok() {
@@ -154,7 +143,6 @@ async fn keep(file: &Path, shared: &Arc<Shared>, mut wishes: watch::Receiver<Opt
     }
 }
 
-/// По этому ключу телефон узнаёт компьютер, где бы тот ни был.
 fn secret(file: &Path) -> Result<SecretKey> {
     if let Ok(bytes) = fs::read(file)
         && let Ok(bytes) = <[u8; 32]>::try_from(bytes)
@@ -177,7 +165,6 @@ async fn open(file: &Path, relay: &str) -> Result<Endpoint> {
     builder.bind().await.map_err(|e| anyhow!("Не удалось открыть доступ не из дома: {e}"))
 }
 
-/// Принимает телефоны и следит, есть ли через кого им прийти. Возвращается, только если связь пропала совсем.
 pub async fn host(shared: &Arc<Shared>, endpoint: &Endpoint, port: u16) -> anyhow::Error {
     let mut relays = endpoint.home_relay_status();
     let mut guests = JoinSet::new();
@@ -219,7 +206,6 @@ pub async fn host(shared: &Arc<Shared>, endpoint: &Endpoint, port: u16) -> anyho
     }
 }
 
-/// Пускает только телефон, который назвал свой ключ дома. Отвязанный теряет и уже открытую связь.
 async fn welcome(shared: Arc<Shared>, guest: Incoming, port: u16) {
     let Ok(phone) = guest.await else { return };
     let id = phone.remote_id().to_string();
@@ -239,7 +225,6 @@ async fn welcome(shared: Arc<Shared>, guest: Incoming, port: u16) {
     phone.close(1u32.into(), STRANGER.as_bytes());
 }
 
-/// Соединяет телефон с обычным сервером, как будто он пришёл из домашней сети.
 async fn carry(answer: SendStream, ask: RecvStream, port: u16) -> io::Result<()> {
     let mut server = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
     server.set_nodelay(true)?;

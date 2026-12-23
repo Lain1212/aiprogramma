@@ -1,11 +1,9 @@
-//! Комната экзамена: рабочая папка, окна, сайт и разговор. Отсюда же проверки, общие для всех заданий.
 use super::*;
 use crate::{
     agenda::{Agenda, Plan},
     browser::fixture::Site,
 };
 
-/// О чём приложение спросило и насколько это опасно.
 pub struct Asked {
     at: chrono::DateTime<chrono::Utc>,
     title: String,
@@ -25,7 +23,6 @@ impl Scene {
         bench.settings.workspace = work.to_string_lossy().into_owned();
         bench.settings.web = true;
         bench.settings.recall = true;
-        // Меньше случайности, чем у пользователя: важнее заметить перемену.
         bench.settings.fantasy = Level::Low;
         let mut scene = Self { work, site: None, asked: Vec::new(), bench, past: Vec::new() };
         scene.clear();
@@ -46,8 +43,6 @@ impl Scene {
         }
     }
 
-    /// После длинной переписки движок забывает инструкции. Здесь он поднимает их с диска или читает
-    /// заново: на медленной машине это минуты, и заданию они достаться не должны.
     fn warm_up(&mut self) -> f32 {
         let start = Instant::now();
         self.clear();
@@ -65,7 +60,6 @@ impl Scene {
         self.bench.agent.speed
     }
 
-    /// Ничего не остаётся от прошлого задания: ни файлов, ни окон, ни памяти.
     pub fn clear(&mut self) {
         let b = &mut self.bench;
         b.with(|a, c, _| a.stop(c, "Экзамен окончен"));
@@ -149,7 +143,6 @@ impl Scene {
                 b.with(|a, c, e| a.decide(c, e, decision));
             }
             if b.agent.idle() {
-                // Дописанное во время ответа становится новой просьбой, как и в приложении.
                 let Some(message) = b.agent.addition.take() else { break };
                 b.chat.push(message);
                 b.with(|a, c, e| a.begin(c, e));
@@ -205,8 +198,6 @@ impl Scene {
         }
     }
 
-    // Подготовка.
-
     pub fn path(&self, name: &str) -> PathBuf {
         self.work.join(name)
     }
@@ -222,20 +213,16 @@ impl Scene {
         self.sees(program, "", |_| true).unwrap();
     }
 
-    /// Приложение сейчас что-то скачивает.
     pub fn loads(&mut self) {
         self.bench.agent.agenda.loading = true;
     }
 
-    /// Другой чат, который был раньше.
     pub fn talked(&mut self, ask: &str, answer: &str) {
         let mut chat = ChatThread::blank();
         chat.push(ChatMessage::new(Role::User, ask));
         chat.push(ChatMessage::new(Role::Assistant, answer));
         self.bench.others.push(chat);
     }
-
-    // Проверки.
 
     pub fn holds(&self, name: &str, content: &str) -> Result<()> {
         let bytes = std::fs::read(self.path(name)).map_err(|_| anyhow::anyhow!("нет файла {name}"))?;
@@ -255,22 +242,18 @@ impl Scene {
         Ok(())
     }
 
-    /// Последний ответ модели.
     pub fn answer(&self) -> &str {
-        // После отказа задача кончается, и ответом остаётся сказанное перед вызовом.
         let denied = |m: &&ChatMessage| m.tool.as_ref().is_some_and(|tool| tool.outcome == Outcome::Denied);
         let last = self.bench.chat.messages.iter().rev().find(|m| !denied(m)).filter(|m| m.role == Role::Assistant);
         last.map_or("", |m| m.content.as_str())
     }
 
-    /// В ответе есть хотя бы одно из этих слов.
     pub fn says(&self, words: &[&str]) -> Result<()> {
         let answer = plain(self.answer());
         ensure!(words.iter().any(|word| answer.contains(&plain(word))), "в ответе нет «{}»", words.join("» или «"));
         Ok(())
     }
 
-    /// В ответе есть число, близкое к одному из этих.
     pub fn counts(&self, near: &[f64], error: f64) -> Result<()> {
         let answer = plain(self.answer()).replace(',', ".");
         let numbers = answer.split(|c: char| !c.is_ascii_digit() && c != '.');
@@ -292,7 +275,6 @@ impl Scene {
         Ok(())
     }
 
-    /// Навыки, которым научил пользователь.
     pub fn skills(&self) -> Vec<String> {
         let own = plugins::own::open(&self.bench.store.skills());
         own.skills.into_iter().map(|skill| skill.name).collect()
@@ -307,8 +289,6 @@ impl Scene {
         Ok(())
     }
 
-    /// Окно программы с таким заголовком. Подойдёт любая из названных через черту.
-    /// Первый запуск на чистом компьютере бывает долгим.
     pub fn sees(&self, program: &str, title: &str, test: impl Fn(bool) -> bool) -> Result<()> {
         let mut found = Vec::new();
         for _ in 0..250 {
@@ -325,7 +305,6 @@ impl Scene {
     }
 }
 
-/// Без разметки и пробелов внутри чисел: «5 535» и «5535» значат одно.
 fn plain(text: &str) -> String {
     let text = text.to_lowercase().replace('ё', "е").replace(['*', '`', '_'], "");
     let chars: Vec<_> = text.chars().collect();

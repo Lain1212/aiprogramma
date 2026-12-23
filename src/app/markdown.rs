@@ -61,7 +61,6 @@ impl Reader {
             } else {
                 Stroke::NONE
             },
-            // Строка кода ниже обычной. Прижатая к низу, она встаёт на одну линию с текстом.
             valign: if code { Align::BOTTOM } else { Align::Center },
             ..Default::default()
         }
@@ -288,7 +287,6 @@ fn line(ui: &mut Ui, line: Line) {
     });
     if let Some(url) = over {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        // Адрес пишет модель. Открываем только страницы, но не файлы и программы.
         if response.clicked() && (url.starts_with("https://") || url.starts_with("http://")) {
             ui.ctx().open_url(egui::OpenUrl::new_tab(url));
         }

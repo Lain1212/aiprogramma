@@ -90,7 +90,6 @@ fn the_user_is_told_once() {
 fn nothing_the_user_wrote_is_lost() {
     let mut room = Room::new();
     room.write("первое");
-    // Начатый ответ помощник договорит и только потом прочтёт дополнение.
     room.out.send(Event::Delta(Delta::Text("Отвечаю".into())));
     room.hub.turn();
     assert_eq!(room.write("и второе"), Sent::Added);
@@ -242,7 +241,6 @@ fn the_phone_comes_from_outside_only_while_both_switches_are_on() {
             thread::sleep(Duration::from_millis(5));
         }
     };
-    // С таким адресом до сети дело не доходит.
     after(|s| (s.away, s.relay) = (true, "без https".into()), |reach| *reach == Reach::Closed);
     after(|s| s.phone = true, |reach| matches!(reach, Reach::Stuck(_)));
     after(|s| s.away = false, |reach| *reach == Reach::Closed);

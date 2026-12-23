@@ -1,4 +1,3 @@
-//! Кто может подключиться: ключ этого компьютера и привязанные телефоны.
 use crate::platform::write_atomic;
 use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -26,9 +25,7 @@ pub struct Device {
     pub since: DateTime<Utc>,
     #[serde(default)]
     pub seen: Option<DateTime<Utc>>,
-    /// Хранится только отпечаток: по файлу ключ телефона не восстановить.
     key: String,
-    /// Чем телефон называет себя, когда приходит не из дома. Это открытый ключ, секрет остался на телефоне.
     #[serde(default)]
     pub away: Option<String>,
 }
@@ -59,7 +56,6 @@ impl Keys {
         write_atomic(&self.file, &serde_json::to_vec_pretty(&self.devices)?)
     }
 
-    /// Одноразовый код для QR. Старый действует, пока не истёк.
     pub fn invite(&mut self) -> String {
         match &self.invite {
             Some((code, since)) if since.elapsed() < INVITE_LIVES => code.clone(),
@@ -114,7 +110,6 @@ impl Keys {
         Some(id)
     }
 
-    /// Телефон, который уже дома, договаривается, как его узнать снаружи. Пустое имя отменяет договор.
     pub fn introduce(&mut self, key: &str, away: &str) -> Result<()> {
         let key = print(key.as_bytes());
         let device = self.devices.iter_mut().find(|device| device.key == key);
@@ -132,7 +127,6 @@ impl Keys {
     }
 }
 
-/// Сертификат этого компьютера. Телефон узнаёт его по отпечатку из QR-кода.
 pub struct Identity {
     pub print: String,
     pub config: Arc<ServerConfig>,
@@ -158,7 +152,6 @@ impl Identity {
 
     fn new(cert: Vec<u8>, key: Vec<u8>) -> Result<Self> {
         let print = print(&cert);
-        // Поставщик со стойкостью к квантовым компьютерам тянет за собой сборку на C.
         #[expect(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = ServerConfig::builder_with_provider(provider)

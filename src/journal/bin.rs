@@ -1,8 +1,6 @@
-//! Возврат из корзины Windows: так возвращаются папки и большие файлы, у которых нет своей копии.
 use anyhow::Result;
 use std::path::Path;
 
-/// `at` — когда помощник удалил: в корзине может лежать несколько файлов с одного и того же места.
 #[cfg(windows)]
 pub fn restore(path: &Path, at: i64) -> Result<()> {
     use anyhow::{Context, anyhow};
@@ -22,7 +20,6 @@ pub fn restore(_: &Path, _: i64) -> Result<()> {
     anyhow::bail!("он в корзине, верните его оттуда вручную")
 }
 
-/// Корзина помнит полный путь, а нам могли дать короткий, вроде `RUNNER~1`.
 #[cfg(windows)]
 fn whole(path: &Path) -> std::path::PathBuf {
     let parent = path.parent().and_then(|dir| dir.canonicalize().ok());

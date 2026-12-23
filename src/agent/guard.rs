@@ -1,4 +1,3 @@
-//! Команда на пути к выполнению: сначала судья говорит, что она сделает, потом решается, спросить ли и с какими правами.
 use super::{
     Agent, Decision, Env, Output, State,
     act::{LOGINS, PRIVATE},
@@ -12,23 +11,18 @@ use super::{
 use crate::storage::{AppSettings, ChatThread, Mode};
 use std::{collections::HashSet, fmt, path::PathBuf, time::SystemTime};
 
-/// Столько раз за задачу модель может толкнуться в закрытую дверь.
 const PUSHES: usize = 3;
 const AGAIN: &str = "С урезанными правами эта команда уже не вышла";
 const TIGHT: &str = "\n[Команда шла с урезанными правами: менять можно только рабочую и временную папку. Если она меняет что-то в другом месте, повтори её без изменений, и пользователя спросят про обычные права.]";
 const SPENT: &str = "Не выполнялось: эта команда не вышла и с обычными правами, и с тех пор ничего не изменилось. Сделай то же другой командой или скажи пользователю, что мешает";
 
-/// Ответ команды, который агент разбирает сам, а не показывает модели.
 #[derive(Debug)]
 pub enum Aside {
     Verdict(Box<Verdict>),
-    /// С урезанными правами не вышло. Внутри то, что помешало.
     Barred(String),
-    /// Не вышло, а права тому виной или сама команда, не видно.
     Unclear,
 }
 
-/// Туда модели нельзя никаким способом.
 #[derive(Debug)]
 pub(super) struct Shut(pub String);
 
@@ -40,19 +34,13 @@ impl fmt::Display for Shut {
 
 impl std::error::Error for Shut {}
 
-/// Что известно о командах этой задачи.
 #[derive(Default)]
 pub(super) struct Guard {
-    /// Команда, о которой сейчас решается.
     tool: Option<Tool>,
     verdict: Verdict,
-    /// Что успела вывести команда, которой помешала клетка.
     partial: Option<String>,
-    /// Программы, которым пользователь поверил до конца задачи.
     trusted: HashSet<String>,
-    /// Команды, у которых с урезанными правами не вышло.
     barred: HashSet<String>,
-    /// Последняя команда, которая не вышла непонятно почему. С тех пор ничего не менялось.
     failed: Option<String>,
     usual: bool,
     spent: Option<String>,
@@ -68,18 +56,15 @@ enum Rights {
 }
 
 impl Guard {
-    /// До конца задачи остаётся только то, что разрешил пользователь.
     pub fn kept(self) -> Self {
         Self { trusted: self.trusted, barred: self.barred, ..Self::default() }
     }
 
-    /// Ещё одна попытка попасть в закрытое место. Истина — их уже слишком много.
     pub fn pushed(&mut self) -> bool {
         self.pushes += 1;
         self.pushes >= PUSHES
     }
 
-    /// Что-то поменялось, и та же команда теперь может выйти: в скрипте исправили ошибку.
     pub fn moved_on(&mut self) {
         self.failed = None;
         self.spent = None;
@@ -112,7 +97,6 @@ impl Guard {
 }
 
 impl Agent {
-    /// Разбор идёт в стороне: окно его не ждёт.
     pub(super) fn examine(&mut self, env: &Env, tool: Tool) {
         let Tool::Command { command, dir, .. } = tool.clone() else { return };
         let places = Places::new(env.workspace(), env.settings.picture_folder());
@@ -132,7 +116,6 @@ impl Agent {
                 self.turn.guard.verdict = *verdict;
                 self.judged(chat, env, tool);
             }
-            // Ошибку увидит модель. Повторит команду слово в слово — тогда и спросим про обычные права.
             Aside::Unclear => {
                 self.turn.guard.failed = tool.command().map(str::to_owned);
                 self.turn.guard.unclear = true;
@@ -204,7 +187,6 @@ impl Agent {
         }
     }
 
-    /// Разрешённая команда идёт с обычными правами.
     pub(super) fn allowed(&mut self, tool: Tool, decision: Decision, danger: bool) {
         self.turn.guard.partial = None;
         if decision == Decision::More && !danger {
@@ -217,7 +199,6 @@ impl Agent {
         self.perform(tool, None);
     }
 
-    /// Что ответить модели, если пользователь не разрешил.
     pub(super) fn declined(&mut self) -> Output {
         Output::text(match self.turn.guard.partial.take() {
             Some(text) => format!("{text}\n[Пользователь не разрешил выполнить это с обычными правами.]"),
@@ -244,7 +225,6 @@ impl Agent {
     }
 }
 
-/// Чем заменить закрытый профиль браузера.
 pub(super) fn instead(settings: &AppSettings) -> &'static str {
     if settings.browser {
         "Страницы, где нужен вход, открывай через browser"

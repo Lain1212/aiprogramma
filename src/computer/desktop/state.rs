@@ -273,7 +273,6 @@ pub(super) struct Snapshot {
     pub degraded: bool,
     partial: bool,
     pub numbers: Numbers,
-    /// Номер для модели и номер, который знает драйвер.
     places: HashMap<u64, u64>,
 }
 
@@ -311,7 +310,6 @@ impl Snapshot {
         } else {
             Vec::new()
         };
-        // Первое меняется при каждом осмотре, второе от того, впереди ли окно. Сравнивать элементы они мешали бы.
         for element in &mut elements {
             if let Some(obj) = element.as_object_mut() {
                 obj.remove("element_token");
@@ -350,7 +348,6 @@ impl Snapshot {
         })
     }
 
-    /// Возвращает элементам номера, под которыми модель их уже видела.
     pub fn follow(mut self, numbers: &Numbers) -> Self {
         self.numbers = numbers.clone();
         let was = self.numbers.apply(&mut self.elements, &self.window.title);
@@ -451,7 +448,6 @@ impl Snapshot {
         self.elements.iter().find(|e| e["element_index"] == index)
     }
 
-    /// Как этот элемент называет драйвер в последнем осмотре.
     pub fn place(&self, index: u32) -> Option<u64> {
         self.places.get(&u64::from(index)).copied()
     }

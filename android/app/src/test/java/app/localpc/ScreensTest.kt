@@ -55,7 +55,6 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** Снимает экраны, чтобы посмотреть на них глазами, и заодно проверяет, что они вообще рисуются. */
 @OptIn(ExperimentalRoborazziApi::class)
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -105,7 +104,6 @@ class ScreensTest {
         captureScreenRoboImage("build/screens/$name.png")
     }
 
-    /** Нижний лист живёт в своём окне: оно появляется, только когда система передохнёт между кадрами. */
     private fun settle() = repeat(4) {
         compose.waitForIdle()
         compose.mainClock.advanceTimeBy(300)
@@ -235,7 +233,6 @@ class ScreensTest {
         seen("Файл")
     }
 
-    /** Дома компьютера нет, а через интернет до него можно. */
     @Test
     fun away() {
         session.outside.show(Passage(offered = true))
@@ -306,7 +303,6 @@ class ScreensTest {
         seen("Помощник сейчас работает, и задача прервётся.")
     }
 
-    /** Старый компьютер не умеет ни останавливать модель, ни принимать файлы. */
     @Test
     fun oldComputer() = shot("16-old-computer", view(*talk).copy(home = powered(Power.Ready).copy(version = "0.4.1"))) {
         tap("Добавить фото или файл")
@@ -390,7 +386,6 @@ class ScreensTest {
         session.draft.cargo += photo(Trip.Waiting)
         shot("22-share-chat", view(look = Look.Dark).copy(chat = "", thread = null)) {
             seen("Что тут?")
-            // Второй «Новый чат» лежит в закрытом списке чатов.
             compose.onAllNodesWithText("Новый чат")[0].performClick()
             settle()
             seen("Куда отправить")
@@ -456,7 +451,6 @@ class ScreensTest {
         seen("Сделать общий итог")
     }
 
-    /** Помощник занят в другом чате. */
     @Test
     fun goalWaits() = shot(
         "28-goal-waits",

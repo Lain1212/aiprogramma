@@ -1,4 +1,3 @@
-//! Сервер по адресу: Streamable HTTP. На каждый запрос он отвечает либо сразу, либо потоком событий.
 use super::wire::{self, Fault, LIST_CHANGED};
 use anyhow::{Context, Result, anyhow};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -34,7 +33,6 @@ pub struct Web {
     client: Client,
     url: Url,
     session: Option<String>,
-    /// Версия протокола, о которой договорились.
     pub version: String,
     changed: Arc<AtomicBool>,
 }
@@ -51,7 +49,6 @@ impl Web {
             value.set_sensitive(true);
             headers.insert(name, value);
         }
-        // Ключи из заголовков нельзя отдавать другому сайту, на который сервер мог бы перенаправить.
         let policy = Policy::custom(|next| {
             let same = next.previous().first().is_some_and(|from| from.origin() == next.url().origin());
             if same && next.previous().len() < 5 { next.follow() } else { next.stop() }
@@ -61,7 +58,6 @@ impl Web {
             .default_headers(headers)
             .redirect(policy)
             .connect_timeout(Duration::from_secs(10))
-            // Между вызовами соединения никто не обслуживает, старое могло уже закрыться.
             .pool_max_idle_per_host(0);
         if local(&url) {
             client = client.no_proxy();
@@ -101,7 +97,6 @@ impl Web {
         Ok(reply)
     }
 
-    /// Уведомление: ответа на него не бывает, а неудача ничему не мешает.
     pub fn tell(&self, message: &Value) {
         let _ = self.runtime.block_on(async { timeout(QUICK, self.post(message, &[]).send()).await });
     }
@@ -158,7 +153,6 @@ impl Web {
         let spoken = reply.as_ref().is_some_and(|reply| reply["error"].is_object());
         match reply {
             Some(reply) if status.is_success() && reply.is_object() => Ok((reply, session)),
-            // Новые серверы объясняют отказ в теле, по нему и узнаётся их протокол.
             Some(reply) if spoken => match wire::outcome(reply) {
                 Err(Fault::Refused { text, code, .. }) if !wire::modern(code) => {
                     Err(Fault::Status(status.as_u16(), text))
@@ -219,7 +213,6 @@ fn local(url: &Url) -> bool {
     host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-/// Поток событий: каждое кончается пустой строкой, данные лежат в строках `data:`.
 #[derive(Default)]
 struct Events {
     rest: Vec<u8>,
@@ -254,7 +247,6 @@ impl Events {
     }
 }
 
-/// Поля, которые сервер просил повторить в заголовках. `None`, если просьба составлена неверно.
 pub fn marked(schema: &Value) -> Option<Vec<(String, Vec<String>)>> {
     let mut found = Vec::new();
     gather(&schema["properties"], &mut Vec::new(), &mut found)?;

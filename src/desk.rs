@@ -1,4 +1,3 @@
-//! Стол: чаты, настройки, модель и помощник. Окно, голос и телефон работают с ними только отсюда.
 pub mod lessons;
 pub mod models;
 pub mod offers;
@@ -28,24 +27,19 @@ pub struct Desk {
     pub settings: AppSettings,
     pub chats: Vec<ChatThread>,
     pub projects: Vec<Project>,
-    /// Чат, открытый в окне. Среди `chats` его нет.
     pub current: ChatThread,
     pub agent: Agent,
     pub skills: Vec<Skill>,
-    /// Навыки, которым помощника научил пользователь.
     pub own: Plugin,
-    /// Навыки, какими их видят чаты, где с тех пор появились новые.
     before: HashMap<String, Vec<Skill>>,
     offers: offers::Offers,
     pub models: Vec<PathBuf>,
     pub missing_vision: Option<&'static Asset<'static>>,
-    /// Прежние сообщения изменились, а не только добавились новые.
     pub reshaped: bool,
     dirty: Option<Instant>,
 }
 
 impl Desk {
-    /// Второе число — сколько чатов не удалось прочитать.
     pub fn open(root: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) -> Result<(Self, usize)> {
         let mut agent = Agent::new(&root, wake);
         let mut store = AppStore::open(root)?;
@@ -134,7 +128,6 @@ impl Desk {
         self.dirty.get_or_insert_with(Instant::now);
     }
 
-    /// `true` — в чатах появилось новое.
     pub fn tick(&mut self) -> Result<bool> {
         let mut changed = self.with_agent(|a, chat, env| a.tick(chat, env)) == Some(true);
         if changed {
@@ -167,7 +160,6 @@ impl Desk {
             .try_for_each(|chat| self.store.save_chat(chat))
     }
 
-    /// Начинает чат, который не открыт в окне, и возвращает его номер.
     pub fn start(&mut self, project: &str, message: ChatMessage) -> Result<String> {
         self.free()?;
         let mut chat = ChatThread::blank();
@@ -180,14 +172,12 @@ impl Desk {
         Ok(id)
     }
 
-    /// Начинает этот чат заново с одного сообщения.
     pub fn restart(&mut self, id: &str, message: ChatMessage) -> Result<()> {
         self.free()?;
         self.cut(id, 0)?;
         self.send(id, message)
     }
 
-    /// Дописывает в чат от имени помощника то, о чём модель не спрашивали.
     pub fn note(&mut self, id: &str, text: String) -> Result<()> {
         if self.chat(id).is_none_or(|chat| chat.messages.is_empty()) {
             return Ok(());
@@ -198,7 +188,6 @@ impl Desk {
         self.change(id, |chat| chat.push(message))
     }
 
-    /// Отправляет сообщение. Если помощник занят этим же чатом, дополняет задачу.
     pub fn send(&mut self, id: &str, mut message: ChatMessage) -> Result<()> {
         ensure!(!message.content.is_empty() || !message.images.is_empty(), "Пустое сообщение");
         if self.working_on(id) {
@@ -221,7 +210,6 @@ impl Desk {
         Ok(())
     }
 
-    /// Заменяет отправленное сообщение. Всё, что шло после него, исчезает.
     pub fn rewrite(&mut self, id: &str, index: usize, mut message: ChatMessage) -> Result<()> {
         self.free()?;
         let chat = self.chat_mut(id)?;
@@ -246,12 +234,10 @@ impl Desk {
         self.begin(id)
     }
 
-    /// Задача начата, не закончена, и сейчас ею никто не занят.
     pub fn interrupted(&self, id: &str) -> bool {
         !self.working_on(id) && self.chat(id).is_some_and(|chat| chat.goal.unmet())
     }
 
-    /// Продолжает прерванную задачу с того места, где она остановилась.
     pub fn resume(&mut self, id: &str) -> Result<()> {
         self.free()?;
         ensure!(self.interrupted(id), "Продолжать нечего");
@@ -315,7 +301,6 @@ impl Desk {
         chat.map_or(Ok(()), |chat| self.store.delete_chat(&chat))
     }
 
-    /// Кладёт чат в проект. Пустой проект — общий список.
     pub fn file(&mut self, chat: &str, project: &str) -> Result<()> {
         self.change(chat, |chat| chat.project = project.to_owned())?;
         match self.projects.iter_mut().find(|p| p.id == project && !p.open) {
@@ -342,7 +327,6 @@ impl Desk {
         self.models = models::known(&paths::models(), &self.settings.models);
     }
 
-    /// Находит модель, выбранную в прошлый раз, даже если папку приложения перенесли.
     pub fn recall_model(&mut self) {
         let chosen = PathBuf::from(&self.settings.model_path);
         if chosen.is_file() {
@@ -355,7 +339,6 @@ impl Desk {
             moved.or(only).map_or(String::new(), |path| path.to_string_lossy().into_owned());
     }
 
-    /// Свой файл остаётся в списке, даже когда выбрали другую модель.
     pub fn keep_model(&mut self, path: &Path) {
         let name = path.to_string_lossy();
         if !name.is_empty() && !path.starts_with(paths::models()) && !self.settings.models.iter().any(|own| *own == name) {
@@ -364,7 +347,6 @@ impl Desk {
         self.refresh_models();
     }
 
-    /// Файл на диске не трогает.
     pub fn forget_model(&mut self, path: &str) {
         self.settings.models.retain(|own| own != path);
         self.refresh_models();

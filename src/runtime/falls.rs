@@ -1,14 +1,10 @@
 use super::{Cause, TICK};
 use std::time::Duration;
 
-/// Столько движок может молчать и ничего не считать. Чтение длинного запроса сюда не попадает:
-/// процессор при этом занят.
 const HUSH: Duration = Duration::from_secs(if cfg!(test) { 20 } else { 90 });
-/// Дольше ждать нет смысла, даже если процессор занят.
 const LONGEST_READ: Duration = Duration::from_secs(1800);
 const LONGEST_WORD: Duration = Duration::from_secs(300);
 const SAMPLE: Duration = Duration::from_secs(5);
-/// Меньше сотой доли одного ядра — это не работа.
 const IDLE: u32 = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,7 +13,6 @@ pub enum Next {
     Humbler,
 }
 
-/// Падения подряд, между которыми модель не дала ни одного ответа.
 #[derive(Default)]
 pub struct Falls(usize);
 
@@ -26,7 +21,6 @@ impl Falls {
         self.0 = 0;
     }
 
-    /// Случайный сбой прощается один раз, дальше каждый запуск скромнее прошлого.
     pub fn next(&mut self, cause: Cause, last_plan: bool) -> Option<Next> {
         self.0 += 1;
         if self.0 == 1 && (last_plan || cause == Cause::Unknown) {
@@ -36,14 +30,11 @@ impl Falls {
         }
     }
 
-    /// После сбоя драйвера видеокарта возвращается не сразу.
     pub fn pause(&self) -> Duration {
         Duration::from_secs([1, 3, 8][self.0.clamp(1, 3) - 1])
     }
 }
 
-/// Отличает подвисший движок от медленного. Время считается по проверкам, а не по часам:
-/// после сна компьютера часы уходят далеко вперёд.
 #[derive(Default)]
 pub struct Pulse {
     silent: Duration,
@@ -53,7 +44,6 @@ pub struct Pulse {
 }
 
 impl Pulse {
-    /// Вызывается раз в `TICK`. `spent` — сколько времени процессора движок уже потратил.
     pub fn lost(&mut self, heard: bool, writes: bool, spent: impl FnOnce() -> Option<Duration>) -> bool {
         if heard {
             *self = Self::default();
@@ -115,7 +105,6 @@ mod tests {
         assert_eq!(lasts(hour, false, |_| None), Some(LONGEST_READ));
         let stuck = lasts(hour, false, |_| Some(Duration::from_secs(7))).unwrap();
         assert!(stuck >= HUSH && stuck <= HUSH + SAMPLE * 2, "{stuck:?}");
-        // Почти всё время ждёт диск, но работает.
         assert_eq!(lasts(Duration::from_secs(1700), false, |passed| Some(passed / 20)), None);
     }
 

@@ -45,7 +45,6 @@ import androidx.core.view.WindowCompat
 import app.localpc.R
 import app.localpc.data.Look
 
-/** Те же цвета, что у компьютерного приложения (src/app/theme.rs). */
 @Immutable
 data class Shades(
     val back: Color,
@@ -177,7 +176,6 @@ fun Dressed(look: Look, content: @Composable () -> Unit) {
     }
 }
 
-/** Кольцо сингулярности. Крутится, пока помощник думает. */
 @Composable
 fun Singularity(size: Dp, modifier: Modifier = Modifier, turning: Boolean = true) {
     val turn = if (turning) {

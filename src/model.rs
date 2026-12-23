@@ -201,7 +201,6 @@ impl Meta {
     fn kv_bytes(&self) -> f64 {
         let heads = self.heads.max(1);
         let size = |n: u64| if n > 0 { n } else { self.embedding / heads } as f64;
-        // У смешанных моделей историю хранит только каждый interval-й слой и слой ускорителя.
         let layers = match self.interval {
             0 | 1 => self.layers,
             interval => self.layers / interval + self.draft,
@@ -258,14 +257,12 @@ impl Model {
         let ctx = self.context(ram, vram, wanted);
         let less = (ctx / 2).max(4096).min(ctx);
         let left = vram - self.needs(ctx);
-        // Чуть меньший запас лучше, чем слой на процессоре: он тормозит всю модель.
         let (margin, vision_on_gpu) = match left {
             left if left >= SPARE_GIB + VISION_GIB => (1024, true),
             left if left >= SPARE_GIB => (1024, false),
             left if left >= LEAST_GIB => (512, false),
             _ => (1024, true),
         };
-        // Слои на процессоре читают текст кусками, и каждый кусок заново возит веса на видеокарту.
         let batch = if self.experts && left < LEAST_GIB { 1024 } else { 512 };
         let cpu = |ctx| Plan { ctx, gpu: false, margin: 0, batch: 256, vision_on_gpu: false, draft: false };
         let mut plans = if vram > 0. {

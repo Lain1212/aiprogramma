@@ -38,7 +38,6 @@ impl Shelf {
         self.ask("новый", query, None).unwrap()
     }
 
-    /// Названия найденных чатов по порядку.
     fn titles(&mut self, query: &str) -> Vec<String> {
         let text = self.find(query);
         let titles = text.lines().filter_map(|line| line.split_once(" · «")?.1.strip_suffix('»'));

@@ -6,7 +6,6 @@ use std::{
     time::Duration,
 };
 
-/// Как называют программу и её файл. Первым идёт имя, под которым её открывает драйвер.
 const APPS: [&[&str]; 13] = [
     &["notepad", "блокнот"],
     &["explorer", "проводник"],
@@ -43,7 +42,6 @@ struct Frame {
     minimized: bool,
 }
 
-/// Edge прячет в заголовок невидимые знаки.
 fn plain(text: &str) -> String {
     let text = text.replace('\u{200b}', "").replace('\u{a0}', " ");
     text.trim().to_lowercase().replace('ё', "е")
@@ -54,7 +52,6 @@ fn mentions(title: &str, name: &str) -> bool {
     title.match_indices(name).any(|(at, _)| !inside(at))
 }
 
-/// По программе подходят все её окна, по заголовку одно, верхнее.
 fn pick<'a>(frames: &'a [Frame], name: &str) -> Vec<&'a Frame> {
     let name = plain(name);
     let one = [name.trim_end_matches(".exe")];
@@ -68,7 +65,6 @@ fn pick<'a>(frames: &'a [Frame], name: &str) -> Vec<&'a Frame> {
     frames.iter().find(exact).or_else(|| frames.iter().find(close)).into_iter().collect()
 }
 
-/// Открытые окна: программа, заголовок, свёрнуто ли.
 #[cfg(test)]
 pub fn opened() -> Vec<(String, String, bool)> {
     imp::frames().into_iter().map(|f| (f.program, plain(&f.title), f.minimized)).collect()
@@ -98,7 +94,6 @@ fn list(frames: &[&Frame]) -> String {
     titles.join(", ")
 }
 
-/// Ждёт окно, в заголовке которого есть это имя.
 pub fn appeared(name: &str, stop: &AtomicBool) -> Result<Option<String>> {
     let name = plain(name);
     for _ in 0..50 {
@@ -112,7 +107,6 @@ pub fn appeared(name: &str, stop: &AtomicBool) -> Result<Option<String>> {
     Ok(None)
 }
 
-/// Второе значение — точно ли всё получилось.
 pub fn arrange(name: &str, order: Arrange, stop: &AtomicBool) -> Result<(String, bool)> {
     ensure!(cfg!(windows), "Управление окнами работает только в Windows");
     let frames = imp::frames();
@@ -177,7 +171,6 @@ mod imp {
 
     fn shown(window: HWND) -> bool {
         let mut cloaked = 0_u32;
-        // SAFETY: несуществующее окно функции просто не находят, размер переменной передан.
         unsafe {
             let (value, size) = ((&raw mut cloaked).cast(), size_of::<u32>() as u32);
             DwmGetWindowAttribute(window, DWMWA_CLOAKED as u32, value, size);
@@ -187,7 +180,6 @@ mod imp {
 
     fn title(window: HWND) -> String {
         let mut text = [0_u16; 512];
-        // SAFETY: размер буфера передан.
         let size = unsafe { GetWindowTextW(window, text.as_mut_ptr(), text.len() as i32) };
         String::from_utf16_lossy(&text[..size.max(0) as usize])
     }
@@ -195,7 +187,6 @@ mod imp {
     fn program(process: u32) -> Option<String> {
         let mut path = [0_u16; 1024];
         let mut size = path.len() as u32;
-        // SAFETY: дескриптор закроет владелец, размер буфера передан.
         let read = unsafe {
             let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process);
             if handle.is_null() {
@@ -211,10 +202,8 @@ mod imp {
     }
 
     unsafe extern "system" fn collect(window: HWND, frames: LPARAM) -> i32 {
-        // SAFETY: указатель живёт, пока идёт перебор.
         let frames = unsafe { &mut *(frames as *mut Vec<Frame>) };
         let mut process = 0;
-        // SAFETY: проверяется окно, которое передала система.
         let (usual, minimized) = unsafe {
             GetWindowThreadProcessId(window, &mut process);
             let small = GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0;
@@ -231,17 +220,14 @@ mod imp {
         1
     }
 
-    /// Чужие окна, какие видно на панели задач, сверху вниз.
     pub fn frames() -> Vec<Frame> {
         let mut frames = Vec::new();
-        // SAFETY: перебор заканчивается до возврата из функции.
         unsafe { EnumWindows(Some(collect), &raw mut frames as LPARAM) };
         frames
     }
 
     pub fn send(id: isize, order: Arrange) {
         let window = id as HWND;
-        // SAFETY: несуществующее окно функции просто не находят, ответа чужой программы никто не ждёт.
         unsafe {
             match order {
                 Arrange::Minimize if GetForegroundWindow() == window => {
@@ -263,7 +249,6 @@ mod imp {
 
     pub fn reached(id: isize, order: Arrange) -> bool {
         let window = id as HWND;
-        // SAFETY: функции только спрашивают систему об окне.
         unsafe {
             match order {
                 Arrange::Minimize => IsIconic(window) != 0,

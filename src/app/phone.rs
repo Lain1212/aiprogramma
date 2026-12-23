@@ -112,7 +112,6 @@ impl App {
     }
 }
 
-/// Код всегда чёрный на белом и с широким полем: так его видит любая камера.
 fn code(ui: &mut Ui, link: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(QR, QR), Sense::hover());
     let paint = ui.painter();

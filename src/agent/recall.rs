@@ -1,4 +1,3 @@
-//! Прошлые чаты не должны уйти к чужим: когда о поиске в них и об адресах лучше спросить самого пользователя.
 use super::{
     Agent, Env, Output, context, given,
     kinds::RECALL,
@@ -17,7 +16,6 @@ const AWAY: &str = "Этого адреса вы не называли, а по�
 const ASK: &str = "Попробуй другие слова или скажи об этом пользователю";
 const FILES: &str = "Заметки и документы пользователя лежат в файлах: слова внутри них ищет list_files с полем text";
 
-/// Команды, которые ходят в сеть и без полного адреса.
 const NETWORK: [&str; 8] =
     ["curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "webclient", "httpclient"];
 
@@ -30,7 +28,6 @@ impl Agent {
     }
 }
 
-/// Почему об этом действии нужно спросить даже в режиме «Сам».
 pub(super) fn guard(tool: &Tool, messages: &[ChatMessage]) -> Option<&'static str> {
     let unknown = |url: &str| !here(url) && !given(messages, url);
     let away = match tool {
@@ -50,7 +47,6 @@ pub(super) fn guard(tool: &Tool, messages: &[ChatMessage]) -> Option<&'static st
     (away && used(messages, |name| name == RECALL)).then_some(AWAY)
 }
 
-/// Этот же компьютер: отсюда ничего не уходит.
 fn here(url: &str) -> bool {
     ["localhost", "127.0.0.1", "[::1]"].contains(&crate::web::site(url).as_str())
 }

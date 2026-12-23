@@ -1,4 +1,3 @@
-//! Серверы MCP внутри плагинов. Здесь их только находят: запускать ли, решает пользователь.
 use super::{FILES, Plugin, text, walk};
 use crate::mcp::Found;
 use serde_json::{Value, json};
@@ -13,7 +12,6 @@ pub fn servers(plugins: &[Plugin], root: &Path) -> Vec<Found> {
     each.collect()
 }
 
-/// Папки, для которых написаны настройки, и сами настройки.
 pub(super) fn find(files: &Path) -> Vec<(PathBuf, String)> {
     let mut found = Vec::new();
     for path in walk(files) {
@@ -40,7 +38,6 @@ pub(super) fn find(files: &Path) -> Vec<(PathBuf, String)> {
     unique
 }
 
-/// В описании плагина лежат либо сами настройки, либо путь к ним внутри плагина.
 fn settings(root: &Path, item: &Value) -> Option<String> {
     let Some(path) = item.as_str().map(Path::new) else {
         return item.is_object().then(|| json!({"mcpServers":item}).to_string());
