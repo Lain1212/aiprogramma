@@ -64,6 +64,7 @@ pub const BROWSER: &str = "browser";
 pub const PHONE: &str = "send_to_phone";
 pub const SCHEDULE: &str = "schedule";
 pub const UNDO: &str = "undo_changes";
+pub const LEARN: &str = "save_skill";
 const FOREIGN: &str = crate::mcp::USE;
 
 const fn kind(
@@ -94,6 +95,7 @@ const ALL: &[Kind] = &[
     kind("play_video", "Включение видео", Play, Changes, Plain),
     kind(HELPERS, "Помощники", Helpers, Looks, Text),
     kind(SKILL, "Навык", Skill, Looks, Text),
+    kind(LEARN, "Новый навык", Skill, Changes, Plain),
     kind(BROWSER, "Действие на сайте", Globe, Inputs, Plain),
     kind("open_app", "Открытие программы", Window, Changes, Plain),
     kind("window", "Управление окном", Window, Changes, Plain),

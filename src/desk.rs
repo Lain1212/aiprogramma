@@ -1,4 +1,5 @@
 //! Стол: чаты, настройки, модель и помощник. Окно, голос и телефон работают с ними только отсюда.
+pub mod lessons;
 pub mod models;
 pub mod offers;
 pub mod story;
@@ -8,12 +9,13 @@ use crate::{
     agent::{Agent, Decision, Env, State},
     download::Asset,
     paths,
-    plugins::Skill,
+    plugins::{Plugin, Skill, own},
     projector,
     storage::{AppSettings, AppStore, ChatMessage, ChatThread, Project, Role},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -30,6 +32,10 @@ pub struct Desk {
     pub current: ChatThread,
     pub agent: Agent,
     pub skills: Vec<Skill>,
+    /// Навыки, которым помощника научил пользователь.
+    pub own: Plugin,
+    /// Навыки, какими их видят чаты, где с тех пор появились новые.
+    before: HashMap<String, Vec<Skill>>,
     pub models: Vec<PathBuf>,
     pub missing_vision: Option<&'static Asset<'static>>,
     /// Прежние сообщения изменились, а не только добавились новые.
@@ -49,6 +55,7 @@ impl Desk {
         let projects = store.load_projects();
         let journal = store.journal.clone();
         std::thread::spawn(move || journal.tidy());
+        let own = own::open(&store.skills());
         let desk = Self {
             store,
             settings,
@@ -57,6 +64,8 @@ impl Desk {
             current: ChatThread::blank(),
             agent,
             skills: Vec::new(),
+            own,
+            before: HashMap::new(),
             models: Vec::new(),
             missing_vision: None,
             reshaped: false,
@@ -105,9 +114,14 @@ impl Desk {
             settings: &self.settings,
             store: &self.store,
             skills: &self.skills,
+            listed: self.before.get(&chat.id).unwrap_or(&self.skills),
             project: self.projects.iter().find(|project| project.id == chat.project),
         };
-        Some(f(&mut self.agent, chat, &env))
+        let result = f(&mut self.agent, chat, &env);
+        if std::mem::take(&mut self.agent.learned) {
+            self.learned();
+        }
+        Some(result)
     }
 
     fn touch(&mut self) {

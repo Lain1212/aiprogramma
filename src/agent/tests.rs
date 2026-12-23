@@ -7,6 +7,7 @@ use crate::{
     chat::{Delta, Failure, Reply},
     computer::{self, Observation},
     mcp::fixture::{KEY, Site},
+    plugins,
     runtime::{Event, Outbox, Ready},
     storage::{Level, Outcome, Tone},
 };
@@ -65,6 +66,7 @@ impl Bench {
             settings: &self.settings,
             store: &self.store,
             skills: &self.skills,
+            listed: &self.skills,
             project: self.project.as_ref(),
         };
         f(&mut self.agent, &mut self.chat, &env)
@@ -837,6 +839,65 @@ fn a_skill_is_offered_and_read_without_a_question() {
 }
 
 #[test]
+fn a_finished_task_becomes_a_skill() {
+    let mut b = Bench::new(Mode::Auto);
+    let root = b.store.skills();
+    b.say("Собери отчёт");
+    for (name, args) in [
+        ("run_command", json!({"command":"echo token=abc; echo отчёт"})),
+        ("run_command", json!({"command":"exit 3"})),
+        ("write_file", json!({"path":"итог.py","content":"print('готово')"})),
+        ("list_files", json!({"path":"."})),
+    ] {
+        b.call(name, args);
+        b.next_request();
+    }
+    b.reply("Готово");
+    b.say("Спасибо");
+    b.reply("Пожалуйста");
+
+    b.say("Запомни, как это делать");
+    let steps = json!(["Выполни команду", "Пароль: qwerty"]);
+    let save = json!({"name":"Отчёт за неделю","when":"Просят\nотчёт","steps":steps});
+    b.call("save_skill", save.clone());
+    let State::Asking(q) = &b.agent.state else { panic!("{:?}", b.agent.state) };
+    assert!(q.danger.is_some() && q.title == "Запоминаю навык «отчёт-за-неделю»", "{q:?}");
+    let text = q.detail.clone();
+    for part in ["Просят отчёт\n", "1. Выполни команду\n2. Пароль: ‹скрыто›", "\necho token=‹скрыто›; echo отчёт\n", "print('готово')"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains("exit 3") && !text.contains("list_files") && !text.contains("qwerty"));
+    b.with(|a, c, e| a.decide(c, e, Decision::Deny));
+    assert!(plugins::own::open(&root).skills.is_empty() && !b.agent.learned);
+
+    b.say("Всё-таки запомни");
+    b.call("save_skill", save);
+    b.with(|a, c, e| a.decide(c, e, Decision::Once));
+    b.next_request();
+    assert!(b.agent.learned && b.results().last().unwrap().1.contains("/отчёт-за-неделю"));
+    let recipe = plugins::own::recipe(&root, "отчёт-за-неделю").unwrap();
+    assert_eq!(super::lesson::shown(&recipe), text, "сохраняется ровно то, что показали");
+
+    b.reply("Запомнил");
+    b.chat.messages.clear();
+    b.say("Обнови навык");
+    b.call("save_skill", json!({"name":"отчёт за неделю","when":"Просят отчёт","steps":"Иначе"}));
+    let State::Asking(q) = &b.agent.state else { panic!("{:?}", b.agent.state) };
+    let (place, old, new) = q.change().unwrap();
+    assert!(place.contains("будет заменён") && old == text.as_str());
+    assert!(new.contains("Иначе\n\n## Что сработало") && new.contains("print('готово')"), "{new}");
+    b.with(|a, c, e| a.decide(c, e, Decision::Once));
+    b.next_request();
+
+    b.skills.push(Skill { name: "pdf".into(), about: String::new(), path: "a/pdf".into(), on: true });
+    b.settle();
+    b.call("save_skill", json!({"name":"PDF","when":"а","steps":"б"}));
+    b.next_request();
+    let (outcome, why) = b.results().pop().unwrap();
+    assert!(outcome == Outcome::Failed && why.contains("уже есть в плагине"), "{why}");
+}
+
+#[test]
 fn a_skill_can_be_called_by_name() {
     let mut b = skilled(Mode::Chat);
     let body = b.say("/pdf собери отчёт");
@@ -896,7 +957,7 @@ fn a_question_shows_what_will_change() {
     b.say("Запиши");
     let asked = |b: &Bench| match &b.agent.state {
         State::Asking(q) => {
-            q.change().map(|(about, old, new)| (about, old.to_owned(), new.to_owned()))
+            q.change().map(|(about, old, new)| (about, old.into_owned(), new.into_owned()))
         }
         other => panic!("{other:?}"),
     };

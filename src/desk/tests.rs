@@ -1,6 +1,7 @@
 use super::{bench::Bench, *};
 use crate::{
     chat::{Delta, Reply},
+    plugins,
     runtime::Event,
     storage::{Mode, ToolCall},
 };
@@ -80,6 +81,7 @@ fn a_finished_task_is_undone_by_a_button() {
     std::fs::create_dir_all(&work).unwrap();
     b.desk.settings.workspace = work.to_string_lossy().into_owned();
     b.desk.settings.mode = Mode::Auto;
+    b.warm();
     let read = |name: &str| std::fs::read_to_string(work.join(name)).unwrap_or_else(|_| "нет".into());
     let offer = |b: &Bench, id: &str, last: usize| b.desk.offer(b.desk.chat(id).unwrap(), last);
 
@@ -128,6 +130,60 @@ fn a_finished_task_is_undone_by_a_button() {
     b.desk.delete(&id).unwrap();
     assert!(copies.outlook(&id, first.task.parse().unwrap()).is_none());
     std::fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+fn a_saved_skill_does_not_change_the_talk_it_came_from() {
+    let mut b = Bench::new();
+    b.desk.settings.mode = Mode::Auto;
+    b.warm();
+    let id = b.desk.start("", user("собери отчёт")).unwrap();
+    for text in ["раз", "два"] {
+        b.act("run_command", json!({"command":format!("echo {text}")}));
+    }
+    b.reply("Готово");
+    let last = b.texts(&id).len() - 1;
+    let offer = |b: &Bench, last: usize| b.desk.offer(b.desk.chat(&id).unwrap(), last);
+    assert!(offer(&b, last).is_some_and(|offer| offer.teach && offer.files == 0 && offer.note.is_empty()));
+
+    b.desk.send(&id, user(offers::TEACH)).unwrap();
+    assert_eq!(offer(&b, last), None, "запомнить можно только последнюю задачу");
+    let before = b.last_request();
+    b.act("save_skill", json!({"name":"Отчёт","when":"Просят отчёт","steps":"1. Команда раз"}));
+    assert!(b.desk.asking().unwrap().danger.is_some());
+    b.desk.decide(Decision::Once);
+    let after = b.last_request();
+    assert_eq!(before["tools"], after["tools"]);
+    assert_eq!(before["messages"][0], after["messages"][0]);
+    assert!(!before["tools"].to_string().contains("use_skill"));
+    b.reply("Запомнил");
+    b.desk.tick().unwrap();
+    assert!(b.request().is_none(), "инструкции этого чата не перечитываются");
+    assert_eq!(offer(&b, b.texts(&id).len() - 1), None, "навык уже записан");
+
+    b.desk.send(&id, user("/отчёт за май")).unwrap();
+    let body = b.last_request();
+    assert!(body["tools"] == before["tools"] && body["messages"].to_string().contains("Команда раз"));
+    b.reply("Готово");
+
+    let new = b.desk.start("", user("привет")).unwrap();
+    let body = b.last_request();
+    assert!(body["tools"].to_string().contains("use_skill"));
+    assert!(body["messages"][0]["content"].as_str().unwrap().contains("- отчёт: Просят отчёт"));
+    b.desk.stop("Хватит");
+
+    assert!(b.desk.recipe("отчёт").unwrap().text.contains("echo два"));
+    b.desk.switch_skill("отчёт", false).unwrap();
+    assert!(b.desk.skills.is_empty() && b.desk.own.skills.len() == 1);
+    let recipe = plugins::own::Recipe { about: "Иначе".into(), text: "Так".into() };
+    b.desk.correct_skill("отчёт", &recipe).unwrap();
+    b.desk.connect(&[]);
+    assert!(b.desk.skills.is_empty() && b.desk.recipe("отчёт").unwrap() == recipe);
+    b.desk.switch_skill("отчёт", true).unwrap();
+    assert_eq!(b.desk.skills[0].about, "Иначе");
+    b.desk.remove_skill("отчёт").unwrap();
+    assert!(b.desk.skills.is_empty() && b.desk.own.skills.is_empty());
+    assert!(b.desk.chat(&new).is_some());
 }
 
 #[test]

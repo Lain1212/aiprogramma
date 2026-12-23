@@ -1,6 +1,7 @@
 use super::{
     Agent, Decision, Env, Output, Question, State, context, foreign,
     kinds::{self, Nature},
+    lesson,
     policy::{self, Places, Risk},
     taught,
     tools::{self, Tool},
@@ -156,6 +157,14 @@ impl Agent {
                 Ok(text) => Output { settled: *step != Step::List, ..Output::text(text) },
                 Err(e) => Output { failed: true, ..Output::text(format!("{e:#}")) },
             };
+            return self.completed(chat, env, output);
+        }
+        if let Tool::Learn(lesson) = &tool {
+            self.state = State::Working(tool.title());
+            let kept = lesson.keep(&env.store.skills());
+            self.learned |= kept.is_ok();
+            let output = kept.map(Output::done);
+            let output = output.unwrap_or_else(|e| Output { failed: true, ..Output::text(format!("{e:#}")) });
             return self.completed(chat, env, output);
         }
         if let Tool::Hand { path } = &tool {
@@ -467,6 +476,7 @@ pub(super) fn given(messages: &[ChatMessage], url: &str) -> bool {
 fn prepared(tool: Tool, env: &Env, chat: &ChatThread) -> Result<Tool> {
     match tool {
         Tool::Undo { .. } => undo::latest(chat, env),
+        Tool::Learn(draft) => lesson::compose(*draft, chat, env),
         tool => Ok(tool),
     }
 }

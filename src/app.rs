@@ -1,6 +1,7 @@
 mod composer;
 mod diff;
 mod header;
+mod lessons;
 mod line;
 mod markdown;
 mod models;
@@ -28,7 +29,9 @@ use crate::{
     images,
     jobs::Jobs,
     monitor::{ResourceMonitor, ResourceSnapshot},
-    platform, presence,
+    platform,
+    plugins::own::Recipe,
+    presence,
     storage::{AppSettings, Look, Project},
 };
 use std::{
@@ -213,6 +216,8 @@ pub struct App {
     link: String,
     /// Вставленные настройки сервера MCP.
     server: String,
+    /// Свой навык, который сейчас правят.
+    lesson: Option<(String, Recipe)>,
     brand: Option<egui::TextureHandle>,
     cache: Cache,
     v_down: bool,
@@ -255,6 +260,7 @@ impl App {
             wishes: settings.wishes.clone(),
             link: String::new(),
             server: String::new(),
+            lesson: None,
             brand: brand(ctx),
             cache: Cache::default(),
             v_down: false,

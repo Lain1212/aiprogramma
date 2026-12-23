@@ -391,6 +391,11 @@ impl AppStore {
         Ok(Self { journal: Journal::new(root.join("undo")), root, pictures: Vec::new() })
     }
 
+    /// Навыки, которым помощника научил сам пользователь.
+    pub fn skills(&self) -> PathBuf {
+        self.root.join("skills")
+    }
+
     pub fn load_settings(&self) -> AppSettings {
         fs::read(self.root.join("settings.json"))
             .ok()

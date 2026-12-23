@@ -129,7 +129,7 @@ fn doing(desk: &Desk, chat: &ChatThread) -> Doing {
                 None => Some("До конца задачи".into()),
             },
             place: change.as_ref().map(|(place, ..)| place.clone()).unwrap_or_default(),
-            change: change.map(|(_, old, new)| lines(&Diff::new(old, new))).unwrap_or_default(),
+            change: change.map(|(_, old, new)| lines(&Diff::new(&old, &new))).unwrap_or_default(),
         }
     });
     let waiting = desk.agent.addition.as_ref().map(|message| match message.content.trim() {
@@ -200,6 +200,7 @@ impl Thread {
                 files: offer.files,
                 done: offer.done,
                 note: offer.note,
+                teach: offer.teach,
             }));
             next.items.push(text);
             next.stamps.push(stamp);

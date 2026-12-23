@@ -1,9 +1,11 @@
 mod act;
+mod clean;
 pub mod context;
 mod crew;
 mod files;
 mod foreign;
 pub mod kinds;
+pub mod lesson;
 mod names;
 pub mod parcels;
 pub mod policy;
@@ -32,6 +34,7 @@ use parcels::Parcels;
 use prompt::{Key, Setup};
 use serde_json::json;
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet, VecDeque},
     path::Path,
     sync::{
@@ -76,15 +79,22 @@ pub struct Question {
 }
 
 impl Question {
-    pub fn change(&self) -> Option<(String, &str, &str)> {
+    /// Где и что поменяется: место, было, станет.
+    pub fn change(&self) -> Option<(String, Cow<'_, str>, Cow<'_, str>)> {
         match &self.tool {
             Tool::Edit { path, old, new, .. } => {
-                Some((path.display().to_string(), old.as_str(), new.as_str()))
+                Some((path.display().to_string(), old.into(), new.into()))
             }
             Tool::Write { path, content } => {
                 let note =
                     if self.replaces { " · файл уже есть и будет заменён целиком" } else { "" };
-                Some((format!("{}{note}", path.display()), "", content.as_str()))
+                Some((format!("{}{note}", path.display()), "".into(), content.into()))
+            }
+            Tool::Learn(lesson) => {
+                let old = lesson.old.as_ref().map(lesson::shown).unwrap_or_default();
+                let note = if old.is_empty() { "" } else { " · уже есть и будет заменён" };
+                let place = format!("Навык «{}»{note}", lesson.name);
+                Some((place, old.into(), lesson::shown(&lesson.recipe).into()))
             }
             _ => None,
         }
@@ -130,6 +140,8 @@ pub struct Env<'a> {
     pub settings: &'a AppSettings,
     pub store: &'a AppStore,
     pub skills: &'a [Skill],
+    /// Навыки, о которых этому чату сказано в самом начале. Посреди разговора список не меняется.
+    pub listed: &'a [Skill],
     pub project: Option<&'a Project>,
 }
 
@@ -194,6 +206,8 @@ pub struct Agent {
     pub servers: Servers,
     offer: Arc<Offer>,
     pub stopped: bool,
+    /// Появился новый навык: стол должен его подключить.
+    pub learned: bool,
     questions: u64,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
@@ -227,6 +241,7 @@ impl Agent {
             offer: servers.offer(),
             servers,
             stopped: false,
+            learned: false,
             questions: 0,
             wake,
         }

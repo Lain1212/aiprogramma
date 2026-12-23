@@ -36,7 +36,7 @@ impl Setup {
             tone: settings.tone,
             wishes: settings.wishes.clone(),
             project: env.project.map(|p| (p.name.clone(), p.wishes.trim().to_owned())),
-            skills: env.skills.iter().map(|s| (s.name.clone(), s.about.clone())).collect(),
+            skills: env.listed.iter().map(|s| (s.name.clone(), s.about.clone())).collect(),
         }
     }
 }

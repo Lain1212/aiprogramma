@@ -1,11 +1,13 @@
 mod catalog;
 mod matter;
+pub mod own;
 mod servers;
 mod source;
 
 use crate::platform::write_atomic;
 use anyhow::{Context, Result, ensure};
 pub use catalog::{CATALOG, Offer};
+pub use matter::{slug, tidy};
 use serde::{Deserialize, Serialize};
 pub use servers::servers;
 pub use source::Order;
@@ -25,6 +27,9 @@ const NOTE: &str = "Инструкция написана для другого 
     Bash — run_command, Read — read_file, Write — write_file, Edit — edit_file, Glob и Grep — list_files. \
     Относительные пути считай от папки навыка. Команды в Windows выполняет PowerShell. \
     Просьбы пользователя важнее навыка, разрешения приложения остаются в силе.";
+
+const OWN: &str = "Ты записал его раньше по просьбе пользователя. Делай по нему, но новая просьба важнее. \
+    Если что-то изменилось и шаг не сработал, сделай иначе и скажи об этом.";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skill {
@@ -131,7 +136,12 @@ impl Plugin {
 impl Skill {
     pub fn read(&self) -> Result<String> {
         let text = text(&self.path)?;
-        let body = matter::parse(&text).body;
+        let head = matter::parse(&text);
+        if head.own {
+            let body = crate::text::clip(head.body.trim(), SHOWN);
+            return Ok(format!("Навык {}. {OWN}\n\nИнструкция:\n{body}", self.name));
+        }
+        let body = head.body;
         let dir = self.path.parent().context("Нет папки навыка")?;
         let mut out = format!(
             "Навык {}. Если инструкция ниже сокращена, вызови use_skill ещё раз.\nПапка навыка: {}\n{NOTE}\n",

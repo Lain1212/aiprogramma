@@ -30,12 +30,17 @@ impl Bench {
         let (host, out, asked) = Host::fake(READY);
         desk.agent.host = host;
         desk.settings.model_path = "m.gguf".into();
-        // Сначала модель читает инструкции, чтобы первый ответ пришёл быстрее.
-        desk.tick().unwrap();
-        assert!(asked().is_some());
-        out.send(Event::Done(Ok(Reply::default())));
-        desk.tick().unwrap();
-        Self { desk, out, asked: Box::new(asked) }
+        let mut bench = Self { desk, out, asked: Box::new(asked) };
+        bench.warm();
+        bench
+    }
+
+    /// Модель заранее читает инструкции, чтобы первый ответ пришёл быстрее. Нужно и после смены настроек.
+    pub fn warm(&mut self) {
+        self.desk.tick().unwrap();
+        assert!(self.request().is_some());
+        self.out.send(Event::Done(Ok(Reply::default())));
+        self.desk.tick().unwrap();
     }
 
     /// Модель запускают заново. Готовой она станет после [`Self::wake`].
@@ -80,10 +85,13 @@ impl Bench {
         (self.asked)()
     }
 
+    pub fn last_request(&self) -> Value {
+        std::iter::from_fn(|| self.request()).last().expect("запрос к модели")
+    }
+
     /// Модель слышала это сообщение последним.
     pub fn heard(&self) -> String {
-        let bodies = std::iter::from_fn(|| (self.asked)());
-        let body = bodies.last().expect("запрос к модели");
+        let body = self.last_request();
         body["messages"].as_array().unwrap().last().unwrap()["content"].to_string()
     }
 

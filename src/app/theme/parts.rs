@@ -191,9 +191,9 @@ fn tick(ui: &Ui, center: Pos2, part: f32) {
     ui.painter().add(Shape::line(points, Stroke::new(1.8_f32, c().good)));
 }
 
-pub fn notes(ui: &mut Ui, name: &str, text: &mut String, hint: &str) {
+pub fn notes(ui: &mut Ui, name: &str, height: f32, text: &mut String, hint: &str) {
     Frame::new().fill(c().side).corner_radius(10).inner_margin(12).show(ui, |ui| {
-        super::scroll(name, 120.).show(ui, |ui| {
+        super::scroll(name, height).show(ui, |ui| {
             ui.add(
                 egui::TextEdit::multiline(text)
                     .frame(false)

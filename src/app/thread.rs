@@ -5,7 +5,10 @@ use super::{
 };
 use crate::{
     agent::Decision,
-    desk::story::{self, pace},
+    desk::{
+        offers::TEACH,
+        story::{self, pace},
+    },
     hub::Hub,
     storage::{ChatMessage, Role},
 };
@@ -45,6 +48,8 @@ pub(super) enum Act {
     Thinking(bool),
     Decide(Decision),
     Read(usize),
+    Undo(String),
+    Teach,
 }
 
 impl App {
@@ -113,6 +118,10 @@ impl App {
             Some(Act::Read(index)) => hub.read_message(index),
             Some(Act::Thinking(open)) => hub.desk.settings.show_thinking = open,
             Some(Act::Decide(decision)) => hub.desk.decide(decision),
+            Some(Act::Undo(task)) => hub.report(|hub| hub.desk.undo(&id, &task)),
+            Some(Act::Teach) => {
+                hub.report(|hub| hub.desk.send(&id, ChatMessage::new(Role::User, TEACH)));
+            }
             None => (),
         }
     }

@@ -259,6 +259,7 @@ fn a_task_is_undone_from_the_sofa() {
     let file = room.downloads.with_file_name("список.txt");
     std::fs::write(&file, "молоко").unwrap();
     room.bench.desk.settings.mode = Mode::Auto;
+    room.bench.warm();
     let message = ChatMessage::new(Role::User, "допиши хлеб");
     let id = room.bench.desk.start("", message).unwrap();
     room.bench.act("write_file", json!({"path":file,"content":"молоко, хлеб"}));

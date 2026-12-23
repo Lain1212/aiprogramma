@@ -19,7 +19,7 @@ pub(super) fn section(ui: &mut Ui, title: &str, about: &str, body: impl FnOnce(&
 }
 
 fn note(ui: &mut Ui, name: &str, text: &mut String, stored: &str, hint: &str) -> bool {
-    theme::notes(ui, name, text, hint);
+    theme::notes(ui, name, 120., text, hint);
     let mut save = false;
     if stored != *text {
         ui.horizontal(|ui| {

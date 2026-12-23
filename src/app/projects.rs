@@ -51,7 +51,7 @@ impl App {
             ui.add_space(6.);
             ui.label("Указания");
             let hint = "Что помощник должен знать и как отвечать в каждом чате проекта. Например: игра на Unity 6, пиши на C#, объясняй коротко";
-            theme::notes(ui, "project wishes", &mut project.wishes, hint);
+            theme::notes(ui, "project wishes", 120., &mut project.wishes, hint);
             ui.add_space(6.);
             ui.label("Папка");
             self.project_folder(ui, &mut project);

@@ -92,7 +92,7 @@ impl Agent {
     fn request(&mut self, chat: &mut ChatThread, env: &Env, ready: &Ready) -> Value {
         let settings = env.settings;
         let system = self.system(chat, env, ready.vision);
-        let mut tools = tools::schemas(&Access::of(settings), env.skills);
+        let mut tools = tools::schemas(&Access::of(settings), env.listed);
         if settings.mode != Mode::Chat {
             tools.extend(self.offer.schemas());
         }

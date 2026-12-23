@@ -7,12 +7,14 @@ const NAME: usize = 64;
 pub struct Matter<'a> {
     pub name: String,
     pub about: String,
+    /// Навык записал сам помощник.
+    pub own: bool,
     pub body: &'a str,
 }
 
 pub fn parse(text: &str) -> Matter<'_> {
     let (head, body) = split(text);
-    let (mut name, mut about) = (String::new(), String::new());
+    let (mut name, mut about, mut own) = (String::new(), String::new(), false);
     let mut lines = head.lines().peekable();
     while let Some(line) = lines.next() {
         let Some((key, first)) = line.split_once(':').filter(|_| !nested(line)) else { continue };
@@ -24,10 +26,11 @@ pub fn parse(text: &str) -> Matter<'_> {
         match key.trim() {
             "name" => name = scalar(&value),
             "description" => about = scalar(&value),
+            "own" => own = value == "true",
             _ => (),
         }
     }
-    Matter { name, about, body }
+    Matter { name, about, own, body }
 }
 
 fn split(text: &str) -> (&str, &str) {
@@ -156,7 +159,8 @@ mod tests {
         assert_eq!((found.name.as_str(), found.about.as_str()), ("Имя", "Что"));
         assert_eq!(found.body, "# Тело\r\n");
         let plain = "# Заголовок\n\nПервый\nабзац.\n\nВторой.";
-        assert_eq!(parse(plain), Matter { name: String::new(), about: String::new(), body: plain });
+        let bare = Matter { name: String::new(), about: String::new(), own: false, body: plain };
+        assert_eq!(parse(plain), bare);
         assert_eq!(paragraph(plain), "Первый абзац.");
         let open = "---\nname: a\nбез конца";
         assert_eq!(parse(open).body, open);

@@ -4,7 +4,10 @@ use crate::{
         Decision, Helper, Question, Stage,
         kinds::{self, Mark, Shape},
     },
-    desk::story::{call_of, change_of, pretty, works},
+    desk::{
+        offers::Offer,
+        story::{Work, call_of, change_of, pretty, works},
+    },
     diff::Diff,
     hub::Hub,
     storage::{Outcome, Role},
@@ -19,25 +22,35 @@ impl App {
         let mut works = works(&hub.desk.current.messages, hub.desk.working_here()).into_iter().peekable();
         let mut index = 0;
         while index < count {
-            let Some(work) = works.next_if(|work| work.steps.start == index) else {
-                self.sized(hub, ui, index, count, act);
-                index += 1;
-                continue;
-            };
-            index = work.steps.end;
-            ui.push_id(("work", work.steps.start), |ui| {
-                ui.add_space(6.);
-                let header = |ui: &mut Ui| theme::caption(ui, theme::weak(work.title).size(14.));
-                theme::unfold(ui, "work", false, header, |ui| {
-                    for index in work.steps {
-                        self.sized(hub, ui, index, count, act);
-                    }
-                });
-                ui.add_space(2.);
-                ui.separator();
-                ui.add_space(2.);
-            });
+            match works.next_if(|work| work.steps.start == index) {
+                Some(work) => {
+                    index = work.steps.end;
+                    self.work(hub, ui, work, count, act);
+                }
+                None => {
+                    self.sized(hub, ui, index, count, act);
+                    index += 1;
+                }
+            }
+            if let Some(offer) = hub.desk.offer(&hub.desk.current, index - 1) {
+                ui.add_enabled_ui(hub.desk.agent.idle(), |ui| offered(ui, offer, act));
+            }
         }
+    }
+
+    fn work(&mut self, hub: &Hub, ui: &mut Ui, work: Work, count: usize, act: &mut Option<Act>) {
+        ui.push_id(("work", work.steps.start), |ui| {
+            ui.add_space(6.);
+            let header = |ui: &mut Ui| theme::caption(ui, theme::weak(work.title).size(14.));
+            theme::unfold(ui, "work", false, header, |ui| {
+                for index in work.steps {
+                    self.sized(hub, ui, index, count, act);
+                }
+            });
+            ui.add_space(2.);
+            ui.separator();
+            ui.add_space(2.);
+        });
     }
 
     pub(super) fn worked(&self, hub: &Hub, answer: usize) -> bool {
@@ -102,6 +115,34 @@ impl App {
             });
         });
     }
+}
+
+/// Что можно сделать с законченной задачей.
+fn offered(ui: &mut Ui, offer: Offer, act: &mut Option<Act>) {
+    ui.add_space(4.);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8., 6.);
+        if offer.files > 0 {
+            let button = theme::second(ui, format!("{}  Вернуть как было", icon::ARROW_COUNTER_CLOCKWISE));
+            let about = format!("Файлы станут такими, какими были до этой задачи. Сколько их: {}", offer.files);
+            if button.on_hover_text(about).clicked() {
+                *act = Some(Act::Undo(offer.task));
+            }
+        }
+        if offer.teach {
+            let button = theme::second(ui, format!("{}  Запомнить, как это делать", icon::PUZZLE_PIECE));
+            let about = "Помощник запишет навык и в следующий раз сделает так же. Сначала покажет, что записал";
+            if button.on_hover_text(about).clicked() {
+                *act = Some(Act::Teach);
+            }
+        }
+        if offer.done {
+            ui.label(theme::weak("Файлы этой задачи возвращены").size(12.5));
+        }
+        if !offer.note.is_empty() {
+            ui.label(theme::weak(offer.note).size(12.5));
+        }
+    });
 }
 
 fn picture(mark: Mark) -> &'static str {
@@ -190,7 +231,7 @@ pub(super) fn ask(ui: &mut Ui, question: &Question, act: &mut Option<Act>) {
         }
         if let Some((about, old, new)) = question.change() {
             ui.label(theme::weak(about));
-            framed(ui, |ui| diff::show(ui, &Diff::new(old, new)));
+            framed(ui, |ui| diff::show(ui, &Diff::new(&old, &new)));
         } else if !question.detail.contains(&question.title) {
             ui.label(&question.title);
         }

@@ -381,7 +381,7 @@ impl Hub {
 
     /// Навыки и серверы включённых плагинов достаются помощнику.
     pub fn share_plugins(&mut self) {
-        self.desk.skills = plugins::enabled(&self.plugins);
+        self.desk.connect(&self.plugins);
         self.desk.agent.servers.offered(plugins::servers(&self.plugins, &paths::plugins()));
     }
 

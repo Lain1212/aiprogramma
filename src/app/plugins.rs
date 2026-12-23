@@ -45,13 +45,13 @@ fn tile(ui: &mut Ui, id: &str) {
     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, logo(id), font, color);
 }
 
-fn heading(ui: &mut Ui, text: &str) {
+pub(super) fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(20.);
     ui.label(theme::title(text, 16.));
     ui.add_space(4.);
 }
 
-fn entry(ui: &mut Ui, id: &str, about: impl FnOnce(&mut Ui), side: impl FnOnce(&mut Ui)) {
+pub(super) fn entry(ui: &mut Ui, id: &str, about: impl FnOnce(&mut Ui), side: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.;
         tile(ui, id);
@@ -87,6 +87,7 @@ impl App {
             ui.add_space(8.);
             ui.label(RichText::new(text).color(theme::c().bad));
         }
+        self.own_skills(hub, ui);
         let mut act = None;
         if !hub.plugins.is_empty() {
             heading(ui, "Установлены");

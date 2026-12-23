@@ -1,7 +1,8 @@
 use super::{
     Output, files,
     foreign::Deed,
-    kinds::{HELPERS, PHONE, SCHEDULE, SKILL, UNDO},
+    kinds::{HELPERS, LEARN, PHONE, SCHEDULE, SKILL, UNDO},
+    lesson::{self, Lesson},
     policy::{self, Places, Risk},
     shell,
 };
@@ -10,7 +11,7 @@ use crate::{
     browser::{self, Action, Kind, Press},
     computer::{self, Arrange, Button, DesktopAction, Direction},
     journal::{self, Trail},
-    plugins::Skill,
+    plugins::{Skill, own::Recipe},
     storage::{AppSettings, Mode, ToolCall},
     web,
 };
@@ -67,6 +68,8 @@ pub enum Tool {
     Play { query: String, latest: bool },
     Helpers { tasks: Vec<String> },
     Skill { name: String },
+    /// Сохранить навык. Проверенные вызовы добавляет `lesson::compose`.
+    Learn(Box<Lesson>),
     Window { name: String, order: Arrange },
     Desktop(DesktopAction),
     Browse(browser::Request),
@@ -206,6 +209,15 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
             &[],
         ),
     ]);
+    all.push(function(
+        LEARN,
+        "Сохранить навык, чтобы потом делать такую задачу сразу правильно. Вызови, если просят запомнить, \
+         как это делать. Удачные вызовы последней задачи приложение допишет само. Навык с тем же именем заменяется",
+        json!({"name":s("Название, 1–3 слова"),
+            "when":s("В каких задачах применять, одним предложением"),
+            "steps":s("Шаги, что важно и чего избегать. Без паролей и личного")}),
+        &["name", "when", "steps"],
+    ));
     if phone {
         all.push(function(
             PHONE,
@@ -369,6 +381,26 @@ impl<'de> Deserialize<'de> for Tasks {
     }
 }
 
+/// Шаги приходят и текстом, и списком.
+#[derive(Default)]
+struct Steps(String);
+
+impl<'de> Deserialize<'de> for Steps {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(Self(match Value::deserialize(d)? {
+            Value::String(text) => text,
+            Value::Array(items) => {
+                let line = |(i, item): (usize, &Value)| match item.as_str() {
+                    Some(text) => format!("{}. {text}", i + 1),
+                    None => format!("{}. {item}", i + 1),
+                };
+                items.iter().enumerate().map(line).collect::<Vec<_>>().join("\n")
+            }
+            _ => return Err(serde::de::Error::custom("steps — это текст")),
+        }))
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Args {
@@ -411,6 +443,8 @@ struct Args {
     url: String,
     part: Num,
     tasks: Tasks,
+    when: String,
+    steps: Steps,
     #[serde(rename = "do")]
     act: String,
     n: Num,
@@ -529,6 +563,12 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
             let name = a.name.trim().trim_start_matches('/');
             anyhow::ensure!(!name.is_empty(), "Не хватает поля name");
             Tool::Skill { name: name.to_owned() }
+        }
+        LEARN => {
+            ensure!(!a.when.trim().is_empty(), "Не хватает поля when");
+            ensure!(!a.steps.0.trim().is_empty(), "Не хватает поля steps");
+            let recipe = Recipe { about: a.when, text: a.steps.0 };
+            Tool::Learn(Box::new(Lesson { name: a.name, recipe, old: None }))
         }
         "open_app" => match computer::known(&a.name) {
             Some([app, ..]) => Tool::Desktop(DesktopAction::Launch { app: (*app).into() }),
@@ -662,6 +702,9 @@ impl Tool {
                 Risk::Danger("Файл слишком большой для запасной копии, вернуть его потом не выйдет")
             }
             Self::Undo { .. } => Risk::Ask,
+            Self::Learn(_) => {
+                Risk::Danger("По этому тексту помощник будет работать и в других чатах. Прочитайте его")
+            }
             Self::Write { path, .. } | Self::Edit { path, .. } | Self::Delete { path } => {
                 places.write(path)
             }
@@ -746,6 +789,7 @@ impl Tool {
                 format!("Включаю {what}{}", crate::text::clip(query, 80))
             }
             Self::Helpers { tasks } => Self::helpers_title(tasks.len()),
+            Self::Learn(lesson) => format!("Запоминаю навык «{}»", lesson.name),
             Self::Skill { name } => format!("Подключаю навык {}", crate::text::clip(name, 80)),
             Self::Desktop(action) => window_title(action),
             Self::Browse(request) => page_title(request),
@@ -769,6 +813,7 @@ impl Tool {
             | Self::Delete { path } => path.display().to_string(),
             Self::Move { from, to } => format!("{}\n→ {}", from.display(), to.display()),
             Self::Undo { files, .. } => files.clone(),
+            Self::Learn(lesson) => lesson::shown(&lesson.recipe),
             Self::Remember { note } => note.clone(),
             Self::Schedule(Step::Add(order)) => {
                 let then = order.then.map(|then| format!("\nПотом {}", then.text())).unwrap_or_default();
@@ -832,6 +877,7 @@ impl Tool {
             | Self::Browse(_)
             | Self::Foreign(_)
             | Self::Undo { .. }
+            | Self::Learn(_)
             | Self::Hand { .. }
             | Self::Schedule(_)
             | Self::Helpers { .. }

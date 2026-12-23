@@ -1,10 +1,16 @@
 //! Что предложить под законченной задачей.
 use super::Desk;
 use crate::{
-    agent::undo::{begins, lasting, number, span},
-    storage::ChatThread,
+    agent::{
+        lesson::worthy,
+        undo::{begins, lasting, number, span},
+    },
+    storage::{ChatThread, Mode},
 };
 use anyhow::{Context, Result, ensure};
+
+/// Кнопка «Запомнить» отправляет помощнику эту просьбу.
+pub const TEACH: &str = "Запомни, как это делать";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Offer {
@@ -12,10 +18,12 @@ pub struct Offer {
     pub task: String,
     /// Сколько файлов ещё можно вернуть.
     pub files: usize,
-    /// Файлы уже возвращали.
+    /// Всё, что можно, уже вернули.
     pub done: bool,
     /// Чего вернуть не получится. Эти слова стоят рядом с кнопкой.
     pub note: String,
+    /// Из этой задачи получится навык.
+    pub teach: bool,
 }
 
 impl Desk {
@@ -25,17 +33,21 @@ impl Desk {
         let ends = messages.get(last + 1).map_or(!self.working_on(&chat.id), begins);
         let ask = messages.get(..=last)?.iter().rev().find(|message| begins(message));
         let task = number(ask.filter(|_| ends)?);
-        let outlook = self.store.journal.outlook(&chat.id, task)?;
+        let own = span(messages, task);
+        let latest = last + 1 == messages.len() && self.settings.mode != Mode::Chat;
+        let teach = latest && worthy(own);
+        let outlook = self.store.journal.outlook(&chat.id, task).unwrap_or_default();
         let files = outlook.files.len();
         let mut note = Vec::new();
-        if !lasting(span(messages, task)).is_empty() {
+        if files > 0 && !lasting(own).is_empty() {
             note.push("Команды и действия в окнах и на сайтах отменить нельзя".to_owned());
         }
         if !outlook.lost.is_empty() {
             note.push(format!("Без запасной копии из-за размера: {}", outlook.lost.len()));
         }
-        let offer = Offer { task: task.to_string(), files, done: outlook.done, note: note.join(". ") };
-        (files > 0 || offer.done || !outlook.lost.is_empty()).then_some(offer)
+        let done = outlook.done && files == 0;
+        let offer = Offer { task: task.to_string(), files, done, note: note.join(". "), teach };
+        (files > 0 || done || teach || !offer.note.is_empty()).then_some(offer)
     }
 
     /// Возвращает файлы, какими они были до этой задачи. Итог появится в чате ответом помощника.
