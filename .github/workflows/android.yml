@@ -6,6 +6,7 @@ on:
     paths:
       - android/**
       - src/phone/**
+      - .github/phone.*
       - .github/workflows/android.yml
   workflow_call:
   workflow_dispatch:
