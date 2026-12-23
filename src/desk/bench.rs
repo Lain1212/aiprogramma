@@ -1,12 +1,17 @@
 //! Стол с подставной моделью: что она ответит, решает проверка.
 use super::Desk;
 use crate::{
+    agent::State,
     chat::{Delta, Reply},
     host::{Host, Status},
     runtime::{Event, Outbox, Ready},
+    storage::ToolCall,
 };
 use serde_json::Value;
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 const READY: Ready = Ready { ctx: 16384, vision: true, gpu: true, spills: None, pace: None };
 
@@ -49,6 +54,25 @@ impl Bench {
         self.out.send(Event::Delta(Delta::Text(text.into())));
         self.out.send(Event::Done(Ok(Reply::default())));
         self.desk.tick().unwrap();
+    }
+
+    /// Модель вызывает инструмент, и он выполняется до конца.
+    pub fn act(&mut self, name: &str, arguments: Value) {
+        let id = uuid::Uuid::new_v4().to_string();
+        let call = ToolCall { id, name: name.into(), arguments: arguments.to_string() };
+        self.out.send(Event::Done(Ok(Reply { calls: vec![call], ..Reply::default() })));
+        self.settle();
+    }
+
+    /// Ждёт, пока инструмент закончит.
+    pub fn settle(&mut self) {
+        let start = Instant::now();
+        self.desk.tick().unwrap();
+        while matches!(self.desk.agent.state, State::Working(_)) {
+            assert!(start.elapsed() < Duration::from_secs(20), "инструмент не закончил");
+            std::thread::sleep(Duration::from_millis(5));
+            self.desk.tick().unwrap();
+        }
     }
 
     /// О чём сейчас спрашивают модель.

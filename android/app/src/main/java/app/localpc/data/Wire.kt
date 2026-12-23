@@ -187,6 +187,21 @@ data class Doing(
     val waiting: String? = null,
 )
 
+/** Вернуть файлы, какими они были до задачи. */
+@Serializable
+data class Offer(
+    /** Под каким куском переписки это показать. */
+    val after: Int = 0,
+    /** Номер задачи для просьбы `Undo`. */
+    val task: String = "",
+    /** Сколько файлов можно вернуть. Ноль значит, что кнопка не нужна. */
+    val files: Int = 0,
+    /** Файлы уже вернули, об этом стоит написать вместо кнопки. */
+    val done: Boolean = false,
+    /** Чего вернуть не получится. Показать рядом с кнопкой. */
+    val note: String = "",
+)
+
 @Serializable
 data class Head(
     val id: String = "",
@@ -194,6 +209,8 @@ data class Head(
     val project: String = "",
     val pinned: Boolean = false,
     val doing: Doing = Doing(),
+    /** Что предложить под законченными задачами. */
+    val offers: List<Offer> = emptyList(),
 )
 
 @Serializable
@@ -386,6 +403,14 @@ sealed interface Order {
     @Serializable
     data class Stop(
         val chat: String = "",
+    ) : Order
+
+    /** Вернуть файлы, какими они были до задачи. Итог придёт в чат ответом помощника. */
+    @SerialName("undo")
+    @Serializable
+    data class Undo(
+        val chat: String = "",
+        val task: String = "",
     ) : Order
 
     @SerialName("decide")

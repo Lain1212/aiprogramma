@@ -189,6 +189,60 @@ fn reads_freely_but_asks_before_writing() {
 }
 
 #[test]
+fn a_whole_task_is_undone_by_words() {
+    let mut b = Bench::new(Mode::Auto);
+    let file = |name: &str| b.dir.join("work").join(name);
+    let (a, moved, new) = (file("a.txt"), file("b/a.txt"), file("new.txt"));
+    std::fs::write(&a, "раз").unwrap();
+    b.say("Перепиши a.txt и разложи");
+    b.call("write_file", json!({"path":"a.txt","content":"два"}));
+    b.next_request();
+    b.call("move_path", json!({"from":"a.txt","to":"b/a.txt"}));
+    b.next_request();
+    // Дополнение не начинает новую задачу.
+    b.with(|a, c, e| a.add(c, e, "и new.txt", Vec::new()));
+    b.next_request();
+    b.call("write_file", json!({"path":"new.txt","content":"новый"}));
+    b.next_request();
+    b.call("run_command", json!({"command":"echo готово"}));
+    b.next_request();
+    b.reply("Сделано");
+    assert!(moved.is_file() && new.is_file() && !a.exists());
+
+    b.settings.mode = Mode::Ask;
+    b.say("Верни как было");
+    b.call("undo_changes", json!({}));
+    let State::Asking(q) = &b.agent.state else { panic!("{:?}", b.agent.state) };
+    assert!(q.title.contains("«Перепиши a.txt и разложи»") && q.danger.is_none(), "{}", q.title);
+    assert!(q.detail.contains("new.txt: в корзину") && q.detail.contains("a.txt: прежнее"), "{}", q.detail);
+    b.with(|a, c, e| a.decide(c, e, Decision::Once));
+    b.next_request();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "раз");
+    assert!(!new.exists() && !moved.parent().unwrap().exists());
+    let (outcome, said) = b.results().pop().unwrap();
+    assert_eq!(outcome, Outcome::Ok);
+    assert!(said.contains("отменить нельзя") && said.contains("- echo готово"), "{said}");
+
+    b.call("undo_changes", json!({}));
+    b.next_request();
+    let (outcome, said) = b.results().pop().unwrap();
+    assert!(outcome == Outcome::Failed && said.contains("Возвращать нечего"), "{said}");
+}
+
+#[test]
+fn a_file_too_large_for_a_copy_is_asked_even_in_auto_mode() {
+    let mut b = Bench::new(Mode::Auto);
+    let file = std::fs::File::create(b.dir.join("work/диск.img")).unwrap();
+    file.set_len(200 * 1024 * 1024).unwrap();
+    b.say("Очисти диск.img");
+    b.call("write_file", json!({"path":"диск.img","content":""}));
+    assert!(matches!(&b.agent.state, State::Asking(q) if q.danger.is_some_and(|why| why.contains("запасной копии"))));
+    b.with(|a, c, e| a.decide(c, e, Decision::Once));
+    b.next_request();
+    assert!(b.results()[0].1.contains("вернуть его не выйдет"));
+}
+
+#[test]
 fn auto_mode_works_alone_but_not_with_secrets() {
     let mut b = Bench::new(Mode::Auto);
     b.say("Сделай");

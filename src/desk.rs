@@ -1,5 +1,6 @@
 //! Стол: чаты, настройки, модель и помощник. Окно, голос и телефон работают с ними только отсюда.
 pub mod models;
+pub mod offers;
 pub mod story;
 
 use crate::{
@@ -46,6 +47,8 @@ impl Desk {
         agent.agenda = Agenda::open(store.schedule_path());
         let (chats, broken) = store.load_chats();
         let projects = store.load_projects();
+        let journal = store.journal.clone();
+        std::thread::spawn(move || journal.tidy());
         let desk = Self {
             store,
             settings,

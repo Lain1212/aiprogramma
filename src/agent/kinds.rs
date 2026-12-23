@@ -63,6 +63,7 @@ pub const SKILL: &str = "use_skill";
 pub const BROWSER: &str = "browser";
 pub const PHONE: &str = "send_to_phone";
 pub const SCHEDULE: &str = "schedule";
+pub const UNDO: &str = "undo_changes";
 const FOREIGN: &str = crate::mcp::USE;
 
 const fn kind(
@@ -75,7 +76,7 @@ const fn kind(
     Kind { name, label, mark, nature, shape }
 }
 
-const ALL: [Kind; 29] = [
+const ALL: &[Kind] = &[
     kind("run_command", "Команда", Terminal, Looks, Plain),
     kind("read_file", "Чтение файла", File, Looks, Plain),
     kind("write_file", "Запись файла", Create, Changes, Change),
@@ -83,6 +84,7 @@ const ALL: [Kind; 29] = [
     kind("list_files", "Поиск файлов", Search, Looks, Plain),
     kind("move_path", "Перемещение", Folder, Changes, Plain),
     kind("delete_path", "Удаление в корзину", Trash, Changes, Plain),
+    kind(UNDO, "Возврат файлов", Edit, Changes, Plain),
     kind(PHONE, "Отправка на телефон", Phone, Changes, Plain),
     kind("remember", "Запись в память", Memory, Changes, Plain),
     kind(SCHEDULE, "Расписание", Clock, Changes, Plain),

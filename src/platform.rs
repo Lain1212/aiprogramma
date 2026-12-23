@@ -546,6 +546,16 @@ mod imp {
 
 pub use imp::*;
 
+/// Переносит файл или папку. Файл — и на другой диск.
+pub fn relocate(from: &Path, to: &Path) -> Result<()> {
+    if std::fs::rename(from, to).is_err() {
+        anyhow::ensure!(from.is_file(), "Не удалось переместить папку. Возможно, она занята");
+        std::fs::copy(from, to).context("Не удалось скопировать файл")?;
+        std::fs::remove_file(from).context("Файл скопирован, но исходный удалить не удалось")?;
+    }
+    Ok(())
+}
+
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     use io::Write;
     let dir = path.parent().context("Нет папки назначения")?;

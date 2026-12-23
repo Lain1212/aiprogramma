@@ -1,5 +1,8 @@
 use super::Output;
-use crate::platform::write_atomic;
+use crate::{
+    journal::{Change, Trail},
+    platform::{self, write_atomic},
+};
 use anyhow::{Context, Result, bail, ensure};
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1251};
 use std::{
@@ -125,23 +128,33 @@ pub fn read(path: &Path, from: usize, count: usize) -> Result<Output> {
     Ok(Output::text(out))
 }
 
-pub fn write(path: &Path, content: &str) -> Result<Output> {
+const LOST: &str = "\nПрежний файл слишком большой для запасной копии, вернуть его не выйдет. Скажи об этом пользователю";
+
+/// Записывает файл так, чтобы прежний можно было вернуть. Нужные папки создаёт сам.
+fn put(path: &Path, bytes: &[u8], trail: &Trail) -> Result<bool> {
+    trail.change(Change::Put(path, bytes), || {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("Не удалось создать {}", parent.display()))?;
+        }
+        write_atomic(path, bytes)
+    })
+}
+
+pub fn write(path: &Path, content: &str, trail: &Trail) -> Result<Output> {
     ensure!(!path.is_dir(), "{} — это папка", path.display());
     let existed = path.exists();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("Не удалось создать {}", parent.display()))?;
-    }
-    write_atomic(path, content.as_bytes())?;
+    let safe = put(path, content.as_bytes(), trail)?;
     Ok(Output::done(format!(
-        "{} {} · строк: {}",
+        "{} {} · строк: {}{}",
         if existed { "Перезаписан" } else { "Создан" },
         path.display(),
-        content.lines().count()
+        content.lines().count(),
+        if safe { "" } else { LOST }
     )))
 }
 
-pub fn edit(path: &Path, old: &str, new: &str, all: bool) -> Result<Output> {
+pub fn edit(path: &Path, old: &str, new: &str, all: bool, trail: &Trail) -> Result<Output> {
     let (text, encoding, bom) = decode(&load(path)?)?;
     ensure!(!old.is_empty(), "Пустой old_text. Для нового файла есть write_file");
     let windows = text.contains("\r\n");
@@ -159,8 +172,9 @@ pub fn edit(path: &Path, old: &str, new: &str, all: bool) -> Result<Output> {
         "Фрагмент встречается {found} раз. Добавь соседние строки или all=true"
     );
     ensure!(old != new, "Новый текст совпадает со старым");
-    write_atomic(path, &encode(&text.replace(&old, &new), encoding, bom)?)?;
-    Ok(Output::done(format!("Изменён {} · замен: {found}", path.display())))
+    let safe = put(path, &encode(&text.replace(&old, &new), encoding, bom)?, trail)?;
+    let note = if safe { "" } else { LOST };
+    Ok(Output::done(format!("Изменён {} · замен: {found}{note}", path.display())))
 }
 
 fn size(bytes: u64) -> String {
@@ -257,25 +271,25 @@ pub fn list(path: &Path, find: &str, text: &str, cancel: &AtomicBool) -> Result<
     Ok(Output::text(out))
 }
 
-pub fn relocate(from: &Path, to: &Path) -> Result<Output> {
+pub fn relocate(from: &Path, to: &Path, trail: &Trail) -> Result<Output> {
     ensure!(from.exists(), "Нет {}", from.display());
     let to = if to.is_dir() { to.join(from.file_name().context("Нет имени")?) } else { to.into() };
     ensure!(!to.exists(), "{} уже существует", to.display());
-    if let Some(parent) = to.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    if fs::rename(from, &to).is_err() {
-        ensure!(from.is_file(), "Не удалось переместить папку. Возможно, она занята");
-        fs::copy(from, &to).context("Не удалось скопировать файл")?;
-        fs::remove_file(from).context("Файл скопирован, но исходный удалить не удалось")?;
-    }
+    trail.change(Change::Move(from, &to), || {
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        platform::relocate(from, &to)
+    })?;
     Ok(Output::done(format!("Перемещено в {}", to.display())))
 }
 
-pub fn delete(path: &Path) -> Result<Output> {
+pub fn delete(path: &Path, trail: &Trail) -> Result<Output> {
     ensure!(path.symlink_metadata().is_ok(), "Нет {}", path.display());
     ensure!(path.parent().is_some_and(|p| p.parent().is_some()), "Корневые папки удалять нельзя");
-    trash::delete(path).map_err(|e| anyhow::anyhow!("Не удалось отправить в корзину: {e}"))?;
+    trail.change(Change::Delete(path), || {
+        trash::delete(path).map_err(|e| anyhow::anyhow!("Не удалось отправить в корзину: {e}"))
+    })?;
     Ok(Output::done(format!("{} в корзине", path.display())))
 }
 
@@ -307,11 +321,11 @@ mod tests {
         let path = dir.join("старый.txt");
         fs::write(&path, WINDOWS_1251.encode("раз\r\nдва\r\nтри").0).unwrap();
         assert!(read(&path, 1, 100).unwrap().text.contains("два"));
-        edit(&path, "раз\nдва", "раз\nДВА", false).unwrap();
+        edit(&path, "раз\nдва", "раз\nДВА", false, &Trail::default()).unwrap();
         assert_eq!(fs::read(&path).unwrap(), WINDOWS_1251.encode("раз\r\nДВА\r\nтри").0.as_ref());
         let wide = encode("a\r\nb", UTF_16LE, true).unwrap();
         fs::write(&path, &wide).unwrap();
-        edit(&path, "b", "я", false).unwrap();
+        edit(&path, "b", "я", false, &Trail::default()).unwrap();
         assert_eq!(fs::read(&path).unwrap(), encode("a\r\nя", UTF_16LE, true).unwrap());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -320,10 +334,10 @@ mod tests {
     fn edit_needs_one_exact_place() {
         let dir = dir();
         let path = dir.join("a.rs");
-        write(&path, "x = 1\nx = 1\n").unwrap();
-        assert!(edit(&path, "x = 1", "x = 2", false).unwrap_err().to_string().contains("2 раз"));
-        assert!(edit(&path, "y", "z", false).is_err());
-        edit(&path, "x = 1", "x = 2", true).unwrap();
+        write(&path, "x = 1\nx = 1\n", &Trail::default()).unwrap();
+        assert!(edit(&path, "x = 1", "x = 2", false, &Trail::default()).unwrap_err().to_string().contains("2 раз"));
+        assert!(edit(&path, "y", "z", false, &Trail::default()).is_err());
+        edit(&path, "x = 1", "x = 2", true, &Trail::default()).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "x = 2\nx = 2\n");
         fs::remove_dir_all(dir).unwrap();
     }
@@ -332,7 +346,7 @@ mod tests {
     fn reading_is_paged_and_listing_searches_deep() {
         let dir = dir();
         let text: String = (1..=50).map(|i| format!("строка {i}\n")).collect();
-        write(&dir.join("sub/deep/Notes.txt"), &text).unwrap();
+        write(&dir.join("sub/deep/Notes.txt"), &text, &Trail::default()).unwrap();
         let page = read(&dir.join("sub/deep/Notes.txt"), 11, 10).unwrap().text;
         assert!(page.contains("строки 11–20 из 50") && page.contains("from_line=21"));
         assert!(!page.contains("строка 21"));
@@ -355,9 +369,9 @@ mod tests {
         assert!(list(&dir, "b.", "корзина", &stop).unwrap().text.contains("найдено: 1\n"));
         fs::write(dir.join("b.bin"), [0, 159, 146, 150]).unwrap();
         assert!(read(&dir.join("b.bin"), 1, 10).is_err());
-        relocate(&dir.join("b.bin"), &dir.join("sub")).unwrap();
+        relocate(&dir.join("b.bin"), &dir.join("sub"), &Trail::default()).unwrap();
         assert!(dir.join("sub/b.bin").is_file());
-        assert!(relocate(&dir.join("sub/b.bin"), &dir.join("sub/deep/Notes.txt")).is_err());
+        assert!(relocate(&dir.join("sub/b.bin"), &dir.join("sub/deep/Notes.txt"), &Trail::default()).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 }

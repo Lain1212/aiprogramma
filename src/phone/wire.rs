@@ -232,6 +232,22 @@ wire! {
         project: String,
         pinned: bool,
         doing: Doing,
+        /// Что предложить под законченными задачами.
+        offers: Vec<Offer>,
+    }
+
+    /// Вернуть файлы, какими они были до задачи.
+    struct Offer {
+        /// Под каким куском переписки это показать.
+        after: usize,
+        /// Номер задачи для просьбы `Undo`.
+        task: String,
+        /// Сколько файлов можно вернуть. Ноль значит, что кнопка не нужна.
+        files: usize,
+        /// Файлы уже вернули, об этом стоит написать вместо кнопки.
+        done: bool,
+        /// Чего вернуть не получится. Показать рядом с кнопкой.
+        note: String,
     }
 
     /// Что происходит в чате прямо сейчас.
@@ -312,6 +328,8 @@ wire! {
         Edit { chat: String, index: usize, text: String },
         Retry { chat: String },
         Stop { chat: String },
+        /// Вернуть файлы, какими они были до задачи. Итог придёт в чат ответом помощника.
+        Undo { chat: String, task: String },
         Decide { question: u64, answer: Verdict },
         Rename { chat: String, title: String },
         Pin { chat: String, on: bool },

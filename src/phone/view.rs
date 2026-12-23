@@ -1,7 +1,7 @@
 //! Что видит телефон.
 use super::wire::{
-    Ask, ChatRow, DiffLine, Doing, Door, Engine, Head, Hearing, Helper, Home, Item, Model, Parcel,
-    Power, Project, Skill,
+    Ask, ChatRow, DiffLine, Doing, Door, Engine, Head, Hearing, Helper, Home, Item, Model, Offer,
+    Parcel, Power, Project, Skill,
 };
 use crate::{
     agent::{State, kinds},
@@ -152,14 +152,15 @@ impl Thread {
     pub fn of(desk: &Desk, id: &str, before: &Self) -> Option<Self> {
         let chat = desk.chat(id)?;
         let live = desk.working_on(id);
-        let head = Head {
+        let mut head = Head {
             id: chat.id.clone(),
             title: chat.title.clone(),
             project: chat.project.clone(),
             pinned: chat.pinned,
             doing: doing(desk, chat),
+            offers: Vec::new(),
         };
-        let mut next = Self { head: serde_json::to_string(&head).ok()?, ..Self::default() };
+        let mut next = Self::default();
         let messages = &chat.messages;
         let mut works = story::works(messages, live).into_iter().peekable();
         let mut index = 0;
@@ -192,10 +193,19 @@ impl Thread {
                     serde_json::to_string(&items).unwrap_or_else(|_| "[]".into()).into()
                 }
             };
+            let offer = desk.offer(chat, end - 1);
+            head.offers.extend(offer.map(|offer| Offer {
+                after: place,
+                task: offer.task,
+                files: offer.files,
+                done: offer.done,
+                note: offer.note,
+            }));
             next.items.push(text);
             next.stamps.push(stamp);
             index = end;
         }
+        next.head = serde_json::to_string(&head).ok()?;
         Some(next)
     }
 

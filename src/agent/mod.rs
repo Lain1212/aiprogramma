@@ -11,6 +11,7 @@ mod prompt;
 mod shell;
 mod talk;
 pub mod tools;
+pub mod undo;
 mod watch;
 
 use crate::{
@@ -18,6 +19,7 @@ use crate::{
     browser::{self, Browser},
     computer::{Computer, DesktopAction},
     host::{Host, Signal},
+    journal::Trail,
     mcp::{Offer, Servers},
     plugins::Skill,
     pointer,
@@ -162,6 +164,9 @@ struct Turn {
     proven: bool,
     thinking: Option<Instant>,
     started: Option<Instant>,
+    trail: Trail,
+    /// Модель в этой задаче не участвует: ответ — это итог последнего действия.
+    alone: bool,
 }
 
 pub struct Agent {
@@ -251,6 +256,7 @@ impl Agent {
         self.turn = Turn {
             id: uuid::Uuid::new_v4().to_string(),
             started: Some(Instant::now()),
+            trail: undo::trail(chat, env),
             ..Turn::default()
         };
         self.survey();
@@ -273,16 +279,18 @@ impl Agent {
         let Some(last) = chat.messages.last().filter(|m| m.role == Role::User) else { return };
         let Some(skill) = called(env.skills, &last.content) else { return };
         let tool = Tool::Skill { name: skill.name.clone() };
-        let call = ToolCall {
-            id: uuid::Uuid::new_v4().to_string(),
-            name: kinds::SKILL.into(),
-            arguments: json!({"name":skill.name}).to_string(),
-        };
+        self.pose(chat, kinds::SKILL, json!({"name":skill.name}).to_string());
+        self.record(chat, env, &tool.title(), taught(env.skills, &skill.name), false);
+    }
+
+    /// Вызов, который за модель сделало приложение.
+    fn pose(&mut self, chat: &mut ChatThread, name: &str, arguments: String) {
+        let id = uuid::Uuid::new_v4().to_string();
+        let call = ToolCall { id, name: name.into(), arguments };
         let mut message = ChatMessage::new(Role::Assistant, "");
         message.calls.push(call.clone());
         chat.push(message);
         self.turn.queue.push_back(call);
-        self.record(chat, env, &tool.title(), taught(env.skills, &skill.name), false);
     }
 
     pub fn add(&mut self, chat: &mut ChatThread, env: &Env, text: &str, mut images: Vec<String>) {
@@ -328,10 +336,10 @@ impl Agent {
         self.skip_rest(chat, env, "Не выполнялось: пользователь дополнил задачу.");
         message.added = true;
         chat.push(message);
-        let Turn { id, granted, sites, started, snapshot, target, window, .. } =
+        let Turn { id, granted, sites, started, snapshot, target, window, trail, .. } =
             std::mem::take(&mut self.turn);
         self.turn =
-            Turn { id, granted, sites, started, snapshot, target, window, ..Turn::default() };
+            Turn { id, granted, sites, started, snapshot, target, window, trail, ..Turn::default() };
         self.generate(chat, env);
         true
     }

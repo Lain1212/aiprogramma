@@ -4,7 +4,7 @@ use crate::{
     desk::bench::Bench,
     host::Status,
     runtime::Event,
-    storage::ToolCall,
+    storage::{ChatMessage, Mode, Role, ToolCall},
 };
 use reqwest::blocking::{Client, Response};
 use serde_json::{Value, json};
@@ -251,6 +251,33 @@ fn a_question_is_answered_from_the_sofa() {
         assert_eq!(remote.post("/order", &late).0, 400);
     });
     assert!(room.bench.desk.agent.idle());
+}
+
+#[test]
+fn a_task_is_undone_from_the_sofa() {
+    let (mut room, remote) = Room::paired();
+    let file = room.downloads.with_file_name("список.txt");
+    std::fs::write(&file, "молоко").unwrap();
+    room.bench.desk.settings.mode = Mode::Auto;
+    let message = ChatMessage::new(Role::User, "допиши хлеб");
+    let id = room.bench.desk.start("", message).unwrap();
+    room.bench.act("write_file", json!({"path":file,"content":"молоко, хлеб"}));
+    if room.bench.desk.asking().is_some() {
+        room.bench.desk.decide(crate::agent::Decision::Once);
+        room.bench.settle();
+    }
+    room.bench.reply("Дописал");
+    room.during(|| {
+        let mut live = remote.live(&id);
+        let line = live.until(|line| line["chat"]["offers"][0]["files"] == 1);
+        let offer = &line["chat"]["offers"][0];
+        assert_eq!((&offer["after"], &offer["done"]), (&json!(2), &json!(false)));
+        remote.order(json!({"do":"undo","chat":id,"task":offer["task"]}));
+        live.until(|line| line["chat"]["offers"][0]["done"] == true);
+        let again = json!({"do":"undo","chat":id,"task":offer["task"]});
+        assert_eq!(remote.post("/order", &again).0, 400);
+    });
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "молоко");
 }
 
 #[test]

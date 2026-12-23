@@ -4,6 +4,7 @@ use super::{
     policy::{self, Places, Risk},
     taught,
     tools::{self, Tool},
+    undo,
     watch::Advice,
 };
 use crate::{
@@ -37,7 +38,8 @@ impl Agent {
             let parsed = foreign::parse(&call, &self.offer, &self.servers)
                 .map(|deed| deed.map(Tool::Foreign))
                 .unwrap_or_else(|| tools::parse(&call, &places.workspace, vision))
-                .and_then(|tool| permitted(&tool, env, chat).map(|()| tool));
+                .and_then(|tool| permitted(&tool, env, chat).map(|()| tool))
+                .and_then(|tool| prepared(tool, env, chat));
             let tool = match parsed {
                 Ok(tool) => tool,
                 Err(e) => {
@@ -85,6 +87,9 @@ impl Agent {
                 (None, tool) => self.run(chat, env, tool),
             };
         }
+        if self.turn.alone {
+            return self.conclude(chat);
+        }
         self.generate(chat, env);
     }
 
@@ -127,7 +132,7 @@ impl Agent {
         }
     }
 
-    fn run(&mut self, chat: &mut ChatThread, env: &Env, tool: Tool) {
+    pub(super) fn run(&mut self, chat: &mut ChatThread, env: &Env, tool: Tool) {
         if let Tool::Desktop(action) = tool {
             let input = action.needs_confirmation() || action.advanced();
             let approval = if input { Approval::Once } else { Approval::Ordinary };
@@ -167,6 +172,9 @@ impl Agent {
             self.turn.window = None;
         }
         self.state = State::Working(tool.title());
+        if let Tool::Undo { task, .. } = tool {
+            return self.work(undo::job(chat, env, task));
+        }
         let vision = self.host.ready().is_some_and(|r| r.vision);
         if let Tool::Foreign(deed) = tool {
             let servers = self.servers.clone();
@@ -176,20 +184,20 @@ impl Agent {
     }
 
     pub(super) fn launch(&mut self, env: &Env, tool: Tool, vision: bool) {
-        let memory = env.store.memory_path();
-        self.work(move |cancel| tool.run(&memory, vision, cancel));
+        let (memory, trail) = (env.store.memory_path(), self.turn.trail.clone());
+        self.work(move |cancel| tool.run(&memory, vision, &trail, cancel));
     }
 
-    fn work(&mut self, act: impl FnOnce(&AtomicBool) -> Result<Output> + Send + 'static) {
+    fn work(&mut self, job: impl FnOnce(&AtomicBool) -> Result<Output> + Send + 'static) {
         self.job += 1;
         self.cancel = Arc::default();
-        let (tx, job, cancel, wake) =
+        let (tx, number, cancel, wake) =
             (self.tx.clone(), self.job, self.cancel.clone(), self.wake.clone());
         thread::spawn(move || {
-            let work = std::panic::AssertUnwindSafe(|| act(&cancel));
+            let work = std::panic::AssertUnwindSafe(|| job(&cancel));
             let result = std::panic::catch_unwind(work)
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("Внутренняя ошибка инструмента")));
-            let _ = tx.send((job, result));
+            let _ = tx.send((number, result));
             wake();
         });
     }
@@ -453,6 +461,14 @@ pub(super) fn given(messages: &[ChatMessage], url: &str) -> bool {
     };
     let sources = messages.iter().filter(|m| matches!(m.role, Role::User | Role::Tool));
     sources.rev().any(|m| crate::web::mentioned(url, &m.content) && !retold(m))
+}
+
+/// Узнаёт о том, что модель не назвала сама, чтобы в вопросе было видно, что произойдёт.
+fn prepared(tool: Tool, env: &Env, chat: &ChatThread) -> Result<Tool> {
+    match tool {
+        Tool::Undo { .. } => undo::latest(chat, env),
+        tool => Ok(tool),
+    }
 }
 
 /// Что выключено в настройках и куда модели нельзя, решается здесь, а не в самих инструментах.

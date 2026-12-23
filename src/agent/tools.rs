@@ -1,7 +1,7 @@
 use super::{
     Output, files,
     foreign::Deed,
-    kinds::{HELPERS, PHONE, SCHEDULE, SKILL},
+    kinds::{HELPERS, PHONE, SCHEDULE, SKILL, UNDO},
     policy::{self, Places, Risk},
     shell,
 };
@@ -9,6 +9,7 @@ use crate::{
     agenda::{self, Step},
     browser::{self, Action, Kind, Press},
     computer::{self, Arrange, Button, DesktopAction, Direction},
+    journal::{self, Trail},
     plugins::Skill,
     storage::{AppSettings, Mode, ToolCall},
     web,
@@ -53,6 +54,8 @@ pub enum Tool {
     List { path: PathBuf, find: String, text: String },
     Move { from: PathBuf, to: PathBuf },
     Delete { path: PathBuf },
+    /// Вернуть файлы, какими они были до задачи. Какой, решает `undo::aim`.
+    Undo { task: i64, about: String, files: String },
     /// Предложить файл телефону.
     Hand { path: PathBuf },
     Remember { note: String },
@@ -194,6 +197,13 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
             "Отправить файл или папку в корзину",
             json!({"path":s("Путь")}),
             &["path"],
+        ),
+        function(
+            UNDO,
+            "Вернуть файлы, какими они были до прошлой задачи. Вызови, если просят отменить сделанное. \
+             Команды и действия в окнах так не отменить",
+            json!({}),
+            &[],
         ),
     ]);
     if phone {
@@ -494,6 +504,7 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
         },
         "move_path" => Tool::Move { from: path(&a.from)?, to: path(&a.to)? },
         "delete_path" => Tool::Delete { path: path(&a.path)? },
+        UNDO => Tool::Undo { task: 0, about: String::new(), files: String::new() },
         PHONE => Tool::Hand { path: path(&a.path)? },
         "remember" => Tool::Remember { note: a.note },
         SCHEDULE => Tool::Schedule(schedule(&a)?),
@@ -645,6 +656,12 @@ impl Tool {
             }
             Self::Command { command, .. } => policy::command(command),
             Self::Read { path, .. } | Self::List { path, .. } | Self::Hand { path } => places.read(path),
+            Self::Write { path, .. }
+                if journal::too_large(path) && places.write(path) == Risk::Ask =>
+            {
+                Risk::Danger("Файл слишком большой для запасной копии, вернуть его потом не выйдет")
+            }
+            Self::Undo { .. } => Risk::Ask,
             Self::Write { path, .. } | Self::Edit { path, .. } | Self::Delete { path } => {
                 places.write(path)
             }
@@ -694,6 +711,7 @@ impl Tool {
             },
             Self::Move { from, to } => format!("Перемещаю {} → {}", short(from), short(to)),
             Self::Delete { path } => format!("Удаляю в корзину {}", short(path)),
+            Self::Undo { about, .. } => format!("Возвращаю, как было до просьбы «{about}»"),
             Self::Hand { path } => format!("Отправляю на телефон {}", short(path)),
             Self::Remember { note } => format!("Запоминаю: {}", crate::text::clip(note, 80)),
             Self::Schedule(step) => match step {
@@ -750,6 +768,7 @@ impl Tool {
             | Self::Hand { path }
             | Self::Delete { path } => path.display().to_string(),
             Self::Move { from, to } => format!("{}\n→ {}", from.display(), to.display()),
+            Self::Undo { files, .. } => files.clone(),
             Self::Remember { note } => note.clone(),
             Self::Schedule(Step::Add(order)) => {
                 let then = order.then.map(|then| format!("\nПотом {}", then.text())).unwrap_or_default();
@@ -770,6 +789,7 @@ impl Tool {
         &self,
         memory: &Path,
         vision: bool,
+        trail: &Trail,
         cancel: &AtomicBool,
     ) -> Result<Output> {
         match self {
@@ -778,11 +798,11 @@ impl Tool {
                 anyhow::bail!("Эта модель не видит картинки")
             }
             Self::Read { path, from, lines } => files::read(path, *from, *lines),
-            Self::Write { path, content } => files::write(path, content),
-            Self::Edit { path, old, new, all } => files::edit(path, old, new, *all),
+            Self::Write { path, content } => files::write(path, content, trail),
+            Self::Edit { path, old, new, all } => files::edit(path, old, new, *all, trail),
             Self::List { path, find, text } => files::list(path, find, text, cancel),
-            Self::Move { from, to } => files::relocate(from, to),
-            Self::Delete { path } => files::delete(path),
+            Self::Move { from, to } => files::relocate(from, to, trail),
+            Self::Delete { path } => files::delete(path, trail),
             Self::Remember { note } => {
                 crate::storage::remember(memory, note)?;
                 Ok(Output::done("Записано в память".into()))
@@ -811,6 +831,7 @@ impl Tool {
             Self::Desktop(_)
             | Self::Browse(_)
             | Self::Foreign(_)
+            | Self::Undo { .. }
             | Self::Hand { .. }
             | Self::Schedule(_)
             | Self::Helpers { .. }

@@ -104,8 +104,9 @@ pub fn foreign(script: &str, dir: &Path) -> bool {
     !views && (mentions || inside(&real(dir), &plugins))
 }
 
-const OWN: [&str; 7] =
-    ["chats", "llama-server.log", "memory.md", "server-tools.json", "servers.json", "settings.json", "update"];
+const OWN: [&str; 8] = [
+    "chats", "llama-server.log", "memory.md", "server-tools.json", "servers.json", "settings.json", "undo", "update",
+];
 
 pub fn pries(script: &str, dir: &Path) -> bool {
     let script = flat(script);

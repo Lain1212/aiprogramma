@@ -1,4 +1,4 @@
-use crate::platform::write_atomic;
+use crate::{journal::Journal, platform::write_atomic};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -374,6 +374,8 @@ impl ChatThread {
 }
 
 pub struct AppStore {
+    /// Какими были файлы до каждой задачи.
+    pub journal: Journal,
     root: PathBuf,
     pictures: Vec<PathBuf>,
 }
@@ -386,7 +388,7 @@ impl AppStore {
             })?;
         }
         crate::platform::hide(&root.join("chats"));
-        Ok(Self { root, pictures: Vec::new() })
+        Ok(Self { journal: Journal::new(root.join("undo")), root, pictures: Vec::new() })
     }
 
     pub fn load_settings(&self) -> AppSettings {
@@ -446,6 +448,7 @@ impl AppStore {
 
     pub fn delete_chat(&self, chat: &ChatThread) -> Result<()> {
         let path = self.chat_path(&chat.id)?;
+        self.journal.forget(&chat.id);
         if path.exists() {
             fs::remove_file(path).context("Не удалось удалить файл истории")?;
         }

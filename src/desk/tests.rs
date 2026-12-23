@@ -74,6 +74,63 @@ fn a_question_waits_for_the_answer_from_anywhere() {
 }
 
 #[test]
+fn a_finished_task_is_undone_by_a_button() {
+    let mut b = Bench::new();
+    let work = std::env::temp_dir().join(format!("Работа {}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&work).unwrap();
+    b.desk.settings.workspace = work.to_string_lossy().into_owned();
+    b.desk.settings.mode = Mode::Auto;
+    let read = |name: &str| std::fs::read_to_string(work.join(name)).unwrap_or_else(|_| "нет".into());
+    let offer = |b: &Bench, id: &str, last: usize| b.desk.offer(b.desk.chat(id).unwrap(), last);
+
+    let id = b.desk.start("", user("запиши один")).unwrap();
+    b.act("write_file", json!({"path":"1.txt","content":"один"}));
+    assert_eq!(offer(&b, &id, 2), None, "пока задача идёт, возвращать нечего");
+    b.reply("Готово");
+    let first = offer(&b, &id, 3).unwrap();
+    assert_eq!((first.files, first.done, first.note.as_str()), (1, false, ""));
+    assert_eq!(offer(&b, &id, 2), None, "кнопка бывает только в конце задачи");
+
+    b.desk.send(&id, user("запиши два")).unwrap();
+    b.act("write_file", json!({"path":"2.txt","content":"два"}));
+    b.act("run_command", json!({"command":"echo 2"}));
+    assert!(b.desk.undo(&id, &first.task).is_err(), "помощник ещё занят");
+    b.reply("Готово");
+    let last = b.texts(&id).len() - 1;
+    assert!(offer(&b, &id, last).unwrap().note.contains("нельзя"));
+
+    while b.request().is_some() {}
+    b.desk.undo(&id, &first.task).unwrap();
+    b.settle();
+    assert!(b.desk.agent.idle() && b.request().is_none(), "модель для этого не нужна");
+    assert_eq!((read("1.txt"), read("2.txt")), ("нет".into(), "два".into()));
+    let texts = b.texts(&id);
+    assert_eq!(texts[last + 1], "Верни, как было до просьбы «запиши один»");
+    assert!(texts.last().unwrap().starts_with("Вернул, как было"), "{texts:?}");
+    assert!(offer(&b, &id, 3).is_some_and(|offer| offer.files == 0 && offer.done));
+    assert!(b.desk.undo(&id, &first.task).is_err(), "второй раз возвращать нечего");
+
+    let second = offer(&b, &id, last).unwrap();
+    b.desk.undo(&id, &second.task).unwrap();
+    b.settle();
+    assert_eq!(read("2.txt"), "нет");
+    let saved = b.desk.store.load_chats().0;
+    assert!(saved[0].messages.last().unwrap().content.contains("- echo 2"));
+
+    // Модель потом знает, что файлы вернули.
+    b.desk.send(&id, user("что в папке?")).unwrap();
+    let body = b.request().unwrap().to_string();
+    assert!(body.contains("Верни как было") && body.contains("undo_changes"));
+    b.reply("Пусто");
+
+    let copies = b.desk.store.journal.clone();
+    assert!(copies.outlook(&id, first.task.parse().unwrap()).is_some());
+    b.desk.delete(&id).unwrap();
+    assert!(copies.outlook(&id, first.task.parse().unwrap()).is_none());
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
 fn a_model_shown_once_stays_in_the_list() {
     let mut b = Bench::new();
     let dir = std::env::temp_dir().join(format!("Модели {}", uuid::Uuid::new_v4()));
