@@ -45,7 +45,7 @@ fn row(ui: &mut Ui, plan: &Plan, act: &mut Option<Act>) {
                     ui.spacing_mut().item_spacing.y = 3.;
                     ui.add(egui::Label::new(crate::text::clip(&plan.order.what, 200)).wrap());
                     let mut when = plan.order.when(now);
-                    if plan.on && matches!(plan.order.when, When::Days { .. }) {
+                    if plan.on && matches!(plan.order.when, When::Days { .. } | When::Every(_)) {
                         when.push_str(&format!(". Следующий раз {}", said(plan.next, now)));
                     }
                     if let Some(then) = plan.order.then {

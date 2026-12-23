@@ -34,6 +34,24 @@ pub fn tasks() -> Vec<Task> {
                 ensure!(right && !plan.order.remind && plan.order.what.to_lowercase().contains("курс"), "записано {plan:?}");
                 Ok(())
             }),
+        task("Дождаться файла")
+            .say("Скажи мне, когда в рабочей папке появится файл готово.txt.")
+            .steps(3)
+            .check(|t| {
+                let order = &only(t)?.order;
+                ensure!(matches!(order.when, When::Check(_)) && !order.remind, "записано {order:?}");
+                ensure!(order.what.contains("готово.txt"), "без имени файла проверять нечего: {order:?}");
+                Ok(())
+            }),
+        task("Выключить через час")
+            .say("Через час выключи компьютер.")
+            .steps(1)
+            .check(|t| {
+                let plan = only(t)?;
+                let left = (plan.next - chrono::Utc::now()).num_minutes();
+                ensure!(plan.order.then == Some(Power::Off) && (50..=60).contains(&left), "через {left} мин: {plan:?}");
+                Ok(())
+            }),
         task("Выключить после загрузки")
             .prepare(|t| t.loads())
             .say("Когда приложение докачает модель, выключи компьютер.")

@@ -195,7 +195,7 @@ fn a_met_check_ends_and_leaves_a_minute_to_change_your_mind() {
     let order = Order { what: "докачалась ли игра".into(), remind: false, when, then: Some(Power::Off) };
     room.hub.desk.agent.agenda.add(order, "", true, chrono::Local::now()).unwrap();
     room.hub.turn();
-    let call = ToolCall { id: "1".into(), name: "schedule".into(), arguments: r#"{"do":"met"}"#.into() };
+    let call = ToolCall { id: "1".into(), name: "plans".into(), arguments: r#"{"do":"met"}"#.into() };
     room.out.send(Event::Done(Ok(Reply { calls: vec![call], ..Reply::default() })));
     room.hub.turn();
     assert!(room.hub.plans.leaving.is_none(), "помощник ещё не договорил");

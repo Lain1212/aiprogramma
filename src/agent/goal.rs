@@ -559,21 +559,23 @@ fn goal_question(goal: &str, answer: &str, read: Option<&str>) -> Ask {
     let answer = crate::text::clip_middle(answer, 700);
     let left = json!({"type":"string","maxLength":200});
     let verdict = json!({"type":"string","enum":["done","more","user"]});
-    let (seen, next, fields) = match read {
+    let yes = json!({"type":"string","enum":["да","нет"]});
+    let (seen, told, fields) = match read {
         Some(read) => (
-            format!(" Последнее, что ты прочитал: «{}».", crate::text::clip_middle(read, 500)),
-            " next: что в этом последнем тексте названо следующим — имя файла, страница или пункт, дословно, или пустая строка, если продолжения там нет.",
-            json!({"next":{"type":"string","maxLength":160},"left":left,"verdict":verdict}),
+            format!(" Последнее, что ты прочитал: «{}».", crate::text::clip_middle(read.trim_end(), 500)),
+            " leads: что в последней строке прочитанного названо следующим, дословно, или слово «ничего». opened: есть ли выше твой вызов, который это уже открыл. needed: нужно ли это, чтобы выполнить просьбу целиком.",
+            json!({"leads":{"type":"string","minLength":1,"maxLength":160},"opened":yes,"needed":yes,
+                "left":left,"verdict":verdict}),
         ),
         None => (String::new(), "", json!({"left":left,"verdict":verdict})),
     };
     let required: Vec<_> = fields.as_object().into_iter().flat_map(|all| all.keys()).collect();
     Ask {
         text: format!(
-            "\n\n[Вопрос приложения. Задача пользователя: «{goal}». Ты собираешься закончить и ответить: «{answer}».{seen} Сверь это с просьбой и с тем, что действительно сделано выше. Проверять сделанное ещё раз и предлагать лишнее не нужно. Ответь JSON.{next} left: что из просьбы ещё не сделано, коротко, или пустая строка. verdict: done — сделано всё, more — осталось то, что ты можешь сделать сам, user — дальше нужен пользователь.]"
+            "\n\n[Вопрос приложения. Задача пользователя: «{goal}». Ты собираешься закончить и ответить: «{answer}».{seen} Сверь это с просьбой и с тем, что действительно сделано выше. Проверять сделанное ещё раз и предлагать лишнее не нужно. Ответь JSON.{told} left: что из просьбы ещё не сделано, коротко, или пустая строка. verdict: done — сделано всё, more — осталось то, что ты можешь сделать сам, user — дальше нужен пользователь.]"
         ),
         schema: json!({"type":"object","additionalProperties":false,"required":required,"properties":fields}),
-        longest: 300,
+        longest: 400,
     }
 }
 

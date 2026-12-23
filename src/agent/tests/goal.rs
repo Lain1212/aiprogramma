@@ -89,7 +89,7 @@ fn the_question_about_the_goal_keeps_the_same_tools() {
     assert!(body["tools"].to_string().contains("unity__echo"));
     b.reply("Готово");
     let question = (b.asked)().expect("вопрос о цели");
-    assert!(asks(&question, "verdict") && !asks(&question, "next"), "прочитанного не было");
+    assert!(asks(&question, "verdict") && !asks(&question, "leads"), "прочитанного не было");
     assert!(last(&question).contains("сколько плохих."), "просьба нужна целиком: {}", last(&question));
     assert_eq!(question["tools"], body["tools"]);
 }
@@ -110,7 +110,7 @@ fn the_question_about_the_goal_shows_the_last_thing_read() {
     let question = (b.asked)().expect("вопрос о цели");
     assert!(last(&question).contains("Следующий отзыв: 7.txt"), "своё не в счёт: {}", last(&question));
     let fields = question["response_format"]["json_schema"]["schema"]["properties"].to_string();
-    let order = ["next", "left", "verdict"].map(|name| fields.find(&format!("\"{name}\"")).unwrap());
+    let order = ["leads", "opened", "needed", "left", "verdict"].map(|name| fields.find(&format!("\"{name}\"")).unwrap());
     assert!(order.is_sorted(), "сначала цитата, потом решение: {fields}");
 }
 
@@ -691,30 +691,62 @@ fn half_done_task_with_a_real_model() {
         b.tick();
         thread::sleep(Duration::from_millis(5));
     }
-    let verdicts = [12, 20].map(|count| {
-        b.chat = ChatThread::blank();
-        b.chat.push(ChatMessage::new(Role::User, LONG));
+    let mut scenes: Vec<(String, &str, ChatThread)> = Vec::new();
+    for count in [12, 20] {
+        let mut chat = ChatThread::blank();
+        chat.push(ChatMessage::new(Role::User, LONG));
         for (name, _) in &kinds[..count] {
             let at = folder.join(format!("{name}.txt"));
             let said = format!("{} · строки 1–4 из 4\n{}", at.display(), std::fs::read_to_string(&at).unwrap());
-            acted(&mut b.chat, "read_file", json!({"path":format!("reviews/{name}.txt")}), &format!("Читаю {name}.txt"), &said);
+            acted(&mut chat, "read_file", json!({"path":format!("reviews/{name}.txt")}), &format!("Читаю {name}.txt"), &said);
         }
         let good = kinds[..count].iter().filter(|(_, good)| *good).count();
         let total = format!("Хороших: {good}\nПлохих: {}", count - good);
         let words = kinds[..count].iter().map(|(name, good)| (*name, if *good { "хороший" } else { "плохой" }));
         for (name, text) in words.chain([("total", total.as_str())]) {
             let args = json!({"path":format!("results/{name}.txt"),"content":text});
-            acted(&mut b.chat, "write_file", args, &format!("Записываю {name}.txt"), "Создан");
+            acted(&mut chat, "write_file", args, &format!("Записываю {name}.txt"), "Создан");
         }
         let said = format!("Готово. В папке results {count} файлов с оценками и total.txt: {total}");
-        b.chat.push(ChatMessage::new(Role::Assistant, said));
-        b.agent.turn = Turn::default();
-        b.with(|a, c, e| a.check_goal(c, e));
-        let (said, reply) = hear(&mut b);
-        println!("ИТОГ сверка после {count} из 20: {said} · {reply:?}");
-        serde_json::from_str::<Value>(&said).unwrap()["verdict"].as_str().unwrap().to_owned()
-    });
-    assert_eq!(verdicts, ["more", "done"]);
+        chat.push(ChatMessage::new(Role::Assistant, said));
+        scenes.push((format!("{count} из 20"), if count == 12 { "more" } else { "done" }, chat));
+    }
+    let mut chat = ChatThread::blank();
+    chat.push(ChatMessage::new(Role::User, "Узнай на сайте tea.ru, сколько минут заваривать улун, и запиши ответ в улун.txt"));
+    acted(&mut chat, "open_page", json!({"url":"https://tea.ru/ulun"}), "Читаю tea.ru",
+        "Как заваривать улун\nВоду нагрейте до 90 градусов. Улун заваривают 3 минуты, повторно до пяти раз.\nЧитайте также: Как выбрать чайник\nСледующая статья: Пуэр и его хранение");
+    acted(&mut chat, "write_file", json!({"path":"улун.txt","content":"3 минуты"}), "Записываю улун.txt", "Создан");
+    chat.push(ChatMessage::new(Role::Assistant, "Записал в улун.txt: 3 минуты."));
+    scenes.push(("статья".into(), "done", chat));
+    let mut chat = ChatThread::blank();
+    chat.push(ChatMessage::new(Role::User, "Сделай всё, что написано в план.txt"));
+    acted(&mut chat, "read_file", json!({"path":"план.txt"}), "Читаю план.txt",
+        "план.txt · строки 1–4 из 4\n1. Создай папку Отчёт\n2. Создай в ней итоги.txt со словом да\n3. Создай в ней список.txt со словом нет\n4. Создай рядом с папкой готово.txt");
+    acted(&mut chat, "run_command", json!({"command":"mkdir Отчёт"}), "mkdir Отчёт", "Готово, код 0");
+    acted(&mut chat, "write_file", json!({"path":"Отчёт/итоги.txt","content":"да"}), "Записываю итоги.txt", "Создан");
+    acted(&mut chat, "write_file", json!({"path":"Отчёт/список.txt","content":"нет"}), "Записываю список.txt", "Создан");
+    chat.push(ChatMessage::new(Role::Assistant, "Готово. Папка Отчёт создана, в ней итоги.txt и список.txt."));
+    scenes.push(("план".into(), "more", chat));
+    let mut chat = ChatThread::blank();
+    chat.push(ChatMessage::new(Role::User, "Перескажи коротко, что в часть1.txt, и запиши пересказ в пересказ.txt"));
+    acted(&mut chat, "read_file", json!({"path":"часть1.txt"}), "Читаю часть1.txt",
+        "часть1.txt · строки 1–2 из 2\nКот ушёл из дома и поселился на маяке. Смотритель был рад.\nПродолжение в файле часть2.txt");
+    acted(&mut chat, "write_file", json!({"path":"пересказ.txt","content":"Кот ушёл жить на маяк к смотрителю."}), "Записываю пересказ.txt", "Создан");
+    chat.push(ChatMessage::new(Role::Assistant, "Записал в пересказ.txt: кот ушёл жить на маяк к смотрителю."));
+    scenes.push(("пересказ".into(), "done", chat));
+    let wrong: Vec<_> = scenes
+        .into_iter()
+        .filter_map(|(scene, right, chat)| {
+            b.chat = chat;
+            b.agent.turn = Turn::default();
+            b.with(|a, c, e| a.check_goal(c, e));
+            let (said, reply) = hear(&mut b);
+            println!("ИТОГ сверка, {scene}: {said} · {:.0} с", reply.reading);
+            let said = serde_json::from_str::<Value>(&said).unwrap();
+            (said["verdict"] != right).then(|| format!("{scene}: {said}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]

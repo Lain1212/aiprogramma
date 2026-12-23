@@ -450,7 +450,7 @@ fn chat_mode_never_touches_the_computer() {
     let body = b.say("Привет");
     let tools = body["tools"].as_array().unwrap().iter();
     let names: Vec<_> = tools.map(|t| t["function"]["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["remember", kinds::REMIND, kinds::SCHEDULE]);
+    assert_eq!(names, ["remember", kinds::SCHEDULE, kinds::POWER, kinds::PLANS]);
     b.call("run_command", json!({"command":"echo 1"}));
     b.next_request();
     assert_eq!(b.results()[0].0, Outcome::Failed);

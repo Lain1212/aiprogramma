@@ -1,27 +1,17 @@
+mod words;
+
 use crate::platform::write_atomic;
 use anyhow::{Context, Result, bail, ensure};
-use chrono::{DateTime, Datelike, Days, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc, Weekday};
+use chrono::{DateTime, Datelike, Days, Duration, Local, NaiveTime, Utc, Weekday};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use words::exact;
+pub use words::said;
 
 const MOST: usize = 50;
 const CHECKS: u32 = 200;
 const STALE: Duration = Duration::hours(12);
 const LATE: Duration = Duration::minutes(10);
-
-const WEEK: [(Weekday, &str, [&str; 4]); 7] = [
-    (Weekday::Mon, "пн", ["mon", "monday", "понедельник", "понедельникам"]),
-    (Weekday::Tue, "вт", ["tue", "tuesday", "вторник", "вторникам"]),
-    (Weekday::Wed, "ср", ["wed", "wednesday", "среда", "среду"]),
-    (Weekday::Thu, "чт", ["thu", "thursday", "четверг", "четвергам"]),
-    (Weekday::Fri, "пт", ["fri", "friday", "пятница", "пятницу"]),
-    (Weekday::Sat, "сб", ["sat", "saturday", "суббота", "субботу"]),
-    (Weekday::Sun, "вс", ["sun", "sunday", "воскресенье", "воскресеньям"]),
-];
-const MONTHS: [&str; 12] = [
-    "января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября",
-    "ноября", "декабря",
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -44,6 +34,7 @@ impl Power {
 pub enum When {
     Once(DateTime<Utc>),
     Days { time: NaiveTime, days: Vec<Weekday> },
+    Every(u32),
     Check(u32),
     Loaded,
 }
@@ -59,11 +50,8 @@ pub struct Order {
 #[derive(Clone, Debug, Default)]
 pub struct Words<'a> {
     pub what: &'a str,
-    pub kind: &'a str,
-    pub at: &'a str,
-    pub minutes: Option<u32>,
-    pub repeat: &'a str,
-    pub every: Option<u32>,
+    pub who: &'a str,
+    pub when: &'a str,
     pub then: &'a str,
 }
 
@@ -120,125 +108,40 @@ pub struct Agenda {
     met: bool,
 }
 
-fn day(text: &str) -> Option<Weekday> {
-    let known = WEEK.iter().find(|(_, short, names)| *short == text || names.contains(&text));
-    known.map(|(day, ..)| *day)
-}
-
-fn moment(text: &str, now: DateTime<Local>) -> Result<(Option<NaiveDate>, NaiveTime)> {
-    let today = now.date_naive();
-    let ahead = |days: u64| today.checked_add_days(Days::new(days));
-    let (mut date, mut time) = (None, None);
-    let text = text.to_lowercase();
-    for part in text.split(|c: char| c.is_whitespace() || c == ',').filter(|part| !part.is_empty()) {
-        let whole = ["%Y-%m-%dt%H:%M", "%Y-%m-%dt%H:%M:%S"];
-        let whole = whole.iter().find_map(|form| NaiveDateTime::parse_from_str(part, form).ok());
-        if let Some(whole) = whole {
-            (date, time) = (Some(whole.date()), Some(whole.time()));
-        } else if part.contains(':') {
-            let clock = ["%H:%M", "%H:%M:%S"];
-            time = clock.iter().find_map(|form| NaiveTime::parse_from_str(part, form).ok());
-            ensure!(time.is_some(), "Непонятное время «{part}». Напиши, например, 18:30");
-        } else if part.contains('-') {
-            date = NaiveDate::parse_from_str(part, "%Y-%m-%d").ok();
-            ensure!(date.is_some(), "Непонятный день «{part}». Напиши, например, 24.12.2026");
-        } else if part.contains('.') {
-            let full = NaiveDate::parse_from_str(part, "%d.%m.%Y").ok();
-            let year = || {
-                let this = NaiveDate::parse_from_str(&format!("{part}.{}", now.year()), "%d.%m.%Y").ok()?;
-                if this >= today { Some(this) } else { this.with_year(now.year() + 1) }
-            };
-            date = full.or_else(year);
-            ensure!(date.is_some(), "Непонятный день «{part}». Напиши, например, 24.12.2026");
-        } else {
-            let known = match part {
-                "сегодня" | "today" => Some(today),
-                "завтра" | "tomorrow" => ahead(1),
-                "послезавтра" => ahead(2),
-                name => day(name).and_then(|day| {
-                    (1..=7).filter_map(ahead).find(|date| date.weekday() == day)
-                }),
-            };
-            date = known.or(date);
-        }
-    }
-    let time = time.context("Не хватает времени. Напиши его в at, например: 18:30 или завтра 09:00")?;
-    Ok((date, time))
-}
-
-fn exact(date: NaiveDate, time: NaiveTime) -> DateTime<Utc> {
-    let naive = date.and_time(time);
-    let found = |naive| Local.from_local_datetime(&naive).earliest();
-    let local = found(naive).or_else(|| found(naive + Duration::hours(1)));
-    local.map_or_else(|| naive.and_utc(), |local| local.with_timezone(&Utc))
-}
-
-fn days(text: &str) -> Result<Option<Vec<Weekday>>> {
-    let text = text.trim().to_lowercase();
-    Ok(Some(match text.as_str() {
-        "" | "no" | "none" | "once" | "нет" => return Ok(None),
-        "daily" | "day" | "every day" | "everyday" | "каждый день" | "ежедневно" => Vec::new(),
-        "weekdays" | "будни" | "по будням" => WEEK[..5].iter().map(|day| day.0).collect(),
-        "weekends" | "выходные" | "по выходным" => WEEK[5..].iter().map(|day| day.0).collect(),
-        list => {
-            let split = list.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '/'));
-            let mut days: Vec<_> = split.filter_map(day).collect();
-            ensure!(
-                !days.is_empty(),
-                "Непонятное повторение «{list}». Есть daily, weekdays, weekends или дни: mon, wed"
-            );
-            days.sort_by_key(Weekday::num_days_from_monday);
-            days.dedup();
-            days
-        }
-    }))
+fn power(word: &str) -> Result<Power> {
+    Ok(match word.trim() {
+        "shutdown" => Power::Off,
+        "sleep" => Power::Sleep,
+        other => bail!("Действия «{other}» нет. Есть shutdown и sleep"),
+    })
 }
 
 impl Order {
     pub fn parse(words: &Words, now: DateTime<Local>) -> Result<Self> {
+        let own = match words.who.trim() {
+            "user" => false,
+            "assistant" => true,
+            other => bail!("Непонятно, чьё это дело: «{other}». В who пишется user или assistant"),
+        };
+        let what = words.what.trim();
+        ensure!(!what.is_empty(), "Не хватает поля what: о чём напомнить или что сделать");
         let then = match words.then.trim() {
-            "" | "none" | "nothing" => None,
-            "shutdown" | "off" => Some(Power::Off),
-            "sleep" => Some(Power::Sleep),
-            other => bail!("Действия {other} нет. Есть shutdown и sleep"),
+            "" | "none" => None,
+            then => Some(power(then)?),
         };
-        let kind = words.kind.trim();
-        ensure!(
-            ["", "remind", "task", "check", "downloads"].contains(&kind),
-            "Действия {kind} нет. Есть task, check, downloads, list, remove и met"
-        );
-        let mut what = words.what.trim().to_owned();
-        let bare = what.is_empty();
-        if bare {
-            let power = then.context("Не хватает поля what: о чём напомнить или что сделать")?;
-            what = power.text().to_owned();
-        }
-        let when = match kind {
-            "check" => When::Check(words.every.unwrap_or(5).clamp(1, 24 * 60)),
-            "downloads" => When::Loaded,
-            _ => Self::time(words, now)?,
-        };
-        let remind = bare && kind != "check" || !matches!(kind, "task" | "check");
-        Ok(Self { what: crate::text::clip(&what, 2000), remind, when, then })
+        let when = words::parse(words.when, now)?;
+        let remind = !own && !matches!(when, When::Check(_));
+        Ok(Self { what: crate::text::clip(what, 2000), remind, when, then })
     }
 
-    fn time(words: &Words, now: DateTime<Local>) -> Result<When> {
-        let repeat = days(words.repeat)?;
-        if let Some(minutes) = words.minutes.filter(|_| repeat.is_none()) {
-            ensure!((1..=366 * 24 * 60).contains(&minutes), "in_minutes — от одной минуты до года");
-            return Ok(When::Once(now.with_timezone(&Utc) + Duration::minutes(minutes.into())));
-        }
-        let (date, time) = moment(words.at, now)?;
-        if let Some(days) = repeat {
-            return Ok(When::Days { time, days });
-        }
-        let date = date.unwrap_or_else(|| {
-            let passed = time <= now.time();
-            now.date_naive() + Days::new(passed.into())
-        });
-        let at = exact(date, time);
-        ensure!(at > now.with_timezone(&Utc), "Это время уже прошло. Сейчас {}", now.format("%d.%m.%Y %H:%M"));
-        Ok(When::Once(at))
+    pub fn off(how: &str, when: &str, now: DateTime<Local>) -> Result<Self> {
+        let power = power(how)?;
+        let when = words::parse(when, now)?;
+        ensure!(
+            !matches!(when, When::Check(_) | When::Every(_)),
+            "Само событие проверяет schedule: запиши проверку туда, а в pc_after — что сделать с компьютером"
+        );
+        Ok(Self { what: power.text().into(), remind: true, when, then: Some(power) })
     }
 
     pub fn power(&self) -> Option<Power> {
@@ -246,32 +149,14 @@ impl Order {
     }
 
     pub fn when(&self, now: DateTime<Local>) -> String {
-        match &self.when {
-            When::Once(at) => said(*at, now),
-            When::Days { time, days } => {
-                let time = time.format("%H:%M");
-                let names = |days: &[Weekday]| {
-                    let short = |day: &Weekday| WEEK[day.num_days_from_monday() as usize].1;
-                    days.iter().map(short).collect::<Vec<_>>().join(", ")
-                };
-                match names(days).as_str() {
-                    "" => format!("каждый день в {time}"),
-                    "пн, вт, ср, чт, пт" => format!("по будням в {time}"),
-                    "сб, вс" => format!("по выходным в {time}"),
-                    names => format!("{names} в {time}"),
-                }
-            }
-            When::Check(1) => "раз в минуту, пока не дождусь".into(),
-            When::Check(minutes) => format!("раз в {minutes} мин, пока не дождусь"),
-            When::Loaded => "когда закончатся загрузки".into(),
-        }
+        words::told(&self.when, now)
     }
 
     fn next(&self, after: DateTime<Utc>) -> DateTime<Utc> {
         match &self.when {
             When::Once(at) => *at,
             When::Loaded => after,
-            When::Check(minutes) => after + Duration::minutes((*minutes).into()),
+            When::Every(minutes) | When::Check(minutes) => after + Duration::minutes((*minutes).into()),
             When::Days { time, days } => {
                 let first = after.with_timezone(&Local).date_naive();
                 (0..=7)
@@ -283,16 +168,6 @@ impl Order {
             }
         }
     }
-}
-
-pub fn said(at: DateTime<Utc>, now: DateTime<Local>) -> String {
-    let at = at.with_timezone(&Local);
-    let day = match (at.date_naive() - now.date_naive()).num_days() {
-        0 => "сегодня".to_owned(),
-        1 => "завтра".to_owned(),
-        _ => format!("{} {}", at.day(), MONTHS[at.month0() as usize]),
-    };
-    format!("{day} в {}", at.format("%H:%M"))
 }
 
 impl Agenda {
@@ -329,7 +204,7 @@ impl Agenda {
         ensure!(self.plans.len() < MOST, "В расписании уже {MOST} дел. Сначала убери лишние");
         ensure!(
             order.when != When::Loaded || self.loading,
-            "Приложение сейчас ничего не скачивает. Если загрузка идёт в другой программе, поставь do=check и опиши, как её проверить"
+            "Приложение сейчас ничего не скачивает. Если загрузка идёт в другой программе, запиши в schedule проверку: when — «раз в 5 минут, пока не случится», what — как это узнать"
         );
         if let Some(same) = self.plans.iter().find(|plan| plan.on && plan.order == order) {
             return Ok(format!("Такое дело уже есть, номер {}", same.id));
@@ -390,7 +265,7 @@ impl Agenda {
             let mut line = format!("{}. {}", plan.id, plan.order.when(now));
             if !plan.on {
                 line.push_str(", выключено");
-            } else if matches!(plan.order.when, When::Days { .. }) {
+            } else if matches!(plan.order.when, When::Days { .. } | When::Every(_)) {
                 line.push_str(&format!(", следующий раз {}", said(plan.next, now)));
             }
             let how = if plan.order.remind { "напомнить" } else { "сделать" };
@@ -436,7 +311,7 @@ impl Agenda {
         })?;
         let mut plan = self.plans[at].clone();
         let late = match plan.order.when {
-            When::Once(_) | When::Days { .. } => now - plan.next,
+            When::Once(_) | When::Days { .. } | When::Every(_) => now - plan.next,
             When::Check(_) | When::Loaded => Duration::zero(),
         };
         if late > LATE {
@@ -444,7 +319,7 @@ impl Agenda {
         }
         match plan.order.when {
             When::Once(_) | When::Loaded => drop(self.plans.remove(at)),
-            When::Days { .. } | When::Check(_) => {
+            When::Days { .. } | When::Every(_) | When::Check(_) => {
                 self.plans[at].next = plan.order.next(now);
                 self.plans[at].runs += 1;
                 plan.runs += 1;
@@ -486,6 +361,7 @@ impl Agenda {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{NaiveDateTime, TimeZone};
 
     fn at(text: &str) -> DateTime<Local> {
         let naive = NaiveDateTime::parse_from_str(text, "%d.%m.%Y %H:%M").unwrap();
@@ -505,40 +381,12 @@ mod tests {
     }
 
     #[test]
-    fn time_is_understood_the_way_people_and_models_write_it() {
-        let said = |at: &str, minutes| {
-            let order = order(Words { what: "чай", at, minutes, ..Words::default() });
-            order.when(noon())
-        };
-        for (words, expected) in [
-            ("18:30", "сегодня в 18:30"),
-            ("9:00", "завтра в 09:00"),
-            ("завтра в 9:05", "завтра в 09:05"),
-            ("24.12.2026 09:00", "завтра в 09:00"),
-            ("2026-12-31T23:59:00", "31 декабря в 23:59"),
-            ("02.01 10:00", "2 января в 10:00"),
-            ("в пятницу в 20:00", "25 декабря в 20:00"),
-            ("среда 11:00", "30 декабря в 11:00"),
-        ] {
-            assert_eq!(said(words, None), expected, "{words}");
-        }
-        assert_eq!(said("", Some(90)), "сегодня в 13:30");
-        for wrong in ["", "завтра", "25:00", "23.12.2026 11:00", "32.12.2026 10:00"] {
-            let words = Words { what: "чай", at: wrong, ..Words::default() };
-            assert!(Order::parse(&words, noon()).is_err(), "{wrong}");
-        }
-    }
-
-    #[test]
     fn repeating_things_come_back_on_their_days() {
         let mut agenda = agenda();
-        let daily = Words { what: "новости", kind: "task", at: "09:00", ..Words::default() };
-        let every = order(Words { repeat: "daily", ..daily.clone() });
-        let work = order(Words { repeat: "weekdays", ..daily.clone() });
-        let some = order(Words { repeat: "wed, сб", ..daily });
-        assert_eq!(every.when(noon()), "каждый день в 09:00");
-        assert_eq!(work.when(noon()), "по будням в 09:00");
-        assert_eq!(some.when(noon()), "ср, сб в 09:00");
+        let news = |when| order(Words { what: "новости", who: "assistant", when, ..Words::default() });
+        let every = news("каждый день 09:00");
+        let work = news("по будням 09:00");
+        let some = news("каждые ср и сб 09:00");
         let friday = at("25.12.2026 10:00").with_timezone(&Utc);
         assert_eq!(work.next(friday), at("28.12.2026 09:00").with_timezone(&Utc));
         assert_eq!(some.next(friday), at("26.12.2026 09:00").with_timezone(&Utc));
@@ -559,7 +407,7 @@ mod tests {
     #[test]
     fn a_reminder_is_told_once_even_after_a_restart() {
         let mut first = agenda();
-        let tea = order(Words { what: "чай", minutes: Some(5), ..Words::default() });
+        let tea = order(Words { what: "чай", who: "user", when: "через 5 минут", ..Words::default() });
         let text = first.add(tea.clone(), "чат", false, noon()).unwrap();
         assert!(text.contains("номером 1: сегодня в 12:05") && text.contains("только эти слова: «чай»"), "{text}");
         assert!(first.add(tea, "чат", false, noon()).unwrap().contains("уже есть"));
@@ -570,9 +418,44 @@ mod tests {
     }
 
     #[test]
+    fn a_reminder_can_come_every_hour() {
+        let mut agenda = agenda();
+        let stretch = Words { what: "размяться", who: "user", when: "каждый час", ..Words::default() };
+        agenda.add(order(stretch), "чат", true, noon()).unwrap();
+        assert!(!agenda.waits(), "ради разминки компьютер не бодрствует");
+        for hour in 1..=3 {
+            let now = (noon() + Duration::hours(hour)).with_timezone(&Utc);
+            assert_eq!(agenda.due(now - Duration::seconds(1), true), None);
+            assert!(matches!(agenda.due(now, false), Some(Due::Remind { late: false, .. })));
+        }
+        assert!(agenda.list(noon()).contains("каждый час, следующий раз сегодня в 16:00"), "{}", agenda.list(noon()));
+    }
+
+    #[test]
+    fn whose_work_it_is_decides_what_happens() {
+        let made = |who, when, then| order(Words { what: "собрать проект", who, when, then });
+        assert!(made("user", "18:00", "").remind);
+        let night = made("assistant", "03:00", "shutdown");
+        assert_eq!((night.remind, night.power()), (false, Some(Power::Off)));
+        let wait = made("user", "раз в 10 минут, пока не соберётся", "");
+        assert_eq!((wait.remind, wait.when), (false, When::Check(10)), "ждать события может только помощник");
+        for (who, then) in [("", ""), ("кот", ""), ("assistant", "restart")] {
+            let words = Words { what: "чай", who, when: "18:00", then };
+            assert!(Order::parse(&words, noon()).is_err(), "{who} {then}");
+        }
+
+        let off = Order::off("sleep", "23:30", noon()).unwrap();
+        assert_eq!((off.remind, off.what.as_str(), off.power()), (true, "усыпить компьютер", None));
+        assert_eq!(Order::off("shutdown", "сейчас", noon()).unwrap().when, When::Once(noon().into()));
+        let wrong = Order::off("shutdown", "раз в 5 минут, пока не случится", noon()).unwrap_err();
+        assert!(wrong.to_string().contains("pc_after"), "{wrong}");
+    }
+
+    #[test]
     fn a_check_repeats_until_it_is_met() {
         let mut agenda = agenda();
-        let game = Words { what: "докачалась ли игра", kind: "check", then: "shutdown", ..Words::default() };
+        let wait = "раз в 5 минут, пока не случится";
+        let game = Words { what: "докачалась ли игра", who: "assistant", when: wait, then: "shutdown" };
         agenda.add(order(game), "чат", true, noon()).unwrap();
         assert!(agenda.meet().is_err(), "ничего не проверяется");
         let mut now = noon().with_timezone(&Utc);
@@ -592,7 +475,8 @@ mod tests {
     #[test]
     fn a_stopped_check_does_not_come_back() {
         let mut agenda = agenda();
-        let words = Words { what: "письмо", kind: "check", every: Some(1), ..Words::default() };
+        let wait = "каждую минуту, пока не придёт";
+        let words = Words { what: "письмо", who: "assistant", when: wait, ..Words::default() };
         agenda.add(order(words), "чат", true, noon()).unwrap();
         let now = noon().with_timezone(&Utc);
         agenda.due(now, true).unwrap();
@@ -605,8 +489,8 @@ mod tests {
     #[test]
     fn the_computer_never_goes_off_late() {
         let mut agenda = agenda();
-        let off = Words { minutes: Some(60), then: "shutdown", ..Words::default() };
-        agenda.add(order(off), "чат", true, noon()).unwrap();
+        let off = Order::off("shutdown", "через час", noon()).unwrap();
+        agenda.add(off, "чат", true, noon()).unwrap();
         let next_day = (noon() + Duration::hours(20)).with_timezone(&Utc);
         let Some(Due::Remind { plan, late: true }) = agenda.due(next_day, true) else { panic!() };
         assert_eq!((plan.order.what.as_str(), plan.order.then), ("выключить компьютер", None));
@@ -615,7 +499,7 @@ mod tests {
     #[test]
     fn downloads_are_waited_for_only_while_they_go() {
         let mut agenda = agenda();
-        let off = || order(Words { kind: "downloads", then: "shutdown", ..Words::default() });
+        let off = || Order::off("shutdown", "после загрузок", noon()).unwrap();
         assert!(agenda.add(off(), "чат", true, noon()).is_err());
         agenda.loading = true;
         agenda.add(off(), "чат", true, noon()).unwrap();
