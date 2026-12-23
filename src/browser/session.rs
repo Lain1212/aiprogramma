@@ -507,10 +507,14 @@ impl Session {
         let mut outcome = self.outcome(&before, &tab)?;
         if let (Action::Click { n: Some(n), .. }, Event::Done(seen)) = (action, &mut outcome)
             && !seen.changed
-            && request.aim.as_ref().is_some_and(|aim| aim.kind == Kind::Field)
+            && let Some(hint) = request.aim.as_ref().and_then(|aim| match aim.kind {
+                Kind::Field => Some("Поле выбрано, click только ставит в него курсор. Впиши текст так"),
+                Kind::List => Some("Это список, от click ничего не выбралось. Выбери вариант так"),
+                _ => None,
+            })
         {
             let call = json!({"do":"type","element_index":n,"text":"…"});
-            seen.text = format!("Поле выбрано, click только ставит в него курсор. Впиши текст так: {call}");
+            seen.text = format!("{hint}: {call}");
         }
         Ok(outcome)
     }

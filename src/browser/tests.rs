@@ -139,6 +139,7 @@ fn live_browser_fills_a_form() {
     let n = Some(guest.number("список «Сорт»"));
     let wrong = guest.act(Action::Type { n, text: "Синий".into(), enter: false }).unwrap_err();
     has(&wrong, &["Такого варианта нет", "Чёрный"]);
+    has(&guest.click("список «Сорт»"), &["Это список", "\"do\":\"type\""]);
     has(&guest.enter("список «Сорт»", "чёрный"), &["= Чёрный"]);
     has(&guest.click("выбор «Банка»"), &["«Пакет»: нет", "«Банка»: да"]);
     let n = Some(guest.number("поле «Дата»"));

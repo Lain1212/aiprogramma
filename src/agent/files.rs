@@ -6,6 +6,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1251};
 use std::{
+    borrow::Cow,
     fmt::Write,
     fs,
     path::{Component, Path, PathBuf},
@@ -141,8 +142,18 @@ fn put(path: &Path, bytes: &[u8], trail: &Trail) -> Result<bool> {
     })
 }
 
+/// Без метки PowerShell 5 читает скрипт в старой кодировке, и русские слова в нём ломаются.
+fn marked<'a>(path: &Path, content: &'a str) -> Cow<'a, str> {
+    let script = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ps1") || e.eq_ignore_ascii_case("psm1"));
+    if script && !content.is_ascii() && !content.starts_with('\u{feff}') {
+        return format!("\u{feff}{content}").into();
+    }
+    content.into()
+}
+
 pub fn write(path: &Path, content: &str, trail: &Trail) -> Result<Output> {
     ensure!(!path.is_dir(), "{} — это папка", path.display());
+    let content = &*marked(path, content);
     let existed = path.exists();
     let safe = put(path, content.as_bytes(), trail)?;
     Ok(Output::done(format!(
@@ -217,7 +228,7 @@ pub fn list(path: &Path, find: &str, text: &str, cancel: &AtomicBool) -> Result<
     let find = find.trim().trim_matches('*').to_lowercase();
     let text = text.trim().to_lowercase();
     let deep = !find.is_empty() || !text.is_empty();
-    let mut rows = Vec::new();
+    let (mut rows, mut named) = (Vec::new(), Vec::new());
     let mut pending = vec![(path.to_owned(), 0)];
     let mut seen = 0;
     while let Some((dir, depth)) = pending.pop() {
@@ -239,12 +250,13 @@ pub fn list(path: &Path, find: &str, text: &str, cancel: &AtomicBool) -> Result<
                 false if meta.is_file() => lines_with(&entry.path(), meta.len(), &text),
                 false => None,
             };
-            if (find.is_empty() || name.to_lowercase().contains(&find))
-                && let Some(inside) = inside
-            {
-                let shown = entry.path();
-                let shown = shown.strip_prefix(path).unwrap_or(&shown).display().to_string();
-                rows.push((!meta.is_dir(), shown, meta.len(), inside));
+            let shown = entry.path();
+            let shown = shown.strip_prefix(path).unwrap_or(&shown).display().to_string();
+            let row = |inside| (!meta.is_dir(), shown, meta.len(), inside);
+            match inside {
+                Some(inside) if find.is_empty() || name.to_lowercase().contains(&find) => rows.push(row(inside)),
+                None if find.is_empty() && name.to_lowercase().contains(&text) => named.push(row(String::new())),
+                _ => (),
             }
             if deep && meta.is_dir() && !crate::platform::is_link(&meta) && depth < 8 {
                 pending.push((entry.path(), depth + 1));
@@ -255,8 +267,16 @@ pub fn list(path: &Path, find: &str, text: &str, cancel: &AtomicBool) -> Result<
             break;
         }
     }
+    // Имя часто ищут как текст внутри файлов. Ответ «ничего нет» тогда был бы неправдой.
+    let by_name = rows.is_empty() && !named.is_empty();
+    if by_name {
+        rows = named;
+    }
     rows.sort();
     let mut out = format!("{} · найдено: {}\n", path.display(), rows.len());
+    if by_name {
+        let _ = writeln!(out, "Внутри файлов «{text}» нет, это совпадения в именах:");
+    }
     for (i, (file, name, bytes, inside)) in rows.iter().enumerate() {
         if i == 300 || out.len() > MAX_CHARS {
             out.push_str("[список сокращён, уточни find]");
@@ -271,9 +291,16 @@ pub fn list(path: &Path, find: &str, text: &str, cancel: &AtomicBool) -> Result<
     Ok(Output::text(out))
 }
 
+/// «Фото.jpg» в «Альбом», которого ещё нет, — это новая папка, а не файл без расширения.
+fn target(from: &Path, to: &Path) -> Result<PathBuf> {
+    let new_folder = || !to.exists() && from.is_file() && from.extension().is_some() && to.extension().is_none();
+    let inside = to.is_dir() || new_folder();
+    Ok(if inside { to.join(from.file_name().context("Нет имени")?) } else { to.into() })
+}
+
 pub fn relocate(from: &Path, to: &Path, trail: &Trail) -> Result<Output> {
     ensure!(from.exists(), "Нет {}", from.display());
-    let to = if to.is_dir() { to.join(from.file_name().context("Нет имени")?) } else { to.into() };
+    let to = target(from, to)?;
     ensure!(!to.exists(), "{} уже существует", to.display());
     trail.change(Change::Move(from, &to), || {
         if let Some(parent) = to.parent() {
@@ -372,6 +399,52 @@ mod tests {
         relocate(&dir.join("b.bin"), &dir.join("sub"), &Trail::default()).unwrap();
         assert!(dir.join("sub/b.bin").is_file());
         assert!(relocate(&dir.join("sub/b.bin"), &dir.join("sub/deep/Notes.txt"), &Trail::default()).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn files_go_into_a_folder_that_is_not_there_yet() {
+        let dir = dir();
+        for name in ["дача.jpg", "отпуск.jpg", "заметка"] {
+            fs::write(dir.join(name), name).unwrap();
+        }
+        let go = |from: &str, to: &str| relocate(&dir.join(from), &dir.join(to), &Trail::default()).unwrap();
+        go("дача.jpg", "Фото");
+        go("отпуск.jpg", "Фото");
+        assert!(dir.join("Фото/дача.jpg").is_file() && dir.join("Фото/отпуск.jpg").is_file());
+        go("Фото/дача.jpg", "Фото/сад.jpg");
+        go("заметка", "запись");
+        go("Фото", "Альбом");
+        assert!(dir.join("Альбом/сад.jpg").is_file() && dir.join("запись").is_file());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_name_searched_as_text_is_still_found() {
+        let dir = dir();
+        fs::create_dir(dir.join("Проект")).unwrap();
+        fs::write(dir.join("Проект/б.tmp"), "1").unwrap();
+        let look = |text| list(&dir, "", text, &AtomicBool::new(false)).unwrap().text;
+        let found = look("tmp");
+        assert!(found.contains("найдено: 1\n") && found.contains("в именах") && found.contains("б.tmp"), "{found}");
+        assert!(look("нигде").contains("найдено: 0\n"));
+        fs::write(dir.join("а.txt"), "убрать все tmp").unwrap();
+        let found = look("tmp");
+        assert!(found.contains("а.txt") && !found.contains("б.tmp"), "{found}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_script_keeps_russian_words() {
+        let dir = dir();
+        let saved = |name: &str, text: &str| {
+            write(&dir.join(name), text, &Trail::default()).unwrap();
+            fs::read(dir.join(name)).unwrap()
+        };
+        assert_eq!(saved("а.ps1", "echo 'Привет'"), "\u{feff}echo 'Привет'".as_bytes());
+        assert_eq!(saved("б.PS1", "echo 1"), b"echo 1");
+        assert_eq!(saved("в.txt", "Привет"), "Привет".as_bytes());
+        assert!(!read(&dir.join("а.ps1"), 1, 10).unwrap().text.contains('\u{feff}'));
         fs::remove_dir_all(dir).unwrap();
     }
 }
