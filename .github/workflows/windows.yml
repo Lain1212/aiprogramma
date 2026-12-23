@@ -231,10 +231,11 @@ jobs:
       fail-fast: false
       matrix:
         # Длинная задача идёт до часа, её можно запустить и отдельно: only=long.
-        task: ${{ fromJSON(inputs.only && !contains(inputs.only, 'model') && '["long"]' || '["quick","files","window","browser","long"]') }}
+        task: ${{ fromJSON(inputs.only && !contains(inputs.only, 'model') && '["long"]' || '["quick","files","window","browser","foreign","long"]') }}
         model: [usual, free]
         exclude:
           - { task: window, model: free }
+          - { task: foreign, model: free }
           - { task: long, model: free }
     runs-on: windows-latest
     timeout-minutes: ${{ matrix.task == 'long' && 75 || 45 }}

@@ -15,7 +15,7 @@
 
 ## Пример: Unity
 
-Нужны Unity 2021.3 или новее и [uv](https://docs.astral.sh/uv/), он сам поставит Python. Подключение делает открытый проект [MCP for Unity](https://github.com/CoplayDev/unity-mcp).
+Нужны Unity 2021.3 или новее, [Git](https://git-scm.com/) и [uv](https://docs.astral.sh/uv/), он сам поставит Python. Подключение делает открытый проект [MCP for Unity](https://github.com/CoplayDev/unity-mcp).
 
 1. В Unity откройте Window → Package Manager, нажмите «+» → Add package from git URL и вставьте:
 
@@ -23,7 +23,7 @@
    https://github.com/CoplayDev/unity-mcp.git?path=/MCPForUnity#main
    ```
 
-2. Откройте Window → MCP for Unity и запустите сервер. Рядом появится зелёная точка и слово Connected.
+2. Откройте Window → MCP for Unity и запустите сервер. В строке состояния появится слово Connected.
 3. В LocalPC Agent вставьте в «Подключения»:
 
    ```json

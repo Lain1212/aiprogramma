@@ -1537,6 +1537,32 @@ fn window_task_with_a_real_model() {
 }
 
 #[test]
+#[ignore = "Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
+fn foreign_task_with_a_real_model() {
+    if skipped("foreign") {
+        return;
+    }
+    let mut lost = Vec::new();
+    for (way, extra) in [("напрямую", 0), ("через поиск", 40)] {
+        let mut b = real(Mode::Auto);
+        let site = Site::open(false);
+        site.fake().scene = true;
+        site.fake().extra = extra;
+        let settings = json!({"mcpServers":{"unity":site.settings(KEY)}});
+        b.agent.servers.add(&settings.to_string()).unwrap();
+        b.learn("unity__create_object");
+        let spent = b.perform("Создай в сцене Unity красный куб");
+        let made: Vec<_> = site.fake().log.iter().filter(|line| line.starts_with("made")).cloned().collect();
+        let done = matches!(made.as_slice(), [one] if one.contains("cube") && one.contains("red"));
+        println!("ИТОГ {way}: {} {made:?} {spent}\n", if done { "сделано" } else { "НЕ сделано" });
+        if !done {
+            lost.push(way);
+        }
+    }
+    assert!(lost.is_empty(), "{lost:?}");
+}
+
+#[test]
 #[ignore = "Interactive Windows. Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
 fn quick_task_with_a_real_model() {
     if skipped("quick") {

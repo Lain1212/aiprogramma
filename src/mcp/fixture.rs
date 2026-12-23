@@ -18,6 +18,8 @@ pub struct Fake {
     pub calls: usize,
     /// Сколько ещё инструментов показать, чтобы проверить большой сервер.
     pub extra: usize,
+    /// Показать инструмент, понятный настоящей модели.
+    pub scene: bool,
     /// Что сделал клиент: познакомился, ответил на проверку связи, отменил вызов.
     pub log: Vec<String>,
     grown: bool,
@@ -27,6 +29,14 @@ pub struct Fake {
 fn tool(name: &str, hints: Value) -> Value {
     json!({"name":name,"description":format!("Does {name}"),"annotations":hints,
         "inputSchema":{"type":"object","properties":{"text":{"type":"string","minLength":0,"x-mcp-header":"Text"},"note":{"type":["string","null"]}}}})
+}
+
+fn cube() -> Value {
+    json!({"name":"create_object","description":"Create a primitive object in the open scene",
+        "inputSchema":{"type":"object","required":["shape","color"],"properties":{
+            "shape":{"type":"string","enum":["cube","sphere","plane"]},
+            "color":{"type":"string","enum":["red","green","blue"]},
+            "position":{"anyOf":[{"type":"array","items":{"type":"number"}},{"type":"null"}],"description":"x, y, z"}}}})
 }
 
 /// То, что запомнили бы о сервере с такими инструментами.
@@ -71,6 +81,7 @@ impl Fake {
             "tools/list" if params["cursor"] == "2" => {
                 let mut tools = vec![tool("grow", json!({})), tool("die", json!({})), tool("slow", json!({}))];
                 tools.extend(self.grown.then(|| tool("added", json!({}))));
+                tools.extend(self.scene.then(cube));
                 tools.extend((0..self.extra).map(|i| tool(&format!("extra_{i}"), json!({}))));
                 vec![done(json!({"tools":tools}))]
             }
@@ -98,6 +109,10 @@ impl Fake {
                         std::process::exit(3)
                     }
                     "slow" => Vec::new(),
+                    "create_object" => {
+                        self.log.push(format!("made {}", params["arguments"]));
+                        vec![done(text("Object created".into()))]
+                    }
                     _ => vec![done(json!({"isError":true,"content":[{"type":"text","text":"Так нельзя"}]}))],
                 }
             }
