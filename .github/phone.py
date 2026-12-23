@@ -1,4 +1,5 @@
-"""Проходит путь пользователя на телефоне: привязал, написал, разрешил из уведомления."""
+"""Проходит путь пользователя на телефоне: привязал, написал, разрешил из уведомления, переслал файлы."""
+import os
 import pathlib
 import re
 import subprocess
@@ -42,15 +43,22 @@ def words(node):
     return f"{node.get('text')}\n{node.get('content-desc')}"
 
 
-def find(pattern, seconds=30):
+def look(pattern, seconds=30):
     until = time.time() + seconds
     seen = []
     while time.time() < until:
         seen = nodes()
         for node in seen:
             if re.search(pattern, words(node), re.M):
-                return node
+                return node, seen
         time.sleep(0.5)
+    return None, seen
+
+
+def find(pattern, seconds=30):
+    node, seen = look(pattern, seconds)
+    if node is not None:
+        return node
     shot("failed")
     print(shell("logcat -d -t 400 *:W", check=False)[-9000:])
     sys.exit(f"Не нашлось «{pattern}». На экране: " + " | ".join(words(n).strip() for n in seen if words(n).strip()))
@@ -65,6 +73,23 @@ def done(text):
     print("ИТОГ", text, flush=True)
 
 
+def pull(path):
+    """Файл с телефона. Пусто, если его там нет."""
+    asked = subprocess.run(["adb", "exec-out", f"cat '{path}' 2>/dev/null"], capture_output=True, timeout=120)
+    return asked.stdout
+
+
+def same(what, one, two):
+    if one != two:
+        sys.exit(f"{what}: файлы разные, {len(one)} и {len(two)} байт")
+
+
+def give(path, name, folder):
+    """Кладёт файл на телефон так, чтобы его увидели остальные приложения."""
+    adb("push", str(path), f"/sdcard/{folder}/{name}")
+    shell("content call --uri content://media --method scan_volume --arg external_primary")
+
+
 adb("install", "-r", sys.argv[1])
 shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS", check=False)
 shell("settings put system show_touches 0", check=False)
@@ -74,7 +99,8 @@ find("Навести камеру")
 shot("1-welcome")
 done("приложение открылось")
 
-link = pathlib.Path(sys.argv[2]).read_text()
+link, downloads, gift = pathlib.Path(sys.argv[2]).read_text().splitlines()
+downloads, gift = pathlib.Path(downloads), pathlib.Path(gift)
 shell(f"am start -W -a android.intent.action.VIEW -d '{link}'")
 tap("^Привязать$")
 find("Утро|утро|день|вечер|Чем займёмся")
@@ -127,6 +153,113 @@ shot("8-chats")
 if "mInputShown=true" in shell("dumpsys input_method"):
     sys.exit("Список чатов открылся вместе с клавиатурой")
 done("всё вместе работает")
+
+shell("input keyevent KEYCODE_BACK")
+tap("Модель готова")
+find("^Остановить$")
+time.sleep(1)
+shot("9-model")
+tap("^Остановить$")
+find("Выключена")
+shot("10-stopped")
+tap("^Запустить$")
+find("40%")
+shot("11-loading")
+find("Готова к работе")
+shell("input keyevent KEYCODE_BACK")
+find("Модель готова")
+done("модель остановлена и запущена с телефона")
+
+own = pathlib.Path("Отчёт с телефона.pdf")
+own.write_bytes(os.urandom(7_000_000))
+give(own, own.name, "Download")
+tap("Добавить фото или файл")
+time.sleep(1)
+shot("12-add")
+tap("^Файл$")
+if look("Отчёт с телефона", 15)[0] is None:
+    tap("Show roots")
+    tap("^Downloads$")
+shot("13-picker")
+tap("Отчёт с телефона")
+find("6,7 МБ|Отправляю")
+find("6,7 МБ")
+shot("14-file")
+tap("Сообщение")
+shell("input text fayl")
+tap("Отправить")
+find("Компьютер предлагает файл", 60)
+same("С телефона на компьютер", (downloads / own.name).read_bytes(), own.read_bytes())
+done("файл с телефона пришёл на компьютер целиком")
+
+shot("15-parcel")
+saved = f"/sdcard/Download/{gift.name}"
+if pull(saved):
+    sys.exit("Файл сохранился на телефоне без нажатия")
+tap("^Сохранить$")
+find("Сохранён в «Загрузках»", 60)
+same("С компьютера на телефон", pull(saved), gift.read_bytes())
+find("^Открыть$")
+find("^Поделиться$")
+shot("16-saved")
+tap("^Убрать$")
+done("файл с компьютера сохранён в «Загрузках» и совпадает")
+
+for kind in ["text/plain", "image/png", "application/zip"]:
+    able = shell(f"cmd package query-activities --brief -a android.intent.action.SEND -t {kind}")
+    if APP not in able:
+        sys.exit(f"Нас нет в списке «Поделиться» для {kind}: {able[-600:]}")
+send = f"am start -W -n {APP}/.MainActivity -a android.intent.action.SEND"
+shell(f"{send} -t text/plain --es android.intent.extra.TEXT https://example.com/statya")
+find("Открой на компьютере")
+find("example.com/statya")
+time.sleep(1)
+shot("17-share")
+tap("Отправить")
+find("Что сделать", 40)
+shot("18-share-answer")
+done("ссылка из «Поделиться» ушла на компьютер одним нажатием")
+
+give(OUT / "1-welcome.png", "foto.png", "Pictures")
+rows = shell("content query --uri content://media/external/images/media --projection _id:_display_name")
+photo = "content://media/external/images/media/" + re.search(r"_id=(\d+), _display_name=foto.png", rows)[1]
+shell(f"{send} -d {photo} -t image/png --eu android.intent.extra.STREAM {photo} --grant-read-uri-permission")
+find("Что тут\\?")
+time.sleep(1)
+shot("19-share-photo")
+tap("На рабочий стол")
+find("Что сделать", 40)
+same("Фото из «Поделиться»", (downloads / "foto.png").read_bytes(), (OUT / "1-welcome.png").read_bytes())
+shot("20-photo-answer")
+done("фото из «Поделиться» дошло и картинкой, и файлом")
+
+# Свой же файл по чужой просьбе не отдаём, а чужой адрес не роняет приложение.
+own_file = f"content://{APP}.files/shots/1.jpg"
+shell(f"{send} -t image/jpeg --eu android.intent.extra.STREAM {own_file}")
+find("Этим файлом поделиться не получилось")
+shell(f"{send} -t application/pdf --eu android.intent.extra.STREAM content://nobody.there/1")
+find("Файл")
+tap("Отправить")
+find("Файл не читается")
+shot("21-bad-share")
+tap("Убрать файл")
+done("чужие и свои адреса из «Поделиться» безопасны")
+
+tap("Сообщение")
+shell("input text potom")
+tap("Отправить")
+time.sleep(2)
+shell("input keyevent KEYCODE_HOME")
+time.sleep(80)
+shell("cmd statusbar expand-notifications")
+find("Телефон закрыт", 40)
+shot("22-pocket")
+tap("Телефон закрыт")
+find("файл не отправлен", 20)
+if look("Компьютер предлагает файл", 3)[0] is not None:
+    sys.exit("Файл предложили телефону в кармане")
+shot("23-refused")
+done("свёрнутому приложению файлы не предлагаются")
 
 crash = shell("logcat -d -b crash", check=False)
 if APP in crash:

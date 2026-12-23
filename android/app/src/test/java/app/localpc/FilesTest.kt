@@ -246,7 +246,7 @@ class FilesTest {
         repeat(200) {
             shadowOf(Looper.getMainLooper()).idle()
             if (ready()) return
-            Thread.sleep(10)
+            java.lang.Thread.sleep(10)
         }
     }
 }

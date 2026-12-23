@@ -2,11 +2,13 @@
 use super::Desk;
 use crate::{
     chat::{Delta, Reply},
-    host::Host,
+    host::{Host, Status},
     runtime::{Event, Outbox, Ready},
 };
 use serde_json::Value;
 use std::sync::Arc;
+
+const READY: Ready = Ready { ctx: 16384, vision: true, gpu: true, spills: None, pace: None };
 
 pub struct Bench {
     pub desk: Desk,
@@ -20,8 +22,7 @@ impl Bench {
         let root = std::env::temp_dir().join(format!("Стол {}", uuid::Uuid::new_v4()));
         let (mut desk, broken) = Desk::open(root, Arc::new(|| ())).unwrap();
         assert_eq!(broken, 0);
-        let ready = Ready { ctx: 16384, vision: true, gpu: true, spills: None, pace: None };
-        let (host, out, asked) = Host::fake(ready);
+        let (host, out, asked) = Host::fake(READY);
         desk.agent.host = host;
         desk.settings.model_path = "m.gguf".into();
         // Сначала модель читает инструкции, чтобы первый ответ пришёл быстрее.
@@ -30,6 +31,18 @@ impl Bench {
         out.send(Event::Done(Ok(Reply::default())));
         desk.tick().unwrap();
         Self { desk, out, asked: Box::new(asked) }
+    }
+
+    /// Модель запускают заново. Готовой она станет после [`Self::wake`].
+    pub fn reload(&mut self) {
+        let (host, out, asked) = Host::fake(READY);
+        self.desk.agent.host = host;
+        (self.out, self.asked) = (out, Box::new(asked));
+        self.desk.agent.host.status = Status::Loading("Загружаю модель".into(), Some(0.4));
+    }
+
+    pub fn wake(&mut self) {
+        self.desk.agent.host.status = Status::Ready(READY);
     }
 
     pub fn reply(&mut self, text: &str) {

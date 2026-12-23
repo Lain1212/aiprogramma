@@ -41,17 +41,16 @@ val Mode.label: String
     }
 
 /** Готова ли модель, в двух словах. */
-internal fun brief(home: Home): String = when {
-    home.models.none { it.chosen } -> "Модель не выбрана"
-    home.engine.state == Power.Off -> "Модель выключена"
-    home.engine.state == Power.Loading -> home.engine.text.ifEmpty { "Модель загружается" }
-    home.engine.state == Power.Ready -> "Модель готова"
-    else -> "Модель не запустилась"
+internal fun brief(home: Home): String = when (home.engine.state) {
+    Power.Off -> if (home.models.any { it.chosen }) "Модель выключена" else "Модель не выбрана"
+    Power.Loading -> home.engine.text.ifEmpty { "Модель загружается" }
+    Power.Ready -> "Модель готова"
+    Power.Failed -> "Модель не запустилась"
 }
 
 @Composable
 private fun Light(home: Home?, size: Dp = 7.dp) {
-    val state = home?.engine?.state?.takeIf { home.models.any { it.chosen } }
+    val state = home?.engine?.state
     if (state == Power.Loading) return Singularity(size * 2)
     val color = when (state) {
         Power.Ready -> shades.good

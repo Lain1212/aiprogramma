@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     chat::{Delta, Reply},
     desk::bench::Bench,
+    host::Status,
     runtime::Event,
     storage::ToolCall,
 };
@@ -353,48 +354,85 @@ fn the_model_is_started_and_stopped_from_the_phone() {
 fn a_computer_waits_for_a_real_phone() {
     let place = std::env::var("PHONE_LINK").expect("PHONE_LINK");
     let mut room = Room::new();
-    let link = |room: &Room| {
-        // Так эмулятор видит компьютер, на котором запущен.
-        let [port, print, code] = ["p", "f", "c"].map(|key| &room.link[key]);
-        format!("localpc://pair?h=10.0.2.2&p={port}&f={print}&c={code}")
-    };
-    std::fs::write(&place, link(&room)).unwrap();
+    let work = room.downloads.with_file_name("Работа");
+    let gift = work.join("Отчёт с компьютера.pdf");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(&gift, (0..5_000_000u32).map(|i| (i % 251) as u8).collect::<Vec<_>>()).unwrap();
+    let desk = &mut room.bench.desk;
+    desk.settings.phone = true;
+    desk.settings.workspace = work.to_string_lossy().into_owned();
+    desk.models = vec![desk.settings.model_path.clone().into()];
+    // Так эмулятор видит компьютер, на котором запущен.
+    let [port, print, code] = ["p", "f", "c"].map(|key| &room.link[key]);
+    let link = format!("localpc://pair?h=10.0.2.2&p={port}&f={print}&c={code}");
+    let about = [link, room.downloads.display().to_string(), gift.display().to_string()];
+    std::fs::write(&place, about.join("\n")).unwrap();
     let since = Instant::now();
     let mut says: std::collections::VecDeque<Event> = Default::default();
-    let mut said = Instant::now();
-    while since.elapsed() < Duration::from_secs(900) && Path::new(&place).exists() {
+    let (mut said, mut pause) = (Instant::now(), Duration::ZERO);
+    let (mut off, mut loading) = (false, None::<Instant>);
+    while since.elapsed() < Duration::from_secs(1200) && Path::new(&place).exists() {
         room.phone.serve(&mut room.bench.desk);
+        // Движка здесь нет. Когда телефон просит запустить модель, загружается подставная.
+        let asleep = room.bench.desk.agent.host.status == Status::Off;
+        if off && !asleep {
+            room.bench.reload();
+            loading = Some(Instant::now());
+        }
+        off = asleep;
+        if loading.is_some_and(|since| since.elapsed() > Duration::from_secs(6)) {
+            room.bench.wake();
+            loading = None;
+        }
         room.bench.desk.tick().unwrap();
         room.phone.show(&room.bench.desk, &Hearing::default());
         if let Some(body) = room.bench.request() {
             let last = body["messages"].as_array().unwrap().last().unwrap().clone();
             println!("ТЕЛЕФОН → {last}");
-            says = answer(&last).into();
+            let reply = if body["max_tokens"] == 1 {
+                (Duration::ZERO, vec![Event::Done(Ok(Reply::default()))])
+            } else {
+                answer(&last, &gift)
+            };
+            (pause, says) = (reply.0, reply.1.into());
+            said = Instant::now();
         }
-        if said.elapsed() > Duration::from_millis(120)
+        if said.elapsed() > pause.max(Duration::from_millis(120))
             && let Some(event) = says.pop_front()
         {
             room.bench.out.send(event);
-            said = Instant::now();
+            (said, pause) = (Instant::now(), Duration::ZERO);
         }
         std::thread::sleep(Duration::from_millis(8));
     }
 }
 
-fn answer(last: &Value) -> Vec<Event> {
+/// Что ответит подставная модель и сколько перед этим подумает.
+fn answer(last: &Value, gift: &Path) -> (Duration, Vec<Event>) {
     let heard = last["content"].to_string();
-    if last["role"] == "user" && heard.contains("papka") {
-        let call = ToolCall {
-            id: uuid::Uuid::new_v4().to_string(),
-            name: "run_command".into(),
-            arguments: json!({"command":"mkdir -p sofa"}).to_string(),
-        };
-        return vec![Event::Done(Ok(Reply { calls: vec![call], ..Reply::default() }))];
+    let call = |name: &str, arguments: Value| {
+        let id = uuid::Uuid::new_v4().to_string();
+        let call = ToolCall { id, name: name.into(), arguments: arguments.to_string() };
+        vec![Event::Done(Ok(Reply { calls: vec![call], ..Reply::default() }))]
+    };
+    if last["role"] == "user" {
+        if heard.contains("papka") {
+            return (Duration::ZERO, call("run_command", json!({"command":"mkdir -p sofa"})));
+        }
+        if heard.contains("fayl") {
+            return (Duration::ZERO, call("send_to_phone", json!({"path":gift})));
+        }
+        if heard.contains("potom") {
+            // К этому времени телефон уже больше минуты в кармане.
+            return (Duration::from_secs(75), call("send_to_phone", json!({"path":gift})));
+        }
     }
     let text = match last["role"].as_str() {
+        Some("tool") if heard.contains("спросил") => "Файл ждёт на телефоне.",
+        Some("tool") if heard.contains("закрыто") => "Телефон закрыт, файл не отправлен.",
         Some("tool") => "Папка создана, **всё готово**.",
         _ => "Привет с компьютера! Вот что умею:\n\n1. Искать в интернете\n2. Управлять окнами\n\n```\necho ok\n```\n\nЧто сделать?",
     };
     let words = text.split_inclusive(' ').map(|word| Event::Delta(Delta::Text(word.into())));
-    words.chain([Event::Done(Ok(Reply::default()))]).collect()
+    (Duration::ZERO, words.chain([Event::Done(Ok(Reply::default()))]).collect())
 }
