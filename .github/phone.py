@@ -1,4 +1,5 @@
-"""Проходит путь пользователя на телефоне: привязал, написал, разрешил из уведомления, переслал файлы."""
+"""Проходит путь пользователя на телефоне: привязал, написал, разрешил из уведомления, переслал файлы,
+подключился не из дома."""
 import os
 import pathlib
 import re
@@ -100,6 +101,8 @@ def give(path, name, folder):
 adb("install", "-r", sys.argv[1])
 shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS", check=False)
 shell("settings put system show_touches 0", check=False)
+# Медленный эмулятор объявляет зависшими чужие приложения и закрывает экран окном о них.
+shell("settings put global hide_error_dialogs 1", check=False)
 
 shell(f"am start -W -n {APP}/.MainActivity")
 find("Навести камеру")
@@ -267,6 +270,88 @@ if look("Компьютер предлагает файл", 3)[0] is not None:
     sys.exit("Файл предложили телефону в кармане")
 shot("23-refused")
 done("свёрнутому приложению файлы не предлагаются")
+
+# Дальше телефон уходит из дома.
+
+
+def shown(pattern):
+    return any(re.search(pattern, words(node), re.M) for node in nodes())
+
+
+def pin(title):
+    find(title)
+    time.sleep(1.5)
+    shell("input text 1111")
+    shell("input keyevent KEYCODE_ENTER")
+
+
+shell("locksettings set-pin 1111")
+shell(f"am force-stop {APP}")
+shell(f"am start -W -n {APP}/.MainActivity")
+tap("^Подробнее$", 90)
+find("^Разрешить$")
+time.sleep(1)
+shot("24-consent")
+tap("^Разрешить$")
+pin("Разрешить подключаться не из дома")
+find("^Готово. Когда", 40)
+shot("25-allowed")
+done("телефону разрешили подключаться не из дома")
+
+# Закрыт только домашний вход. Сам компьютер работает, до него остаётся дорога через интернет.
+adb("root")
+adb("wait-for-device")
+rule = f"OUTPUT -p tcp -d 10.0.2.2 --dport {re.search(r'[?&]p=([0-9]+)', link)[1]} -j REJECT --reject-with tcp-reset"
+shell(f"iptables -I {rule}")
+find("Подключиться через интернет", 60)
+shot("26-offer")
+tap("^Подключиться$")
+pin("Подключиться к компьютеру")
+since = time.time()
+find("^Через интернет$", 60)
+shot("27-internet")
+done(f"подключился через интернет за {time.time() - since:.0f} с после ПИН")
+
+tap("Новый чат")
+tap("Сообщение")
+shell("input text privet")
+tap("Отправить")
+find("Что сделать", 40)
+done("ответ пришёл через интернет")
+
+tap("Сообщение")
+shell("input text steret")
+tap("Отправить")
+tap("^Разрешить$", 40)
+danger = "Разрешить опасное действие"
+find(danger)
+until = time.time() + 30
+# Первое «Назад» убирает клавиатуру, второе закрывает сам вопрос.
+while time.time() < until and not shown("^Разрешить$"):
+    if shown(danger):
+        shell("input keyevent KEYCODE_BACK")
+    time.sleep(1.5)
+find("^Разрешить$", 5)
+if shown("Папка создана"):
+    sys.exit("Опасное выполнено без ПИН")
+shot("28-danger")
+tap("^Разрешить$")
+pin(danger)
+find("Папка создана", 40)
+done("опасное снаружи выполняется только после ПИН")
+
+shell("input keyevent KEYCODE_HOME")
+time.sleep(70)
+shell(f"am start -W -n {APP}/.MainActivity")
+find("^Подключиться$", 60)
+shot("29-locked")
+done("через минуту вне приложения ключ стёрт, снова нужен ПИН")
+
+shell(f"iptables -D {rule}")
+tap("Чаты")
+find("^На связи$", 60)
+shot("30-home")
+done("дома связь снова прямая")
 
 crash = shell("logcat -d -b crash", check=False)
 if APP in crash:

@@ -233,7 +233,7 @@ class ScreensTest {
     /** Дома компьютера нет, а через интернет до него можно. */
     @Test
     fun away() {
-        session.outside.show(Trip(offered = true))
+        session.outside.show(Passage(offered = true))
         shot("13-away", view(*talk).copy(online = false, trouble = "Подключите телефон к домашнему Wi-Fi")) {
             compose.mainClock.advanceTimeBy(2000)
             settle()
@@ -244,7 +244,7 @@ class ScreensTest {
 
     @Test
     fun throughTheInternet() {
-        session.outside.show(Trip(on = true))
+        session.outside.show(Passage(on = true))
         shot("14-internet", view(*talk, look = Look.Dark)) { seen("Через интернет") }
     }
 

@@ -55,7 +55,6 @@ jobs:
           gradle --console=plain assembleRelease
           cp app/build/outputs/apk/release/app-release.apk ../LocalPC-Agent.apk
           ls -l ../LocalPC-Agent.apk
-          unzip -lv ../LocalPC-Agent.apk | sort -k3 -nr | head -n 12
 
       - name: Check the signature
         run: |

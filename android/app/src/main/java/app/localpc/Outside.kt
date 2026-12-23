@@ -19,7 +19,7 @@ import kotlinx.coroutines.launch
 import java.io.IOException
 
 /** Что сейчас с дорогой через интернет. */
-data class Trip(
+data class Passage(
     /** Дома компьютера не видно, а через интернет к нему можно. */
     val offered: Boolean = false,
     val opening: Boolean = false,
@@ -32,12 +32,12 @@ data class Trip(
  * через минуту после ухода с экрана он стирается вместе со связью.
  */
 class Outside(private val context: Context, private val session: Session) {
-    private val state = MutableStateFlow(Trip())
+    private val state = MutableStateFlow(Passage())
     private var road: Road? = null
     private var asking: Job? = null
     private var left = 0L
 
-    val trip: StateFlow<Trip> = state.asStateFlow()
+    val passage: StateFlow<Passage> = state.asStateFlow()
 
     /** Где спросить отпечаток. Пусто, пока приложения не видно. */
     var screen: ComponentActivity? = null
@@ -70,9 +70,9 @@ class Outside(private val context: Context, private val session: Session) {
             return null
         }
         return try {
-            road.line(computer).also { state.value = Trip(on = true) }
+            road.line(computer).also { state.value = Passage(on = true) }
         } catch (e: IOException) {
-            state.value = Trip()
+            state.value = Passage()
             throw e
         }
     }
@@ -87,7 +87,7 @@ class Outside(private val context: Context, private val session: Session) {
         val secret = Lock.open(sealed)
         try {
             leave()
-            state.value = Trip(opening = true)
+            state.value = Passage(opening = true)
             road = Road.open(context, secret, door)
         } finally {
             secret.fill(0)
@@ -148,7 +148,7 @@ class Outside(private val context: Context, private val session: Session) {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Lost) {
-                state.value = Trip()
+                state.value = Passage()
                 note { copy(road = null, asked = false, owed = true) }
                 session.say("Блокировку экрана меняли, и прежний ключ стёрся. Подключитесь дома и разрешите это заново")
             } catch (e: Exception) {
@@ -165,12 +165,12 @@ class Outside(private val context: Context, private val session: Session) {
     fun leave() {
         road?.close()
         road = null
-        state.value = Trip()
+        state.value = Passage()
     }
 
     /** Для снимков экранов. */
-    internal fun show(trip: Trip) {
-        state.value = trip
+    internal fun show(passage: Passage) {
+        state.value = passage
     }
 
     private companion object {

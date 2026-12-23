@@ -31,9 +31,9 @@ import app.localpc.View
 /** Всё о дороге не из дома, что видно над чатом: предложение, согласие и пометка, что связь идёт через интернет. */
 @Composable
 fun AwayStrip(session: Session, view: View) {
-    val trip by session.outside.trip.collectAsStateWithLifecycle()
+    val passage by session.outside.passage.collectAsStateWithLifecycle()
     var explaining by rememberSaveable { mutableStateOf(false) }
-    AnimatedVisibility(trip.on && view.online) {
+    AnimatedVisibility(passage.on && view.online) {
         Row(
             Modifier.fillMaxWidth().padding(bottom = 4.dp),
             Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
@@ -43,7 +43,7 @@ fun AwayStrip(session: Session, view: View) {
             Text("Через интернет", style = Type.small, color = shades.weak)
         }
     }
-    AnimatedVisibility(!view.online && (trip.offered || trip.opening)) { Proposal(trip.opening) { session.outside.go() } }
+    AnimatedVisibility(!view.online && (passage.offered || passage.opening)) { Proposal(passage.opening) { session.outside.go() } }
     val fresh = view.computer?.run { road == null && !asked } == true
     AnimatedVisibility(fresh && view.online && view.home?.door != null) {
         Notice("Этот компьютер пускает и не из дома", "Подробнее") { explaining = true }

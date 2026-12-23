@@ -219,8 +219,8 @@ private fun Strip(session: Session, view: View) {
             lost = true
         }
     }
-    val trip by session.outside.trip.collectAsStateWithLifecycle()
-    AnimatedVisibility(lost && !trip.offered && !trip.opening) {
+    val passage by session.outside.passage.collectAsStateWithLifecycle()
+    AnimatedVisibility(lost && !passage.offered && !passage.opening) {
         Notice(view.trouble ?: "Ищу компьютер", "Ещё раз".takeIf { view.trouble != null }) { session.hurry() }
     }
     val version = view.home?.version.orEmpty()

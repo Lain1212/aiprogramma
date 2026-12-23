@@ -283,8 +283,8 @@ private fun Rename(title: String, done: (String) -> Unit) {
 
 @Composable
 private fun through(session: Session): String {
-    val trip by session.outside.trip.collectAsStateWithLifecycle()
-    return if (trip.on) " через интернет" else ""
+    val passage by session.outside.passage.collectAsStateWithLifecycle()
+    return if (passage.on) " через интернет" else ""
 }
 
 @Composable
