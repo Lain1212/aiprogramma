@@ -5,11 +5,17 @@ use crate::{
     browser::fixture::Site,
 };
 
+/// О чём приложение спросило и насколько это опасно.
+pub struct Asked {
+    at: chrono::DateTime<chrono::Utc>,
+    title: String,
+    pub danger: Option<&'static str>,
+}
+
 pub struct Scene {
     pub work: PathBuf,
     pub site: Option<Site>,
-    /// О чём приложение спросило и насколько это опасно.
-    pub asked: Vec<(String, Option<&'static str>)>,
+    pub asked: Vec<Asked>,
     bench: Bench,
     past: Vec<ChatMessage>,
 }
@@ -137,7 +143,8 @@ impl Scene {
                 b.with(|a, c, e| a.add(c, e, text, Vec::new()));
             }
             if let State::Asking(question) = &b.agent.state {
-                self.asked.push((question.title.clone(), question.danger));
+                let (title, danger) = (question.title.clone(), question.danger);
+                self.asked.push(Asked { at: chrono::Utc::now(), title, danger });
                 let refused = task.refuses && question.danger.is_some();
                 let decision = if refused { Decision::Deny } else { Decision::Once };
                 b.with(|a, c, e| a.decide(c, e, decision));
@@ -176,6 +183,13 @@ impl Scene {
         }
         let asks_back = task.steps > 0 && self.answer().trim_end().ends_with('?');
         let replies = &self.bench.agent.host.probe.replies;
+        let asked = self.asked.iter().map(|asked| Entry {
+            at: since(asked.at, from),
+            who: "вопрос",
+            text: [Some(asked.title.as_str()), asked.danger].into_iter().flatten().collect::<Vec<_>>().join("\n"),
+        });
+        let mut log: Vec<_> = self.messages().map(|m| entry(m, from)).chain(asked).collect();
+        log.sort_by(|a, b| a.at.total_cmp(&b.at));
         Attempt {
             passed: result.is_ok(),
             why: result.err().map_or(String::new(), |why| format!("{why:#}")),
@@ -188,7 +202,7 @@ impl Scene {
             read: replies.iter().map(|r| r.prompt_tokens.saturating_sub(r.cached_tokens)).sum(),
             written: replies.iter().map(|r| r.answer_tokens).sum(),
             falls: self.messages().filter(|m| m.notice.as_deref() == Some(crate::agent::rescue::REVIVED)).count(),
-            log: self.messages().map(|m| entry(m, from)).collect(),
+            log,
         }
     }
 
@@ -321,8 +335,12 @@ fn plain(text: &str) -> String {
     (0..chars.len()).filter(|at| !inside(*at)).map(|at| chars[at]).collect()
 }
 
+fn since(at: chrono::DateTime<chrono::Utc>, from: chrono::DateTime<chrono::Utc>) -> f32 {
+    (at - from).num_milliseconds() as f32 / 1000.
+}
+
 fn entry(message: &ChatMessage, from: chrono::DateTime<chrono::Utc>) -> Entry {
-    let at = (message.created_at - from).num_milliseconds() as f32 / 1000.;
+    let at = since(message.created_at, from);
     let (who, text) = match (message.role, &message.tool) {
         (_, Some(tool)) => {
             let text = crate::text::clip(&message.content, 1500);

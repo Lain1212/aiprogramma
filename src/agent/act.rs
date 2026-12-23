@@ -231,7 +231,7 @@ impl Agent {
             let output = offered.unwrap_or_else(|e| Output { failed: true, ..Output::text(format!("{e:#}")) });
             return self.completed(chat, env, output);
         }
-        if matches!(tool, Tool::Open { .. }) {
+        if matches!(tool, Tool::Open { .. } | Tool::Show { .. }) {
             self.turn.window = None;
             self.turn.halt = Some("Не выполнялось. Программа открывается, вызови look.");
         }
@@ -591,7 +591,7 @@ fn permitted(tool: &Tool, env: &Env, chat: &ChatThread) -> Result<()> {
         || recalls
         || matches!(tool, Tool::Remember { .. } | Tool::Helpers { .. } | Tool::Skill { .. });
     ensure!(settings.mode != Mode::Chat || talk, "Доступ к компьютеру выключен пользователем");
-    let window = matches!(tool, Tool::Desktop(_) | Tool::Open { .. } | Tool::Window { .. });
+    let window = matches!(tool, Tool::Desktop(_) | Tool::Open { .. } | Tool::Show { .. } | Tool::Window { .. });
     ensure!(settings.windows || !window, "Управление окнами выключено в настройках");
     let page = matches!(tool, Tool::Browse(_));
     ensure!(settings.browser || !page, "Браузер выключен в настройках");

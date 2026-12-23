@@ -115,7 +115,7 @@ pub(super) fn instructions(setup: &Setup, vision: bool, memory: &str) -> String 
              - Если просят сделать что-то на компьютере, делай это инструментами, а не описывай шаги.\n\
              - Файлы и папки делай файловыми инструментами, программы и скрипты запускай через run_command. \
              Это в разы быстрее окон. Если нужен текст в файле, открытом в программе, создай файл \
-             и открой его в ней, например: Start-Process notepad 'путь'.\n\
+             и открой его в ней, например: {}.\n\
              - Всё, что надо посчитать, считай через run_command: строки, суммы и средние в файле, \
              сколько каких получилось. В уме легко ошибиться, а читать ради этого файл целиком долго.\n\
              - Перед вызовом инструмента ничего не пиши: ни плана, ни пояснений. Имена и названия \
@@ -125,6 +125,7 @@ pub(super) fn instructions(setup: &Setup, vision: bool, memory: &str) -> String 
             places.workspace.display(),
             paths::home().display(),
             paths::desktop().display(),
+            if windows { "open_app с name=блокнот и path" } else { "Start-Process notepad 'путь'" },
             if windows { ", например open_app, type_text и press_key" } else { "" },
         ));
         if let Some(programs) = &setup.programs {

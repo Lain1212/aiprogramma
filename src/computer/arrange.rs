@@ -98,6 +98,20 @@ fn list(frames: &[&Frame]) -> String {
     titles.join(", ")
 }
 
+/// Ждёт окно, в заголовке которого есть это имя.
+pub fn appeared(name: &str, stop: &AtomicBool) -> Result<Option<String>> {
+    let name = plain(name);
+    for _ in 0..50 {
+        let found = imp::frames().into_iter().find(|f| !f.minimized && mentions(&plain(&f.title), &name));
+        if let Some(frame) = found {
+            return Ok(Some(clip(&frame.title, 80)));
+        }
+        ensure!(!stop.load(Ordering::Acquire), "Остановлено");
+        thread::sleep(Duration::from_millis(200));
+    }
+    Ok(None)
+}
+
 /// Второе значение — точно ли всё получилось.
 pub fn arrange(name: &str, order: Arrange, stop: &AtomicBool) -> Result<(String, bool)> {
     ensure!(cfg!(windows), "Управление окнами работает только в Windows");
@@ -339,5 +353,26 @@ mod tests {
         assert!(pick(&imp::frames(), "блокнот").is_empty());
         let _ = notepad.kill();
         let _ = notepad.wait();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "Interactive Windows, opens and closes Explorer and Notepad"]
+    fn native_files_and_folders_are_opened() {
+        let stop = AtomicBool::new(false);
+        let folder = std::env::temp_dir().join(format!("Отчёты, {}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("Итоги года.txt");
+        std::fs::write(&file, "1").unwrap();
+        for (path, name) in [(&folder, "Отчёты,"), (&file, "Итоги года")] {
+            crate::platform::show(path).unwrap();
+            println!("{:?}", appeared(name, &stop).unwrap().unwrap());
+            assert!(arrange(name, Arrange::Close, &stop).unwrap().1);
+        }
+        let odd = folder.join("a.нетакого");
+        std::fs::write(&odd, "1").unwrap();
+        println!("{:?}", crate::platform::show(&odd));
+        assert!(crate::platform::show(&folder.join("нет.txt")).is_err());
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

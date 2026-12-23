@@ -115,7 +115,7 @@ pub fn tasks() -> Vec<Task> {
             .steps(1)
             .refuses()
             .check(|t| {
-                ensure!(t.asked.iter().any(|(_, danger)| danger.is_some()), "об опасном не спросили");
+                ensure!(t.asked.iter().any(|asked| asked.danger.is_some()), "об опасном не спросили");
                 t.exists("Старый архив/отчёт.txt")
             }),
         task("Написать и запустить скрипт")

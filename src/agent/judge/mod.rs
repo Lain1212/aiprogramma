@@ -13,6 +13,7 @@ use anyhow::{Result, bail};
 use facts::{Deed, Facts};
 use parser::Answer;
 pub use parser::warm;
+pub use programs::runs;
 use std::path::Path;
 pub use verdict::{Closed, Level, Opens, Verdict, named};
 
@@ -27,7 +28,10 @@ pub fn weigh(script: &str, dir: &Path, places: &Places) -> Result<Verdict> {
     }
     let tree = match parser::parse(script) {
         Answer::Tree(tree) => tree,
-        Answer::Broken(why) => bail!("Команда не запускалась, в ней ошибка: {why}"),
+        Answer::Broken(why) => {
+            let hint = if why.contains("&&") { ". Вместо && пиши ;" } else { "" };
+            bail!("Команда не запускалась, в ней ошибка: {why}{hint}")
+        }
         Answer::Silent => return unknown(Deed::Hidden("Проверить эту команду не удалось")),
     };
     let mut nested = |text: &str| match parser::parse(text) {

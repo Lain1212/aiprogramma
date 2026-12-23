@@ -139,7 +139,7 @@ fn proof(call: &ToolCall, title: &str) -> Option<String> {
         "move_path" => one(&format!("{} → {}", text("from"), text("to"))),
         "web_search" | "play_video" => one(text("query")),
         "open_page" | "open_site" => one(text("url")),
-        "open_app" => one(text("name")),
+        "open_app" => one([text("path"), text("name")].into_iter().find(|given| !given.is_empty()).unwrap_or_default()),
         "window" => one(&format!("{} {}", text("do"), text("name"))),
         "press_key" => one(text("key")),
         // Что именно вводили, бывает личным.

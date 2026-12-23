@@ -1,7 +1,7 @@
 use super::{
     Output, files,
     foreign::Deed,
-    judge::Opens,
+    judge::{self, Opens},
     kinds::{HELPERS, LEARN, PHONE, PLAN, RECALL, SCHEDULE, SKILL, UNDO},
     lesson::{self, Lesson},
     policy::{self, Places, Risk},
@@ -13,6 +13,7 @@ use crate::{
     browser::{self, Action, Kind, Press},
     computer::{self, Arrange, Button, DesktopAction, Direction},
     journal::{self, Trail},
+    platform,
     plugins::{Skill, own::Recipe},
     storage::{AppSettings, Mode, ToolCall},
     web,
@@ -69,6 +70,8 @@ pub enum Tool {
     Recall { query: String, number: Option<usize> },
     Schedule(Step),
     Open { name: String },
+    /// Открыть файл или папку, как двойным щелчком.
+    Show { path: PathBuf },
     Site { url: String },
     Search { query: String },
     Page { url: String, part: usize },
@@ -213,7 +216,8 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
         ),
         function(
             "list_files",
-            "Показать папку или найти файлы во всех вложенных папках по имени или содержимому",
+            "Узнать, что лежит в папке, или найти файлы во всех вложенных папках по имени или содержимому. \
+             На экране ничего не открывает",
             json!({"path":s("Папка"),"find":s("Часть имени для поиска"),
                 "text":s("Текст, который есть внутри файла")}),
             &["path"],
@@ -296,9 +300,11 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
     all.extend([
         function(
             "open_app",
-            "Открыть программу и показать её окно. Дальше можно сразу печатать. Свернуть или закрыть открытую — это window",
-            json!({"name":s("Например: блокнот, chrome, калькулятор, steam")}),
-            &["name"],
+            "Открыть на экране программу, файл или папку. Программа сразу показывает своё окно, и в нём можно печатать. \
+             Свернуть или закрыть открытую — это window",
+            json!({"name":s("Программа: блокнот, chrome, калькулятор, steam"),
+                "path":s("Или путь к файлу или папке: папка откроется в Проводнике, файл в своей программе")}),
+            &[],
         ),
         function(
             "window",
@@ -607,13 +613,7 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
             Tool::Learn(Box::new(Lesson { name: a.name, recipe, old: None }))
         }
         PLAN => Tool::Plan(Plan::read(raw)?),
-        "open_app" => match computer::known(&a.name) {
-            Some([app, ..]) => Tool::Desktop(DesktopAction::Launch { app: (*app).into() }),
-            _ => {
-                anyhow::ensure!(!a.name.trim().is_empty(), "Не хватает поля name");
-                Tool::Open { name: a.name.trim().to_owned() }
-            }
-        },
+        "open_app" => opening(&a.name, &a.path, workspace)?,
         "window" => Tool::Window {
             order: match a.act.trim() {
                 "minimize" => Arrange::Minimize,
@@ -685,6 +685,33 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
     })
 }
 
+fn opening(name: &str, aim: &str, workspace: &Path) -> Result<Tool> {
+    let (name, aim) = (name.trim(), aim.trim());
+    let aim = if aim.is_empty() && name.contains(['\\', '/']) { name } else { aim };
+    let app = computer::known(name).and_then(|names| names.first().copied());
+    if aim.is_empty() {
+        return Ok(match app {
+            Some(app) => Tool::Desktop(DesktopAction::Launch { app: app.into() }),
+            None => {
+                ensure!(!name.is_empty(), "Не хватает поля name или path");
+                Tool::Open { name: name.to_owned() }
+            }
+        });
+    }
+    let path = files::resolve(aim, workspace)?;
+    let quoted = |text: &str| format!("'{}'", platform::quoted(text));
+    let start = |command: String| Tool::Command { command, dir: workspace.to_owned(), seconds: 30 };
+    Ok(match app.filter(|app| *app != "explorer") {
+        // Запуск программы — это команда, и решает о нём судья.
+        _ if judge::runs(&path) => start(format!("Start-Process {}", quoted(&path.display().to_string()))),
+        Some(app) => {
+            let given = quoted(&format!("\"{}\"", path.display()));
+            start(format!("Start-Process {app} {given}"))
+        }
+        None => Tool::Show { path },
+    })
+}
+
 fn short(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
@@ -700,6 +727,7 @@ impl Tool {
             | Self::Edit { path, .. }
             | Self::List { path, .. }
             | Self::Hand { path }
+            | Self::Show { path }
             | Self::Delete { path, .. } => policy::inner(path),
             Self::Move { from, to } => policy::inner(from) || policy::inner(to),
             Self::Foreign(deed) => deed.pries(),
@@ -715,6 +743,7 @@ impl Tool {
             | Self::Edit { path, .. }
             | Self::List { path, .. }
             | Self::Hand { path }
+            | Self::Show { path }
             | Self::Delete { path, .. } => closed(path),
             Self::Move { from, to } => closed(from) || closed(to),
             Self::Foreign(deed) => deed.logins(),
@@ -726,7 +755,9 @@ impl Tool {
         match self {
             // Команду сначала разбирает судья.
             Self::Command { .. } => Risk::Ask,
-            Self::Read { path, .. } | Self::List { path, .. } | Self::Hand { path } => places.read(path),
+            Self::Read { path, .. } | Self::List { path, .. } | Self::Hand { path } | Self::Show { path } => {
+                places.read(path)
+            }
             Self::Write { path, .. }
                 if journal::too_large(path) && places.write(path) == Risk::Ask =>
             {
@@ -807,6 +838,7 @@ impl Tool {
                 Step::Met => "Заканчиваю проверку".into(),
             },
             Self::Open { name } => format!("Открываю {name}"),
+            Self::Show { path } => format!("Открываю {}", short(path)),
             Self::Site { url } => format!("Открываю сайт {}", web::site(url)),
             Self::Window { name, order } => {
                 let how = match order {
@@ -851,6 +883,7 @@ impl Tool {
             Self::Read { path, .. }
             | Self::List { path, .. }
             | Self::Hand { path }
+            | Self::Show { path }
             | Self::Delete { path, .. } => path.display().to_string(),
             Self::Move { from, to } => format!("{}\n→ {}", from.display(), to.display()),
             Self::Undo { files, .. } => files.clone(),
@@ -895,6 +928,7 @@ impl Tool {
                 Ok(Output::done("Записано в память".into()))
             }
             Self::Open { name } => open(name, cancel),
+            Self::Show { path } => show(path, cancel),
             Self::Site { url } => {
                 webbrowser::open(url).context("Не удалось открыть браузер")?;
                 Ok(Output::done("Открыто в обычном браузере пользователя".into()))
@@ -937,14 +971,28 @@ fn open(name: &str, cancel: &AtomicBool) -> Result<Output> {
     if !cfg!(windows) {
         anyhow::bail!("Открывать программы можно только в Windows")
     }
-    // PowerShell считает типографские кавычки обычными.
-    let quoted = name.replace(['\'', '‘', '’', '‚', '‛'], "''");
+    let quoted = platform::quoted(name);
     let script = format!(
         "$n='{quoted}'\n$a=@(Get-StartApps | Where-Object {{ $_.Name.IndexOf($n,[StringComparison]::OrdinalIgnoreCase) -ge 0 }} | Sort-Object {{ $_.Name.Length }})\n\
          if(!$a){{ Write-Output \"Программа не найдена в меню Пуск\"; cmd /c exit 1 }} else {{ Start-Process ('shell:AppsFolder\\'+$a[0].AppID); Write-Output ('Открыта: '+$a[0].Name) }}"
     );
     let how = shell::How { opens: Opens::Window, ..shell::How::default() };
     shell::run(&script, &crate::paths::home(), 30, cancel, &how)
+}
+
+fn show(path: &Path, cancel: &AtomicBool) -> Result<Output> {
+    ensure!(path.exists(), "Нет {}", path.display());
+    platform::show(path)?;
+    // Программы часто пишут в заголовке имя без расширения.
+    let name = if path.is_dir() { path.file_name() } else { path.file_stem() };
+    let name = name.map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
+    Ok(match computer::appeared(name.trim_end_matches(['\\', '/']), cancel)? {
+        Some(title) => Output::done(format!("Открыто у пользователя на экране, окно «{title}»")),
+        None => Output::text(format!(
+            "Windows открывает {}, но окна с таким названием пока нет. Посмотри list_windows",
+            path.display()
+        )),
+    })
 }
 
 fn window_title(action: &DesktopAction) -> String {
@@ -1152,6 +1200,29 @@ mod tests {
     }
 
     #[test]
+    fn a_file_or_a_folder_is_opened_by_the_same_tool() {
+        let open = |args: Value| get("open_app", args);
+        let at = |name: &str| files::resolve(name, &std::env::temp_dir()).unwrap();
+        let shown = |name: &str| Ok::<_, String>(Tool::Show { path: at(name) });
+        let said = |args: Value| open(args).map_err(|e| e.to_string());
+        assert_eq!(said(json!({"path":"Отчёты"})), shown("Отчёты"));
+        assert_eq!(said(json!({"name":"проводник","path":"Отчёты"})), shown("Отчёты"));
+        assert_eq!(said(json!({"name":"Отчёты/декабрь.txt"})), shown("Отчёты/декабрь.txt"));
+        assert_eq!(said(json!({"name":"декабрь","path":"декабрь.docx"})), shown("декабрь.docx"));
+        assert_eq!(said(json!({"name":"steam"})), Ok(Tool::Open { name: "steam".into() }));
+        assert!(matches!(open(json!({"name":"Проводник"})), Ok(Tool::Desktop(DesktopAction::Launch { app })) if app == "explorer"));
+        assert!(open(json!({})).unwrap_err().to_string().contains("name или path"));
+
+        let command = |args: Value| match open(args) {
+            Ok(Tool::Command { command, .. }) => command,
+            other => panic!("{other:?}"),
+        };
+        let own = at("it's.txt").display().to_string().replace('\'', "''");
+        assert_eq!(command(json!({"name":"блокнот","path":"it's.txt"})), format!("Start-Process notepad '\"{own}\"'"));
+        assert_eq!(command(json!({"path":"Игра.LNK"})), format!("Start-Process '{}'", at("Игра.LNK").display()));
+    }
+
+    #[test]
     fn a_video_is_played_by_one_call() {
         let play = |args: Value| get("play_video", args);
         let song = Tool::Play { query: "кино группа крови".into(), latest: false };
@@ -1276,6 +1347,9 @@ mod tests {
         assert!(matches!(risk("open_site", json!({"url":"http://192.168.0.1"})), Risk::Danger(_)));
         assert_eq!(risk("open_app", json!({"name":"Блокнот"})), Risk::Free);
         assert_eq!(risk("open_app", json!({"name":"steam"})), Risk::Ask);
+        assert_eq!(risk("open_app", json!({"path":"Отчёты"})), Risk::Free);
+        assert!(matches!(risk("open_app", json!({"path":".ssh/id_rsa"})), Risk::Danger(_)));
+        assert_eq!(risk("open_app", json!({"path":"игра.exe"})), Risk::Ask, "дальше решает судья");
         assert_eq!(risk("click", json!({"window_id":1,"x":1,"y":1})), Risk::Ask);
         assert_eq!(risk("window", json!({"do":"minimize","name":"chrome"})), Risk::Free);
         assert_eq!(risk("window", json!({"do":"close","name":"chrome"})), Risk::Ask);

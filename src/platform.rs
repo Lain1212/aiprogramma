@@ -392,6 +392,39 @@ mod imp {
         Ok(())
     }
 
+    /// Открывает файл или папку так же, как двойной щелчок.
+    pub fn show(path: &Path) -> Result<()> {
+        use windows_sys::Win32::{
+            Foundation::ERROR_NO_ASSOCIATION,
+            System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize},
+            UI::{Shell::*, WindowsAndMessaging::SW_SHOWNORMAL},
+        };
+        let file = wide(path.as_os_str());
+        let mut order = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            lpFile: file.as_ptr(),
+            nShow: SW_SHOWNORMAL,
+            ..Default::default()
+        };
+        // SAFETY: строка живёт до возврата, а COM закрывается, только если открылся здесь же.
+        let (done, why) = unsafe {
+            let com = CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32);
+            let done = ShellExecuteExW(&mut order) != 0;
+            let why = io::Error::last_os_error();
+            if com >= 0 {
+                CoUninitialize();
+            }
+            (done, why)
+        };
+        anyhow::ensure!(
+            done || why.raw_os_error() != Some(ERROR_NO_ASSOCIATION as i32),
+            "В Windows не выбрана программа для таких файлов: {}",
+            path.display()
+        );
+        if done { Ok(()) } else { Err(why).with_context(|| format!("Не удалось открыть {}", path.display())) }
+    }
+
     /// Чёткие буквы на экранах с увеличением. Windows запоминает ответ с первым же окном программы.
     pub fn sharpen() {
         use windows_sys::Win32::UI::HiDpi::*;
@@ -426,8 +459,7 @@ mod imp {
     /// Windows спросит разрешение администратора.
     pub fn open_door() -> Result<()> {
         let exe = std::env::current_exe()?.display().to_string();
-        // PowerShell считает типографские кавычки обычными.
-        let exe = exe.replace(['\'', '‘', '’', '‚', '‛'], "''");
+        let exe = super::quoted(&exe);
         // Старые запреты сильнее новых разрешений, поэтому сначала убираем их.
         let work = format!(
             "$e='{exe}'\n\
@@ -546,6 +578,9 @@ mod imp {
         Command::new("open").arg(path).spawn().context("open")?;
         Ok(())
     }
+    pub fn show(path: &Path) -> Result<()> {
+        open_path(path)
+    }
     pub fn sharpen() {}
     pub fn stay_awake(_: bool) {}
     pub fn power(_: bool) -> Result<()> {
@@ -560,6 +595,11 @@ mod imp {
 }
 
 pub use imp::*;
+
+/// Текст для кавычек PowerShell. Типографские он считает обычными.
+pub fn quoted(text: &str) -> String {
+    text.replace(['\'', '‘', '’', '‚', '‛'], "''")
+}
 
 /// Переносит файл или папку. Файл — и на другой диск.
 pub fn relocate(from: &Path, to: &Path) -> Result<()> {

@@ -13,7 +13,7 @@ use unsupported::{driver, runtime};
 
 use anyhow::{Result, ensure};
 use desktop::Desktop;
-pub use arrange::{Arrange, arrange, known};
+pub use arrange::{Arrange, appeared, arrange, known};
 #[cfg(test)]
 pub use arrange::opened;
 pub use screen::screen;

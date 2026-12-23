@@ -120,6 +120,11 @@ const RUNS: [&str; 26] = [
     "jar", "cpl", "url", "pif", "inf", "py", "pyw", "application",
 ];
 
+/// Двойной щелчок по такому файлу запускает программу, а не показывает его.
+pub fn runs(path: &Path) -> bool {
+    path.extension().is_some_and(|kind| RUNS.contains(&kind.to_string_lossy().to_lowercase().as_str()))
+}
+
 const VERSION: [&str; 13] = [
     "--version", "-version", "-v", "-V", "version", "--help", "-h", "/?", "-?", "--info", "--list-sdks", "--list-runtimes", "help",
 ];

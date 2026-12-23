@@ -146,6 +146,7 @@ fn clear_and_harmless_work_follows_the_mode() {
         "Get-ChildItem C:\\Windows",
         "notepad a.txt",
         "Start-Process notepad a.txt",
+        "Start-Process notepad '\"a.txt\"'",
         "explorer .",
         "Start-Process https://ozon.ru",
         "Invoke-WebRequest https://example.com/a.zip -OutFile a.zip",
@@ -463,6 +464,8 @@ fn a_mistake_is_explained_and_the_parser_is_quick() {
     let desk = Desk::new();
     let error = weigh("if (1 { 2 }", &desk.dir, &desk.places).unwrap_err().to_string();
     assert!(error.starts_with("Команда не запускалась, в ней ошибка: "), "{error}");
+    let error = weigh("cd папка && ls", &desk.dir, &desk.places).unwrap_err().to_string();
+    assert!(error.contains("Вместо && пиши ;"), "{error}");
     let script = "Get-ChildItem *.txt | ForEach-Object { $_.Name }\n".repeat(200);
     let start = Instant::now();
     assert_eq!(desk.weigh(&script).level, Level::Free);
