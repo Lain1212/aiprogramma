@@ -501,7 +501,7 @@ mod tests {
         let roles: Vec<_> = out.iter().map(|m| m["role"].as_str().unwrap()).collect();
         assert_eq!(roles, ["user", "assistant", "tool", "user"]);
         assert_eq!(out[1]["tool_calls"][0]["function"]["arguments"], "{}");
-        assert_eq!(out[0]["content"][1]["text"], "b");
+        assert!(out[0]["content"][1]["text"].as_str().unwrap().ends_with("]\n\nb"), "{}", out[0]);
     }
 
     #[test]

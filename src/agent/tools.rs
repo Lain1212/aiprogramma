@@ -1117,7 +1117,11 @@ mod tests {
                     _ => json!("текст"),
                 };
             }
-            let name = f["name"].as_str().unwrap();
+            // Нужно хотя бы одно: программа или файл. Обязательным нельзя назвать ни то ни другое.
+            if name == "open_app" {
+                assert!(get(name, args.clone()).is_err());
+                args["name"] = json!("текст");
+            }
             get(name, args).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
         let count = |access: Access| schemas(&access, &[]).len();
