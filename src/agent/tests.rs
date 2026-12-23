@@ -14,6 +14,7 @@ use crate::{
 use serde_json::Value;
 use std::{path::PathBuf, thread, time::Duration};
 
+mod again;
 mod exam;
 mod falls;
 mod goal;
@@ -617,8 +618,8 @@ fn a_site_is_trusted_once_for_the_task() {
     b.call("browser", json!({"do":"open","text":"tea.ru"}));
     answer(&asked.try_recv().unwrap(), page("[5] кнопка «В корзину»", true));
     b.next_request();
-    let click = json!({"do":"click","n":5});
-    b.call("browser", click.clone());
+    let click = |n: usize| json!({"do":"click","n":n});
+    b.call("browser", click(5));
     let job = asked.try_recv().unwrap();
     assert!(job.request.aim.is_none());
     answer(&job, browser::Event::Aimed(aim("В корзину")));
@@ -631,14 +632,14 @@ fn a_site_is_trusted_once_for_the_task() {
     assert_eq!(job.request.aim, Some(aim("В корзину")));
     answer(&job, page("На странице изменилось: Корзина (1)", false));
     b.next_request();
-    b.call("browser", click.clone());
+    b.call("browser", click(6));
     answer(&asked.try_recv().unwrap(), browser::Event::Aimed(aim("В корзину")));
     b.tick();
     let job = asked.try_recv().unwrap();
     assert!(job.request.aim.is_some());
     answer(&job, page("На странице изменилось: Корзина (2)", false));
     b.next_request();
-    b.call("browser", click.clone());
+    b.call("browser", click(7));
     let elsewhere = Box::new(browser::Aim { site: "other.ru".into(), ..*aim("Далее") });
     answer(&asked.try_recv().unwrap(), browser::Event::Aimed(elsewhere));
     b.tick();

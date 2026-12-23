@@ -23,7 +23,7 @@ impl Bench {
     }
 
     /// Модель хочет закончить, а её спрашивают, всё ли сделано.
-    fn verdict(&mut self, said: &str, left: &str, verdict: &str) {
+    pub(super) fn verdict(&mut self, said: &str, left: &str, verdict: &str) {
         self.reply(said);
         let body = (self.asked)().expect("вопрос о цели");
         assert!(asks(&body, "verdict") && last(&body).contains(said), "{}", last(&body));
@@ -47,11 +47,11 @@ impl Bench {
     }
 }
 
-fn asks(body: &Value, field: &str) -> bool {
+pub(super) fn asks(body: &Value, field: &str) -> bool {
     body["response_format"]["json_schema"]["schema"]["properties"].get(field).is_some()
 }
 
-fn last(body: &Value) -> String {
+pub(super) fn last(body: &Value) -> String {
     body["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_owned()
 }
 
@@ -455,7 +455,7 @@ fn interrupted_work_goes_on_from_the_same_place() {
 }
 
 /// Записывает в чат уже сделанное действие.
-fn acted(chat: &mut ChatThread, name: &str, args: Value, title: &str, said: &str) {
+pub(super) fn acted(chat: &mut ChatThread, name: &str, args: Value, title: &str, said: &str) {
     let id = uuid::Uuid::new_v4().to_string();
     let mut asked = ChatMessage::new(Role::Assistant, "");
     asked.calls.push(ToolCall { id: id.clone(), name: name.into(), arguments: args.to_string() });
@@ -489,7 +489,7 @@ fn a_huge_chat_fits_quickly_and_keeps_what_matters() {
 }
 
 /// Слушает настоящую модель до конца ответа.
-fn hear(b: &mut Bench) -> (String, Reply) {
+pub(super) fn hear(b: &mut Bench) -> (String, Reply) {
     let start = Instant::now();
     let mut said = String::new();
     while start.elapsed() < Duration::from_secs(900) {

@@ -1,7 +1,7 @@
 //! Помощник идёт к цели, пока она не достигнута: меняет способ, если застрял, и сверяется с просьбой
 //! перед концом.
 use super::{
-    Agent, Env, State, Turn, context,
+    Agent, Env, State, Turn, again, context,
     recap::{acts, failures, line, plan},
 };
 use crate::{
@@ -38,6 +38,8 @@ pub(super) enum Stuck {
     /// Модель раз за разом идёт туда, куда ей нельзя.
     Shut,
     Silence,
+    /// Нажатие уже сделано столько раз, сколько нужно, а модель жмёт дальше.
+    Enough(String),
 }
 
 impl Stuck {
@@ -52,6 +54,9 @@ impl Stuck {
             Self::Slips => "вызовы инструментов раз за разом с ошибками".into(),
             Self::Shut => "ты обращаешься туда, куда помощнику нельзя. Обходить запрет не нужно".into(),
             Self::Silence => "вместо ответа пришла пустота".into(),
+            Self::Enough(title) => {
+                format!("действие «{}» уже сделано, повторять его не нужно", line(title, 120))
+            }
         }
     }
 
@@ -63,6 +68,7 @@ impl Stuck {
             Self::Slips => "Модель путается в вызовах. Пробую другой способ",
             Self::Shut => "Туда помощнику нельзя",
             Self::Silence => "Модель промолчала. Спрашиваю иначе",
+            Self::Enough(_) => "Это уже сделано. Иду дальше",
         }
     }
 }
@@ -73,18 +79,29 @@ pub(super) struct Quiz {
     heard: String,
 }
 
+impl Quiz {
+    pub fn new(about: About) -> Self {
+        Self { about, heard: String::new() }
+    }
+}
+
 #[derive(Clone, Copy)]
-enum About {
+pub(super) enum About {
     /// Достигнута ли цель. Ответ, которым модель хочет закончить, лежит в этом сообщении.
     Goal(usize),
     /// Что важно не забыть, когда подробности уберут.
     Notes,
+    /// Сколько раз нужно то же самое нажатие.
+    Again,
 }
 
 /// Как задача движется к цели.
 #[derive(Default)]
 pub(super) struct Way {
-    quiz: Option<Quiz>,
+    pub quiz: Option<Quiz>,
+    pub press: Option<again::Press>,
+    /// Выполняется нажатие, а не осмотр.
+    pub pressing: bool,
     /// Выписка уже сделана, можно сжимать.
     noted: bool,
     /// Модель уже говорила, что осталось, и с тех пор ничего не сделано.
@@ -100,7 +117,7 @@ pub(super) struct Way {
     /// Действия подряд, которые ничего не дали.
     idle: usize,
     causes: Vec<String>,
-    known: HashSet<u64>,
+    pub known: HashSet<u64>,
     /// После этого сообщения ничего полезного ещё не было.
     mark: usize,
     /// Следующий ответ продолжает прошлый с того же места.
@@ -153,6 +170,7 @@ impl Agent {
         Some(match self.turn.way.quiz.as_ref()?.about {
             About::Goal(_) => "Сверяюсь с целью",
             About::Notes => "Записываю важное",
+            About::Again => "Проверяю, нужно ли повторить",
         })
     }
 
@@ -269,7 +287,11 @@ impl Agent {
         };
         let goal = context::goal(&chat.messages);
         let plan = plan(&chat.messages).map(|plan| plan.told()).unwrap_or_default();
-        let text = if over {
+        let text = if let (Stuck::Enough(_), false) = (&stuck, over) {
+            format!(
+                "\n[Остановись: {why}. Задача пользователя: {goal}.{plan} Если сделано всё, ответь ему. Если что-то осталось, делай именно это.]"
+            )
+        } else if over {
             let rest = if shut { "" } else { ", и другие способы не помогли" };
             format!(
                 "\n[Инструменты отключены: {why}{rest}.{tried} Задача пользователя: {goal}.{plan} Напиши ему, что сделано, что именно мешает и что нужно от него. Не говори «готово», если это не так.]"
@@ -306,7 +328,7 @@ impl Agent {
     /// Перед концом модель сама решает, всё ли сделано.
     pub(super) fn check_goal(&mut self, chat: &mut ChatThread, env: &Env) {
         let about = About::Goal(chat.messages.len() - 1);
-        self.turn.way.quiz = Some(Quiz { about, heard: String::new() });
+        self.turn.way.quiz = Some(Quiz::new(about));
         self.generate(chat, env);
     }
 
@@ -331,10 +353,21 @@ impl Agent {
                 (at, goal_question(&context::asks(&chat.messages, 1_500), &said))
             }
             About::Notes => (chat.messages.len(), notes_question(&context::goal(&chat.messages))),
+            About::Again => {
+                // Нажатие ещё не сделано, поэтому его в вопросе нет.
+                let at = chat.messages.iter().rposition(|m| !m.calls.is_empty());
+                let ask = self.turn.way.press.as_ref().map(|press| press.question(chat));
+                let Some(both) = at.zip(ask) else {
+                    self.turn.way.quiz = None;
+                    self.count_again(chat, env, &Value::Null);
+                    return true;
+                };
+                both
+            }
         };
         let answer = chat.messages.split_off(at);
         let mut body = match about {
-            About::Goal(_) => self.body(chat, env, ready, system, tools),
+            About::Goal(_) | About::Again => self.body(chat, env, ready, system, tools),
             About::Notes => {
                 self.compose(chat, limit, env, ready, system, tools)
             }
@@ -349,11 +382,13 @@ impl Agent {
             Some(freed)
         });
         let Some(freed) = freed else {
-            let asked = self.turn.way.quiz.take().is_some();
-            if asked {
-                self.finish(chat, None);
+            self.turn.way.quiz = None;
+            match about {
+                About::Goal(_) => self.finish(chat, None),
+                About::Again => self.count_again(chat, env, &Value::Null),
+                About::Notes => return false,
             }
-            return asked;
+            return true;
         };
         self.sent = self.sent.saturating_sub(freed) + ask.text.chars().count();
         body["tool_choice"] = json!("none");
@@ -363,7 +398,7 @@ impl Agent {
         body["response_format"] =
             json!({"type":"json_schema","json_schema":{"name":"answer","strict":true,"schema":ask.schema}});
         self.turn.steps += 1;
-        self.turn.way.quiz = Some(Quiz { about, heard: String::new() });
+        self.turn.way.quiz = Some(Quiz::new(about));
         chat.push(ChatMessage::new(Role::Assistant, ""));
         self.state = State::Thinking { reading: None, tool: None };
         pointer::think(true);
@@ -403,6 +438,7 @@ impl Agent {
         let said = if result.is_ok() { answer(&quiz.heard) } else { Value::Null };
         match quiz.about {
             About::Goal(at) => self.judge(chat, env, at, &said),
+            About::Again => self.count_again(chat, env, &said),
             About::Notes => {
                 self.note(chat, &said);
                 self.turn.way.noted = true;
@@ -531,10 +567,10 @@ impl Agent {
     }
 }
 
-struct Ask {
-    text: String,
-    schema: Value,
-    longest: usize,
+pub(super) struct Ask {
+    pub text: String,
+    pub schema: Value,
+    pub longest: usize,
 }
 
 fn goal_question(goal: &str, answer: &str) -> Ask {

@@ -93,6 +93,11 @@ pub fn mark(call: &ToolCall, result: &str) -> u64 {
     hasher.finish()
 }
 
+/// То же, но без чисел в ответе: «Корзина (46)» после «Корзина (45)» — ещё не новость.
+pub fn worded(call: &ToolCall, result: &str) -> u64 {
+    mark(call, &result.replace(|c: char| c.is_ascii_digit(), ""))
+}
+
 /// Куда смотрит вызов, если это видно из него самого.
 fn place(call: &ToolCall) -> Option<String> {
     let key = match call.name.as_str() {
@@ -187,6 +192,15 @@ mod tests {
         // Напоминание посреди чтения сбивало модель: она бросала файлы недочитанными.
         assert!((0..100).all(|i| read(i) == Advice::Go));
         assert!((0..100).any(|_| read(5) == Advice::Stop));
+    }
+
+    #[test]
+    fn a_growing_counter_is_not_news() {
+        let click = call("browser", "{\"do\":\"click\",\"element_index\":27}".into());
+        let (first, second) = ("Корзина (45)", "Корзина (46)");
+        assert_ne!(mark(&click, first), mark(&click, second));
+        assert_eq!(worded(&click, first), worded(&click, second));
+        assert_ne!(worded(&click, first), worded(&click, "Каталог (45)"));
     }
 
     /// Файлы на диске кончаются, а похожие страницы можно открывать без конца.

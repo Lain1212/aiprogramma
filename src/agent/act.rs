@@ -67,6 +67,9 @@ impl Agent {
                 self.record(chat, env, &tool.title(), Output::text(why.into()), true);
                 continue;
             }
+            if self.asks_again(chat, env, &call, &tool) {
+                return;
+            }
             let risk = match &tool {
                 Tool::Page { url, .. } if given(&chat.messages, url) => Risk::Free,
                 Tool::Site { url }
@@ -423,7 +426,8 @@ impl Agent {
             );
         }
         let acted = !output.failed && call.name != kinds::PLAN;
-        let changed = match kinds::of(&call.name).nature {
+        let nature = kinds::of(&call.name).nature;
+        let changed = match nature {
             Nature::Looks | Nature::Checks => false,
             Nature::Inputs => self.turn.smooth,
             Nature::Changes => !foreign::reads(&call, &self.offer, &self.servers),
@@ -433,7 +437,18 @@ impl Agent {
         }
         let useful = acted && (changed || !self.turn.watch.old());
         self.record(chat, env, &title, output, false);
-        if self.weigh(chat, key, useful, changed) {
+        // Если страница сменилась, та же кнопка на ней уже другая.
+        let moved = acted && self.turn.halt.is_some();
+        let looked = !moved && nature != Nature::Changes;
+        let needed = self.pressed(&call, &title, &said, acted && changed && !moved, looked);
+        let step = match nature {
+            Nature::Inputs | Nature::Checks => watch::worded(&call, &said),
+            _ => key,
+        };
+        if needed {
+            self.turn.way.known.remove(&step);
+        }
+        if self.weigh(chat, step, useful, changed) {
             stuck = stuck.or(Some(Stuck::Circle));
         }
         match stuck {
