@@ -246,7 +246,9 @@ fn real_server_falls_and_the_task_goes_on() {
     assert_eq!((b.revivals(), told, b.results()[0].0), (2, 1, Outcome::Ok));
     let log = std::fs::read_to_string(b.dir.join("work/журнал.txt")).unwrap();
     let own = calls.iter().filter(|c| c.arguments.contains("журнал")).count();
-    assert!((1..=own).contains(&log.lines().count()), "действие повторилось: {log:?}");
+    // Лишним вызовом она может и переписать сам журнал.
+    let times = log.lines().filter(|line| line.trim() == "раз").count();
+    assert!(times <= own && (times > 0 || own > 1), "сделано не один раз: {times} из {own}, {log:?}");
     trouble::freeze();
     lap("подвешен");
     b.chat.push(ChatMessage::new(Role::User, "Теперь расскажи о лесе."));
