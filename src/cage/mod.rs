@@ -47,8 +47,7 @@ pub fn enter(folders: &[PathBuf]) -> Result<Cage> {
     let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
     hide()?;
     for own in [temp(), crate::paths::cage()] {
-        std::fs::create_dir_all(&own)?;
-        system::mark(&own, true, &user)?;
+        settle(&own, &user)?;
     }
     for folder in folders {
         let files = files(&folder, MANY).with_context(|| format!("в папке {} слишком много файлов", folder.display()))?;
@@ -61,6 +60,15 @@ pub fn enter(folders: &[PathBuf]) -> Result<Cage> {
         each(&files, |file| drop(system::mark(file, true, &user)));
     }
     Ok(Cage { open, token })
+}
+
+fn settle(own: &Path, user: &[u8]) -> Result<()> {
+    std::fs::create_dir_all(own)?;
+    if system::level(own)? != Some(label::CAGE) {
+        each(&files(own, usize::MAX).unwrap_or_default(), |file| drop(system::mark(file, true, user)));
+        system::mark(own, true, user)?;
+    }
+    Ok(())
 }
 
 impl Cage {
@@ -262,6 +270,9 @@ mod system {
     }
     pub fn unguarded() -> Option<String> {
         None
+    }
+    pub fn level(_: &Path) -> std::io::Result<Option<u32>> {
+        Ok(None)
     }
     pub fn mark(_: &Path, _: bool, _: &[u8]) -> std::io::Result<bool> {
         Ok(false)

@@ -49,7 +49,6 @@ fn set(name: &[u16], what: OBJECT_SECURITY_INFORMATION, rights: &[u8]) -> io::Re
     Ok(())
 }
 
-#[cfg(test)]
 pub fn level(path: &Path) -> io::Result<Option<u32>> {
     Ok(label::level(&rights(&wide(path.as_os_str()), LABEL_SECURITY_INFORMATION)?))
 }

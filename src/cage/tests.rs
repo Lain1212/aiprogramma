@@ -204,6 +204,19 @@ fn unsuitable_folders_are_refused() {
 }
 
 #[test]
+fn a_copied_program_keeps_its_caches() {
+    let yard = Yard::new();
+    let user = system::user().unwrap();
+    let copy = yard.outside("Cage");
+    std::fs::create_dir_all(copy.join("npm/_cacache")).unwrap();
+    std::fs::write(copy.join("npm/_cacache/index"), "1").unwrap();
+    settle(&copy, &user).unwrap();
+    for path in [copy.clone(), copy.join("npm"), copy.join("npm/_cacache"), copy.join("npm/_cacache/index")] {
+        assert_eq!(system::level(&path).unwrap(), Some(label::CAGE), "{}", path.display());
+    }
+}
+
+#[test]
 fn usual_tools_work_inside() {
     let yard = Yard::new();
     yard.works("git init -q .; git config user.name x; git config user.email x@example.com; Set-Content a.txt 1; git add .; git commit -qm one; git log --oneline");
