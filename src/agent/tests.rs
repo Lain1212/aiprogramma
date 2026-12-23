@@ -126,7 +126,7 @@ impl Bench {
 
     fn next_request(&mut self) -> Value {
         let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(10) {
+        while start.elapsed() < Duration::from_secs(60) {
             self.tick();
             if let Some(body) = (self.asked)() {
                 return body;
@@ -134,6 +134,19 @@ impl Bench {
             thread::sleep(Duration::from_millis(5));
         }
         panic!("нет запроса, состояние {:?}", self.agent.state)
+    }
+
+    /// Команду сначала разбирает судья, вопрос появляется не сразу.
+    fn question(&mut self) -> Question {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(60) {
+            self.tick();
+            if let State::Asking(question) = &self.agent.state {
+                return question.clone();
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        panic!("нет вопроса, состояние {:?}, ответы {:?}", self.agent.state, self.results())
     }
 
     fn results(&self) -> Vec<(Outcome, String)> {
@@ -187,9 +200,9 @@ fn reads_freely_but_asks_before_writing() {
     b.call("write_file", json!({"path":"c.txt","content":"2"}));
     b.next_request();
     assert!(b.dir.join("work/c.txt").is_file());
-    b.call("run_command", json!({"command":"rm -rf ."}));
-    let State::Asking(q) = &b.agent.state else { panic!() };
-    assert!(q.danger.is_some());
+    b.call("run_command", json!({"command":"rm . -Recurse -Force"}));
+    let q = b.question();
+    assert!(q.danger.is_some() && q.title.starts_with("Удалит папку "), "{q:?}");
     b.with(|a, c, e| a.decide(c, e, Decision::Deny));
     assert!(b.agent.idle() && b.dir.join("work/c.txt").is_file());
     assert_eq!(b.results().last().unwrap().0, Outcome::Denied);
@@ -215,8 +228,10 @@ fn a_whole_task_is_undone_by_words() {
     b.out.send(Event::Done(Err(Failure::Stopped)));
     b.call("write_file", json!({"path":"new.txt","content":"новый"}));
     b.next_request();
-    b.call("run_command", json!({"command":"echo готово"}));
-    b.next_request();
+    for command in ["mkdir пусто", "Get-Date"] {
+        b.call("run_command", json!({"command":command}));
+        b.next_request();
+    }
     b.reply("Сделано");
     assert!(moved.is_file() && new.is_file() && !a.exists());
 
@@ -233,7 +248,8 @@ fn a_whole_task_is_undone_by_words() {
     assert!(!new.exists() && !moved.parent().unwrap().exists());
     let (outcome, said) = b.results().pop().unwrap();
     assert_eq!(outcome, Outcome::Ok);
-    assert!(said.contains("отменить нельзя") && said.contains("- echo готово"), "{said}");
+    assert!(said.contains("отменить нельзя") && said.contains("- mkdir пусто"), "{said}");
+    assert!(!said.contains("Get-Date"), "команда только смотрела: {said}");
 
     b.call("undo_changes", json!({}));
     b.next_request();
@@ -889,6 +905,7 @@ fn past_talks_do_not_leave_unasked() {
     b.next_request();
     assert_eq!(b.results()[1].0, Outcome::Ok);
     b.call("run_command", json!({"command":"echo https://chuzhoy.example/?q=dogovor"}));
+    b.question();
     assert!(asks(&b, "Этого адреса вы не называли"), "{:?}", b.agent.state);
     b.with(|a, c, e| a.decide(c, e, Decision::Deny));
 
@@ -970,8 +987,7 @@ fn plugin_code_asks_even_in_auto_mode() {
     b.say("Собери отчёт");
     let script = crate::paths::plugins().join("pdf").join("files").join("run.py");
     b.call("run_command", json!({"command":format!("python '{}'", script.display())}));
-    let State::Asking(q) = &b.agent.state else { panic!("{:?}", b.agent.state) };
-    assert_eq!(q.danger, Some("Запускает код из плагина"));
+    assert_eq!(b.question().danger, Some("Запускает код из плагина"));
 }
 
 #[test]
@@ -999,7 +1015,8 @@ fn a_question_shows_what_will_change() {
     assert_eq!(asked(&b), Some((shown, "2".into(), "3".into())));
     b.with(|a, c, e| a.decide(c, e, Decision::Once));
     b.next_request();
-    b.call("run_command", json!({"command":"git status"}));
+    b.call("run_command", json!({"command":"npm install"}));
+    b.question();
     assert_eq!(asked(&b), None);
 }
 
@@ -1519,4 +1536,128 @@ fn foreign_task_with_a_real_model() {
         }
     }
     assert!(lost.is_empty(), "{lost:?}");
+}
+
+#[cfg(windows)]
+mod commands {
+    use super::*;
+
+    fn run(b: &mut Bench, command: &str) {
+        b.call("run_command", json!({"command":command,"timeout":60}));
+    }
+
+    #[test]
+    fn a_question_tells_what_the_command_will_do() {
+        let mut b = Bench::new(Mode::Ask);
+        b.say("Наведи порядок");
+        std::fs::create_dir_all(b.dir.join("work/Старое")).unwrap();
+        run(&mut b, "Get-ChildItem; Get-Date");
+        b.next_request();
+        assert_eq!(b.results()[0].0, Outcome::Ok, "смотреть можно без вопроса");
+        run(&mut b, "mkdir Новое; Copy-Item a.txt Новое");
+        let q = b.question();
+        assert_eq!(q.title, "Создаст папку Новое и скопирует a.txt в Новое");
+        assert!(q.danger.is_none() && q.detail.starts_with("mkdir Новое;"), "{q:?}");
+        assert!(q.aloud().starts_with("Создаст папку"));
+        b.with(|a, c, e| a.decide(c, e, Decision::More));
+        b.next_request();
+        assert!(b.dir.join("work/Новое").is_dir());
+        run(&mut b, "Set-Content b.txt 1");
+        b.next_request();
+        assert!(b.dir.join("work/b.txt").is_file(), "до конца задачи обычное идёт без вопроса");
+        run(&mut b, "Remove-Item Старое");
+        let q = b.question();
+        let old = b.dir.join("work").join("Старое");
+        assert_eq!(q.title, format!("Удалит папку {} мимо корзины", old.display()));
+        assert!(q.danger.is_some(), "опасное спрашивается каждый раз");
+        b.with(|a, c, e| a.decide(c, e, Decision::Once));
+        b.next_request();
+        assert!(!b.dir.join("work/Старое").exists());
+    }
+
+    #[test]
+    fn a_mistake_in_a_command_goes_back_to_the_model() {
+        let mut b = Bench::new(Mode::Ask);
+        b.say("Сделай");
+        run(&mut b, "if (1 { Remove-Item x }");
+        b.next_request();
+        let (outcome, text) = b.results().remove(0);
+        assert!(outcome == Outcome::Failed && text.contains("в ней ошибка"), "{text}");
+    }
+
+    #[test]
+    fn an_unclear_command_works_inside_the_folder_and_asks_to_leave_it() {
+        let mut b = Bench::new(Mode::Auto);
+        let outside = b.dir.join("снаружи.txt");
+        b.say("Собери");
+        run(&mut b, "cmd /c \"for %i in (1) do echo %i> внутри.txt\"");
+        b.next_request();
+        assert_eq!(b.results()[0].0, Outcome::Ok, "{:?}", b.results());
+        assert!(b.dir.join("work/внутри.txt").is_file());
+        let escape = format!("cmd /c \"for %i in (1) do echo %i> \"\"{}\"\"\"", outside.display());
+        run(&mut b, &escape);
+        let q = b.question();
+        assert!(q.detail.contains("С урезанными правами не вышло") && q.danger.is_none(), "{q:?}");
+        assert!(!outside.exists());
+        b.with(|a, c, e| a.decide(c, e, Decision::Once));
+        b.next_request();
+        assert!(outside.is_file(), "{:?}", b.results());
+    }
+
+    #[test]
+    fn a_trusted_program_keeps_its_rights_until_the_end() {
+        let mut b = Bench::new(Mode::Ask);
+        b.say("Собери");
+        let outside = b.dir.join("снаружи");
+        run(&mut b, "git init .");
+        let q = b.question();
+        assert_eq!((q.title.as_str(), q.danger), ("Запустит git init .", None));
+        b.with(|a, c, e| a.decide(c, e, Decision::More));
+        b.next_request();
+        run(&mut b, &format!("git init '{}'", outside.display()));
+        b.next_request();
+        assert!(outside.join(".git").is_dir(), "{:?}", b.results());
+        run(&mut b, "git reset --hard");
+        assert!(b.question().danger.is_some());
+    }
+
+    /// Возврат помнит, каким помощник оставил файл, а отметки клетки содержимого не меняют.
+    #[test]
+    fn a_task_with_caged_commands_can_be_undone() {
+        let mut b = Bench::new(Mode::Auto);
+        let work = b.dir.join("work");
+        let file = |name: &str| work.join(name);
+        let (a, c, made) = (file("a.txt"), file("c.txt"), file("папка/b.txt"));
+        std::fs::write(&a, "раз").unwrap();
+        std::fs::write(&c, "раз").unwrap();
+        b.say("Перепиши a.txt");
+        for (path, content) in [("a.txt", "два"), ("c.txt", "два"), ("папка/b.txt", "новый")] {
+            b.call("write_file", json!({"path":path,"content":content}));
+            b.next_request();
+        }
+        run(&mut b, "cmd /c \"for %i in (1) do echo %i> сама.txt & echo %i>> c.txt\"");
+        b.next_request();
+        assert_eq!(b.results()[3].0, Outcome::Ok, "{:?}", b.results());
+        b.reply("Готово");
+        b.say("Верни как было");
+        b.call("undo_changes", json!({}));
+        b.next_request();
+        let said = b.results().pop().unwrap().1;
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "раз", "{said}");
+        assert!(!made.exists() && file("сама.txt").is_file(), "{said}");
+        assert!(std::fs::read_to_string(&c).unwrap().starts_with("два"), "чужая правка цела: {said}");
+        assert!(said.contains("Не вернул:") && said.contains("- cmd /c"), "{said}");
+    }
+
+    #[test]
+    fn hidden_code_is_asked_even_in_auto_mode() {
+        let mut b = Bench::new(Mode::Auto);
+        b.say("Сделай");
+        run(&mut b, "$a = 'Get-' + (Get-Content a.txt); & $a");
+        let q = b.question();
+        assert!(q.danger.is_some_and(|why| why.starts_with("Непонятно")), "{q:?}");
+        assert!(q.title.starts_with("$a ="));
+        b.with(|a, c, e| a.decide(c, e, Decision::Deny));
+        assert!(b.agent.idle());
+    }
 }

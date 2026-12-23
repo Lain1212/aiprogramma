@@ -1,0 +1,135 @@
+aliases %=ForEach-Object ?=Where-Object ac=Add-Content asnp=Add-PSSnapIn cat=Get-Content cd=Set-Location CFS=ConvertFrom-String chdir=Set-Location clc=Clear-Content clear=Clear-Host clhy=Clear-History cli=Clear-Item clp=Clear-ItemProperty cls=Clear-Host clv=Clear-Variable cnsn=Connect-PSSession compare=Compare-Object copy=Copy-Item cp=Copy-Item cpi=Copy-Item cpp=Copy-ItemProperty curl=Invoke-WebRequest cvpa=Convert-Path dbp=Disable-PSBreakpoint del=Remove-Item diff=Compare-Object dir=Get-ChildItem dnsn=Disconnect-PSSession ebp=Enable-PSBreakpoint echo=Write-Output epal=Export-Alias epcsv=Export-Csv epsn=Export-PSSession erase=Remove-Item etsn=Enter-PSSession exsn=Exit-PSSession fc=Format-Custom fhx=Format-Hex fl=Format-List foreach=ForEach-Object ft=Format-Table fw=Format-Wide gal=Get-Alias gbp=Get-PSBreakpoint gc=Get-Content gci=Get-ChildItem gcm=Get-Command gcs=Get-PSCallStack gdr=Get-PSDrive ghy=Get-History gi=Get-Item gjb=Get-Job gl=Get-Location gm=Get-Member gmo=Get-Module gp=Get-ItemProperty gps=Get-Process gpv=Get-ItemPropertyValue group=Group-Object gsn=Get-PSSession gsnp=Get-PSSnapIn gsv=Get-Service gu=Get-Unique gv=Get-Variable gwmi=Get-WmiObject h=Get-History history=Get-History icm=Invoke-Command iex=Invoke-Expression ihy=Invoke-History ii=Invoke-Item ipal=Import-Alias ipcsv=Import-Csv ipmo=Import-Module ipsn=Import-PSSession irm=Invoke-RestMethod ise=powershell_ise.exe iwmi=Invoke-WMIMethod iwr=Invoke-WebRequest kill=Stop-Process lp=Out-Printer ls=Get-ChildItem man=help md=mkdir measure=Measure-Object mi=Move-Item mount=New-PSDrive move=Move-Item mp=Move-ItemProperty mv=Move-Item nal=New-Alias ndr=New-PSDrive ni=New-Item nmo=New-Module npssc=New-PSSessionConfigurationFile nsn=New-PSSession nv=New-Variable ogv=Out-GridView oh=Out-Host popd=Pop-Location ps=Get-Process pushd=Push-Location pwd=Get-Location r=Invoke-History rbp=Remove-PSBreakpoint rcjb=Receive-Job rcsn=Receive-PSSession rd=Remove-Item rdr=Remove-PSDrive ren=Rename-Item ri=Remove-Item rjb=Remove-Job rm=Remove-Item rmdir=Remove-Item rmo=Remove-Module rni=Rename-Item rnp=Rename-ItemProperty rp=Remove-ItemProperty rsn=Remove-PSSession rsnp=Remove-PSSnapin rujb=Resume-Job rv=Remove-Variable rvpa=Resolve-Path rwmi=Remove-WMIObject sajb=Start-Job sal=Set-Alias saps=Start-Process sasv=Start-Service sbp=Set-PSBreakpoint sc=Set-Content select=Select-Object set=Set-Variable shcm=Show-Command si=Set-Item sl=Set-Location sleep=Start-Sleep sls=Select-String sort=Sort-Object sp=Set-ItemProperty spjb=Stop-Job spps=Stop-Process spsv=Stop-Service start=Start-Process sujb=Suspend-Job sv=Set-Variable swmi=Set-WMIInstance tee=Tee-Object trcm=Trace-Command type=Get-Content wget=Invoke-WebRequest where=Where-Object wjb=Wait-Job write=Write-Output
+Get-Content data ReadCount TotalCount/First/Head Tail/Last r:Path@0< r!LiteralPath/PSPath< Filter Include Exclude -Force x:Credential Delimiter -Wait -Raw Encoding Stream
+Get-ChildItem own l:Path@0< l!LiteralPath/PSPath< Filter@1 Include Exclude -Recurse/s Depth -Force -Name Attributes -FollowSymlink -Directory/ad/d -File/af -Hidden/ah/h -ReadOnly/ar -System/as
+Get-Item own l:Path@0< l!LiteralPath/PSPath< Filter Include Exclude -Force x:Credential Stream
+Get-ItemProperty data l:Path@0< l!LiteralPath/PSPath< Name/PSProperty@1 Filter Include Exclude x:Credential
+Get-ItemPropertyValue data l:Path@0< l!LiteralPath/PSPath< Name/PSProperty@1 Filter Include Exclude x:Credential
+Test-Path data l:Path@0< l!LiteralPath/PSPath< Filter Include Exclude PathType/Type -IsValid x:Credential OlderThan NewerThan
+Resolve-Path own l:Path@0< l!LiteralPath/PSPath< -Relative x:Credential
+Split-Path own Path@0< LiteralPath/PSPath< -Qualifier@1 -NoQualifier -Parent -Leaf -Resolve -IsAbsolute x:Credential
+Join-Path own Path/PSPath@0< ChildPath@1 -Resolve x:Credential
+Convert-Path own Path@0< LiteralPath/PSPath<
+Get-FileHash data r:Path@0 r!LiteralPath/PSPath< InputStream Algorithm
+Select-String data InputObject< Pattern@0 r:Path@1< r!LiteralPath/PSPath< -SimpleMatch -CaseSensitive -Quiet -List Include Exclude -NotMatch -AllMatches Encoding Context
+Import-Csv data Delimiter@1 r:Path@0< r!LiteralPath/PSPath< -UseCulture Header Encoding
+Import-Clixml data r:Path@0< r!LiteralPath/PSPath< -IncludeTotalCount Skip First
+Get-Acl data l:Path@0< InputObject l!LiteralPath/PSPath< -Audit -AllCentralAccessPolicies Filter Include Exclude
+Get-AuthenticodeSignature data l:FilePath@0< l!LiteralPath/PSPath< SourcePathOrExtension Content
+Get-Location own PSProvider PSDrive -Stack StackName
+Get-PSDrive data Name@0< LiteralName Scope PSProvider
+Get-PSProvider data PSProvider@0
+Format-Hex data r:Path@0 r!LiteralPath/PSPath InputObject< Encoding -Raw
+Write-Output own InputObject@0<+ -NoEnumerate
+Write-Host data Object@0+ -NoNewline Separator ForegroundColor BackgroundColor
+Write-Error data Exception Message/Msg@0 ErrorRecord Category ErrorId TargetObject RecommendedAction CategoryActivity/Activity CategoryReason/Reason CategoryTargetName/TargetName CategoryTargetType/TargetType
+Write-Warning data Message/Msg@0
+Write-Verbose data Message/Msg@0
+Write-Information data MessageData/Msg@0 Tags@1
+Write-Debug data Message/Msg@0
+Write-Progress data Activity@0 Status@1 Id@2 PercentComplete SecondsRemaining CurrentOperation ParentId -Completed SourceId
+Out-String data -Stream Width InputObject<
+Out-Null data InputObject<
+Out-Host data -Paging InputObject<
+Out-Default pass -Transcript InputObject<
+Format-Table data -AutoSize -RepeatHeader -HideTableHeaders -Wrap Property@0 GroupBy View -ShowError -DisplayError -Force Expand InputObject<
+Format-List data Property@0 GroupBy View -ShowError -DisplayError -Force Expand InputObject<
+Format-Wide data Property@0 -AutoSize Column GroupBy View -ShowError -DisplayError -Force Expand InputObject<
+Format-Custom data Property@0 Depth GroupBy View -ShowError -DisplayError -Force Expand InputObject<
+Select-Object own InputObject< Property@0 ExcludeProperty ExpandProperty -Unique Last First Skip SkipLast -Wait Index
+Where-Object pass InputObject< FilterScript@0 Property@0 Value@1 -EQ/IEQ -CEQ -NE/INE -CNE -GT/IGT -CGT -LT/ILT -CLT -GE/IGE -CGE -LE/ILE -CLE -Like/ILike -CLike -NotLike/INotLike -CNotLike -Match/IMatch -CMatch -NotMatch/INotMatch -CNotMatch -Contains/IContains -CContains -NotContains/INotContains -CNotContains -In/IIn -CIn -NotIn/INotIn -CNotIn -Is -IsNot
+ForEach-Object own InputObject< Begin Process@0 End RemainingScripts MemberName@0 ArgumentList/Args
+Sort-Object pass -Descending -Unique InputObject< Property@0 Culture -CaseSensitive
+Group-Object data -NoElement -AsHashTable/AHT -AsString InputObject< Property@0 Culture -CaseSensitive
+Measure-Object data InputObject< Property@0 -Sum -Average -Maximum -Minimum -Line -Word -Character -IgnoreWhiteSpace
+Compare-Object data ReferenceObject@0 DifferenceObject@1 SyncWindow Property -ExcludeDifferent -IncludeEqual -PassThru Culture -CaseSensitive
+Tee-Object pass InputObject< w:FilePath@0 w!LiteralPath/PSPath -Append Variable
+Get-Unique pass InputObject< -AsString -OnType
+Get-Member data InputObject< Name@0 MemberType/Type View -Static -Force
+ConvertTo-Json data InputObject@0< Depth -Compress
+ConvertFrom-Json data InputObject@0<
+ConvertTo-Csv data InputObject@0< Delimiter@1 -UseCulture -NoTypeInformation/NTI
+ConvertFrom-Csv data Delimiter@1 -UseCulture InputObject@0< Header
+ConvertTo-Html data InputObject< Property@0 Body@3 Head@1 Title@2 As CssUri/cu/uri -Fragment PostContent PreContent
+ConvertTo-Xml data Depth InputObject@0< -NoTypeInformation As
+Select-Xml data r:Path@1< r!LiteralPath/PSPath< Xml/Node@1 Content XPath@0 Namespace
+ConvertFrom-StringData data StringData@0
+New-Object own TypeName@0 ComObject@0 ArgumentList/Args@1 -Strict Property
+New-TimeSpan data Start/LastWriteTime@0 End@1 Days Hours Minutes Seconds
+Get-Date own Date/LastWriteTime@0 Year Month Day Hour Minute Second Millisecond DisplayHint UFormat Format
+Get-Random own SetSeed Maximum@0 Minimum InputObject@0< Count
+Get-Culture data
+Get-UICulture data
+Get-Host data
+Get-Variable own Name@0< -ValueOnly Include Exclude Scope
+Set-Variable own Name@0< Value@1 Include Exclude Description Option -Force Visibility -PassThru Scope
+New-Variable own Name@0< Value@1 Description Option Visibility -Force -PassThru Scope
+Clear-Variable data Name@0< Include Exclude -Force -PassThru Scope
+Remove-Variable data Name@0< Include Exclude -Force Scope
+Get-Alias data Name@0< Exclude Scope Definition
+Get-Command data Name@0< Verb Noun Module/PSSnapin FullyQualifiedModule CommandType/Type TotalCount -Syntax -ShowCommandInfo ArgumentList/Args@1 -All -ListImported ParameterName ParameterType
+Get-Help data Name@0< Path Category Component Functionality Role -Detailed -Full -Examples Parameter -Online -ShowWindow
+Get-Module data Name@0< FullyQualifiedName -All -ListAvailable PSEdition -Refresh x:PSSession x:CimSession x:CimResourceUri x:CimNamespace
+Get-History data Id@0< Count@1
+Get-Process data Name/ProcessName@0< Id/PID< InputObject< -IncludeUserName ComputerName/Cn -Module -FileVersionInfo/FV/FVI
+Get-Service data Name/ServiceName@0< ComputerName/Cn -DependentServices/DS -RequiredServices/SDO/ServicesDependedOn DisplayName Include Exclude InputObject<
+Get-EventLog data LogName/LN@0 ComputerName/Cn Newest After Before UserName InstanceId@1 Index EntryType/ET Source/ABO Message/MSG -AsBaseObject -List -AsString
+Get-WinEvent data ListLog LogName@0 ListProvider ProviderName l:Path/PSPath< MaxEvents ComputerName/Cn x:Credential FilterXPath FilterXml FilterHashtable -Force -Oldest
+Get-Counter data ListSet Counter@0 SampleInterval MaxSamples -Continuous ComputerName/Cn
+Get-HotFix data Id/HFID@0 Description ComputerName/CN/__Server/IPAddress x:Credential
+Get-ComputerInfo data Property@0
+Get-TimeZone data Id< -ListAvailable Name@0<
+Start-Sleep data Seconds@0 Milliseconds
+Measure-Command data InputObject< Expression@0
+Set-StrictMode data -Off Version/v
+Get-Clipboard data Format TextFormatType -Raw
+Set-Clipboard own Value@0 -Append Path< LiteralPath/PSPath< -AsHtml
+Add-Type own x:CodeDomProvider/Provider x:CompilerParameters/CP x:TypeDefinition@0 Name@0 x:MemberDefinition@1 Namespace/NS UsingNamespace/Using x:Path@0 x:LiteralPath/PSPath AssemblyName/AN Language ReferencedAssemblies/RA x:OutputAssembly/OA OutputType/OT -PassThru -IgnoreWarnings
+Import-Module own -Global Prefix Name@0< x:FullyQualifiedName x:Assembly x:Function Cmdlet Variable Alias -Force -PassThru -AsCustomObject MinimumVersion/Version MaximumVersion RequiredVersion x:ModuleInfo ArgumentList/Args -DisableNameChecking -NoClobber/NoOverwrite Scope x:PSSession x:CimSession x:CimResourceUri x:CimNamespace
+Invoke-WebRequest own -UseBasicParsing Uri@0 WebSession SessionVariable/SV x:Credential -UseDefaultCredentials CertificateThumbprint Certificate UserAgent -DisableKeepAlive TimeoutSec Headers MaximumRedirection Method Proxy ProxyCredential -ProxyUseDefaultCredentials Body ContentType TransferEncoding r:InFile w:OutFile -PassThru
+Invoke-RestMethod own Method -UseBasicParsing Uri@0 WebSession SessionVariable/SV x:Credential -UseDefaultCredentials CertificateThumbprint Certificate UserAgent -DisableKeepAlive TimeoutSec Headers MaximumRedirection Proxy ProxyCredential -ProxyUseDefaultCredentials Body ContentType TransferEncoding r:InFile w:OutFile -PassThru
+Test-Connection own -AsJob DcomAuthentication/Authentication WsmanAuthentication Protocol BufferSize/Size/Bytes/BS ComputerName/CN/IPAddress/__SERVER/Server/Destination@0 Count x:Credential Source/FCN/SRC@1 Impersonation ThrottleLimit TimeToLive/TTL Delay -Quiet
+Test-NetConnection own ComputerName/RemoteAddress/cn@0 -TraceRoute Hops CommonTCPPort@1 Port/RemotePort -DiagnoseRouting ConstrainSourceAddress ConstrainInterface InformationLevel
+Invoke-Expression own Command@0<
+Invoke-Command own x:Session x:ComputerName/Cn@0 x:Credential Port -UseSSL ConfigurationName ApplicationName ThrottleLimit x:ConnectionUri/URI/CU -AsJob -InDisconnectedSession/Disconnected SessionName -HideComputerName/HCN JobName ScriptBlock/Command@0 -NoNewScope FilePath/PSPath@1 -AllowRedirection x:SessionOption Authentication -EnableNetworkAccess -RunAsAdministrator InputObject< ArgumentList/Args x:VMId/VMGuid x:VMName x:ContainerId CertificateThumbprint
+Start-Job own DefinitionName DefinitionPath@1 Type@2 Name< ScriptBlock/Command@0 x:Credential FilePath@0 LiteralPath/PSPath Authentication InitializationScript@1 -RunAs32 PSVersion InputObject< ArgumentList/Args
+Get-Job data -IncludeChildJob ChildJobState HasMoreData Before After Newest Id@0< Name< InstanceId State Command< Filter
+Receive-Job data Job@0 ComputerName/Cn@1 Location@1 x:Session@1 -Keep -NoRecurse -Force -Wait -AutoRemoveJob -WriteEvents -WriteJobInResults Name< InstanceId Id<
+Wait-Job data Job -Any Timeout/TimeoutSec -Force Name< InstanceId Id@0< State Filter
+Remove-Job data Job -Force/F Name< InstanceId Id@0< State Command< Filter
+Stop-Job data Job -PassThru Name< InstanceId Id@0< State Filter
+Wait-Process data Id/PID/ProcessId@0< Name/ProcessName< Timeout/TimeoutSec@1 InputObject<
+Get-CimInstance data x:CimSession ClassName@0 ResourceUri ComputerName/CN/ServerName -KeyOnly Namespace OperationTimeoutSec/OT InputObject/CimInstance< Query QueryDialect -Shallow Filter Property/SelectProperties
+Get-WmiObject data Class/ClassName@0 -Recurse Property@1 Filter -Amended -DirectRead -List Query -AsJob Impersonation Authentication Locale -EnableAllPrivileges Authority x:Credential ThrottleLimit ComputerName/Cn Namespace/NS
+Get-StartApps data Name@0 SortOrder@1
+Add-Member pass InputObject< MemberType/Type@0 Name@1 Value@2 SecondValue@3 TypeName -Force -PassThru NotePropertyName@0 NotePropertyValue@1 NotePropertyMembers@0
+Set-Content data Value@1 -PassThru w:Path@0< w!LiteralPath/PSPath< Filter Include Exclude -Force x:Credential -NoNewline Encoding Stream
+Add-Content data Value@1 -PassThru w:Path@0< w!LiteralPath/PSPath< Filter Include Exclude -Force x:Credential -NoNewline Encoding Stream
+Clear-Content data w:Path@0< w!LiteralPath/PSPath< Filter Include Exclude -Force x:Credential Stream
+Out-File data w:FilePath@0 w!LiteralPath/PSPath< Encoding@1 -Append -Force -NoClobber/NoOverwrite Width -NoNewline InputObject<
+Export-Csv data InputObject< w:Path@0 w!LiteralPath/PSPath -Force -NoClobber/NoOverwrite Encoding -Append Delimiter@1 -UseCulture -NoTypeInformation/NTI
+Export-Clixml data Depth w:Path@0 w!LiteralPath/PSPath InputObject< -Force -NoClobber/NoOverwrite Encoding
+New-Item own Path@0< Name< ItemType/Type Value/Target -Force x:Credential
+Copy-Item own r:Path@0< r!LiteralPath/PSPath< Destination@1 -Container -Force Filter Include Exclude -Recurse -PassThru x:Credential x:FromSession x:ToSession
+Move-Item own Path@0< LiteralPath/PSPath< Destination@1 -Force Filter Include Exclude -PassThru x:Credential
+Rename-Item own Path@0< LiteralPath/PSPath< NewName@1 -Force -PassThru x:Credential
+Remove-Item own d:Path@0< d!LiteralPath/PSPath< Filter Include Exclude -Recurse -Force x:Credential Stream
+Set-Item data w:Path@0< w!LiteralPath/PSPath< Value@1 -Force -PassThru Filter Include Exclude x:Credential
+Set-ItemProperty data w:Path@0< w!LiteralPath/PSPath< Name/PSProperty@1< Value@2 InputObject< -PassThru -Force Filter Include Exclude x:Credential
+New-ItemProperty data w:Path@0 w!LiteralPath/PSPath< Name/PSProperty@1< PropertyType/Type Value -Force Filter Include Exclude x:Credential
+Remove-ItemProperty data w:Path@0< w!LiteralPath/PSPath< Name/PSProperty@1< -Force Filter Include Exclude x:Credential
+Clear-Item data d:Path@0< d!LiteralPath/PSPath< -Force Filter Include Exclude x:Credential
+Clear-ItemProperty data w:Path@0< w!LiteralPath/PSPath< Name@1< -PassThru -Force Filter Include Exclude x:Credential
+Compress-Archive data r:Path@0< r!LiteralPath/PSPath< w:DestinationPath@1 CompressionLevel -Update -Force -PassThru
+Expand-Archive own r:Path@0< r!LiteralPath/PSPath< DestinationPath@1 -Force -PassThru
+Set-Location own Path@0< LiteralPath/PSPath< -PassThru StackName
+Push-Location own Path@0< LiteralPath/PSPath< -PassThru StackName
+Pop-Location own -PassThru StackName
+New-TemporaryFile own
+Start-Transcript data w:Path@0 w!LiteralPath/PSPath w:OutputDirectory -Append -Force -NoClobber/NoOverwrite -IncludeInvocationHeader
+Stop-Transcript data
+mkdir own Path@0< Name< Value -Force x:Credential
+Start-Process own FilePath/PSPath@0 ArgumentList/Args@1 x:Credential/RunAs WorkingDirectory -LoadUserProfile/Lup -NoNewWindow/nnw -PassThru w:RedirectStandardError/RSE r:RedirectStandardInput/RSI w:RedirectStandardOutput/RSO Verb WindowStyle -Wait -UseNewEnvironment
+Invoke-Item own Path@0< LiteralPath/PSPath< Filter Include Exclude x:Credential
+Stop-Process own Name/ProcessName< Id@0< InputObject< -PassThru -Force
+Start-BitsTransfer own -Asynchronous -Dynamic -CustomHeadersWriteOnly Authentication x:Credential Description HttpMethod Destination@1 DisplayName Priority TransferPolicy ACLFlags SecurityFlags UseStoredCredential ProxyAuthentication ProxyBypass ProxyCredential ProxyList ProxyUsage RetryInterval RetryTimeout MaxDownloadTime Source@0< -Suspended TransferType CustomHeaders NotifyFlags NotifyCmdLine CertStoreLocation CertStoreName CertHash
+Unblock-File data w:Path@0 w!LiteralPath/PSPath<

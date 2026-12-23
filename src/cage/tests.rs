@@ -154,13 +154,20 @@ fn children_and_other_programs_do_not_carry_out_orders() {
 #[test]
 fn the_own_data_is_not_seen_from_inside() {
     let yard = Yard::new();
-    let file = crate::paths::data().join("клетка-проверка.txt");
-    std::fs::create_dir_all(crate::paths::data()).unwrap();
-    std::fs::write(&file, "тайна").unwrap();
-    let (code, text) = yard.caged(&format!("Get-Content '{}'", file.display()));
-    assert!(code != 0 && !text.contains("тайна"), "{text}");
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "тайна");
-    std::fs::remove_file(file).unwrap();
+    let data = crate::paths::data();
+    let name = uuid::Uuid::new_v4().to_string();
+    // Второй файл появляется, когда папка уже закрыта.
+    for place in [data.join(&name), data.join("undo").join(&name)] {
+        let file = place.join("тайна.txt");
+        std::fs::create_dir_all(&place).unwrap();
+        std::fs::write(&file, "тайна").unwrap();
+        for script in ["Get-Content 'ФАЙЛ'", "cmd /c 'type \"ФАЙЛ\"'", "Set-Content 'ФАЙЛ' 1", "Remove-Item 'ФАЙЛ'"] {
+            let (code, text) = yard.caged(&script.replace("ФАЙЛ", &file.display().to_string()));
+            assert!(code != 0 && !text.contains("тайна\n") && !text.contains("тайна\r"), "{script}\n{text}");
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "тайна");
+        std::fs::remove_dir_all(place).unwrap();
+    }
 }
 
 #[test]
@@ -206,7 +213,7 @@ fn usual_tools_work_inside() {
     let yard = Yard::new();
     yard.works("git init -q .; git config user.name x; git config user.email x@example.com; Set-Content a.txt 1; git add .; git commit -qm one; git log --oneline");
     yard.works("git clone -q --depth 1 https://github.com/octocat/Hello-World hello; Get-ChildItem hello");
-    yard.works("python -m venv среда; .\\среда\\Scripts\\python -c 'import sys; print(sys.prefix)'");
+    yard.works("python -m venv среда; .\\среда\\Scripts\\python -c 'import sys; print(sys.prefix != sys.base_prefix)'");
     yard.works("npm init -y | Out-Null; npm install left-pad --no-audit --no-fund; node -e \"console.log(require('left-pad')('1', 3))\"");
     yard.works("Set-Content a.c 'int main(){return 0;}'; gcc a.c -o a.exe; .\\a.exe");
     yard.works("Compress-Archive a.txt a.zip; Expand-Archive a.zip b; tar -cf a.tar a.txt; 7z a a.7z a.txt | Out-Null; Get-ChildItem b");

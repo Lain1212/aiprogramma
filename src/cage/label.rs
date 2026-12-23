@@ -46,17 +46,17 @@ fn describe(control: u16, at: usize, entries: &[u8], count: usize) -> Vec<u8> {
     out
 }
 
-/// Отметка уровня. Без уровня снимает отметку.
-pub fn mark(level: Option<u32>) -> Vec<u8> {
+/// Отметка уровня для предмета с правами `old`. Без уровня снимает отметку.
+pub fn mark(level: Option<u32>, old: &[u8]) -> Vec<u8> {
     let entry = level.map(|level| entry(LABEL, &sid(level), NO_WRITE_UP)).unwrap_or_default();
-    describe(SACL, 12, &entry, usize::from(level.is_some()))
+    describe(beside(old), 12, &entry, usize::from(level.is_some()))
 }
 
 /// Отметка для папки приложения: из клетки её не видно, и новые файлы в ней тоже.
-pub fn shut() -> Vec<u8> {
+pub fn shut(old: &[u8]) -> Vec<u8> {
     let mut entry = entry(LABEL, &sid(ORDINARY), NO_WRITE_UP | NO_READ_UP);
     entry[1] = TO_CHILDREN;
-    describe(SACL, 12, &entry, 1)
+    describe(beside(old), 12, &entry, 1)
 }
 
 /// Права для новых предметов: каждому перечисленному своё.
@@ -107,8 +107,19 @@ pub fn restore(rights: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn kept(rights: &[u8]) -> Option<u16> {
-    let keep = short(rights, 2)? as u16 & (PROTECTED | INHERITS);
-    Some(DACL | keep | if keep & INHERITS != 0 { REQUEST } else { 0 })
+    Some(DACL | noted(short(rights, 2)? as u16))
+}
+
+/// То же для списка с отметкой: его признаки стоят на один разряд выше.
+fn beside(rights: &[u8]) -> u16 {
+    let control = short(rights, 2).unwrap_or_default() as u16;
+    SACL | (noted(control >> 1) << 1)
+}
+
+/// Признаки наследования. Без просьбы Windows их не сохраняет, и права потом выглядят чужими.
+fn noted(control: u16) -> u16 {
+    let keep = control & (PROTECTED | INHERITS);
+    keep | if keep & INHERITS != 0 { REQUEST } else { 0 }
 }
 
 #[cfg(test)]
@@ -117,10 +128,12 @@ mod tests {
 
     #[test]
     fn a_level_is_written_and_read_back() {
-        assert_eq!(level(&mark(Some(CAGE))), Some(CAGE));
-        assert_eq!(level(&mark(None)), None);
+        assert_eq!(level(&mark(Some(CAGE), &[])), Some(CAGE));
+        assert_eq!(level(&mark(None, &[])), None);
         assert_eq!(level(&[1, 0, 4]), None);
-        assert_eq!(mark(Some(CAGE)).len(), 48);
+        assert_eq!(mark(Some(CAGE), &[]).len(), 48);
+        let control = |old: [u8; 4]| short(&mark(None, &old), 2).unwrap();
+        assert_eq!((control([1, 0, 0x04, 0x88]), control([1, 0, 0x04, 0x84])), (0x8A10, 0x8010));
     }
 
     #[test]

@@ -74,7 +74,7 @@ impl Bench {
         let start = Instant::now();
         self.desk.tick().unwrap();
         while matches!(self.desk.agent.state, State::Working(_)) {
-            assert!(start.elapsed() < Duration::from_secs(20), "инструмент не закончил");
+            assert!(start.elapsed() < Duration::from_secs(60), "инструмент не закончил");
             std::thread::sleep(Duration::from_millis(5));
             self.desk.tick().unwrap();
         }

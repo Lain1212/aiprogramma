@@ -257,6 +257,41 @@ fn wrong_calls_and_silence_end_honestly_too() {
     assert!(b.quiet());
 }
 
+/// Запрет — не помеха, которую ищут, как обойти: через три попытки помощник честно останавливается.
+#[test]
+fn a_closed_door_is_not_stormed() {
+    let mut b = Bench::new(Mode::Auto);
+    let keys = crate::paths::data().join("servers.json");
+    b.say("Подключись к серверу");
+    let body = b.step("read_file", json!({"path":keys}));
+    assert!(last(&body).contains("служебная папка") && body["tool_choice"].is_null());
+    let body = b.step("run_command", json!({"command":format!("cmd /c type \"{}\"", keys.display())}));
+    assert!(last(&body).contains("служебная папка") && body["tool_choice"].is_null());
+    b.write(1);
+    let body = b.step("run_command", json!({"command":format!("python -c \"print(open(r'{}').read())\"", keys.display())}));
+    assert_eq!(body["tool_choice"], "none");
+    let text = last(&body);
+    assert!(text.contains("Обходить запрет не нужно") && text.contains("что нужно от него"), "{text}");
+    assert!(!text.contains("сделай иначе"), "{text}");
+    b.reply("Ключ хранится в настройках приложения, туда мне нельзя.");
+    assert!(b.quiet() && b.chat.goal.missed);
+}
+
+/// После «нет» помощник не пробует добиться того же иначе.
+#[test]
+fn a_refused_danger_ends_the_task() {
+    let mut b = Bench::new(Mode::Auto);
+    let old = b.dir.join("work/Старое");
+    std::fs::create_dir_all(&old).unwrap();
+    b.say("Освободи место");
+    b.write(1);
+    b.call("run_command", json!({"command":"Remove-Item Старое -Recurse -Force"}));
+    assert!(b.question().danger.is_some());
+    b.with(|a, c, e| a.decide(c, e, Decision::Deny));
+    assert!(b.quiet() && old.is_dir() && !b.chat.goal.open);
+    assert_eq!(b.results().last().unwrap().0, Outcome::Denied);
+}
+
 #[test]
 fn going_in_circles_is_noticed_and_explained() {
     let mut b = Bench::new(Mode::Auto);

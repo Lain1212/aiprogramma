@@ -1,6 +1,7 @@
 use super::{
     Agent, Decision, Env, Output, Question, State, context, foreign,
     goal::Stuck,
+    guard::{Shut, instead},
     kinds::{self, Nature},
     lesson,
     policy::{self, Places, Risk},
@@ -16,7 +17,7 @@ use crate::{
     pointer,
     storage::{ChatMessage, ChatThread, Mode, Outcome, Role, ToolCall, ToolResult},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Error, Result, ensure};
 use std::{
     sync::{Arc, atomic::AtomicBool},
     thread,
@@ -47,16 +48,15 @@ impl Agent {
             let tool = match parsed {
                 Ok(tool) => tool,
                 Err(e) => {
-                    self.turn.halt = Some(FAILED);
-                    self.turn.bad += 1;
-                    let output = Output { failed: true, ..Output::text(format!("{e:#}")) };
-                    self.record(chat, env, kinds::of(&call.name).label, output, false);
-                    if self.turn.bad >= self.patience(&Stuck::Slips) {
-                        return self.turn_aside(chat, env, Stuck::Slips);
+                    if self.rejected(chat, env, kinds::of(&call.name).label, &e) {
+                        return;
                     }
                     continue;
                 }
             };
+            if matches!(tool, Tool::Command { .. }) {
+                return self.examine(env, tool);
+            }
             let acts = match &tool {
                 Tool::Desktop(action) => !action.read_only(),
                 Tool::Browse(request) => request.action.touches(),
@@ -118,6 +118,23 @@ impl Agent {
         self.turn.queue = last.calls.clone().into();
     }
 
+    /// Вызов отклонён без вопроса. Истина — таких слишком много, и дальше задача уже идёт иначе.
+    pub(super) fn rejected(&mut self, chat: &mut ChatThread, env: &Env, title: &str, error: &Error) -> bool {
+        self.turn.halt = Some(FAILED);
+        self.turn.bad += 1;
+        let output = Output { failed: true, ..Output::text(format!("{error:#}")) };
+        self.record(chat, env, title, output, false);
+        let stuck = if error.is::<Shut>() && self.turn.guard.pushed() {
+            Stuck::Shut
+        } else if self.turn.bad >= self.patience(&Stuck::Slips) {
+            Stuck::Slips
+        } else {
+            return false;
+        };
+        self.turn_aside(chat, env, stuck);
+        true
+    }
+
     pub(super) fn ask(&mut self, tool: Tool, danger: Option<&'static str>, window: bool) {
         pointer::think(false);
         self.questions += 1;
@@ -127,6 +144,7 @@ impl Agent {
             detail: tool.detail(),
             danger,
             window,
+            told: false,
             replaces: matches!(&tool, Tool::Write { path, .. } if path.exists()),
             tool,
         });
@@ -136,7 +154,7 @@ impl Agent {
         let State::Asking(question) = std::mem::take(&mut self.state) else { return };
         match (decision, question.tool) {
             (Decision::Deny, tool) => {
-                let output = Output::text("Пользователь отклонил это действие.".into());
+                let output = self.declined();
                 self.record(chat, env, &tool.title(), output, true);
                 self.skip_rest(chat, env, "Не выполнялось.");
                 self.finish(chat, None);
@@ -147,6 +165,9 @@ impl Agent {
             (Decision::More, Tool::Browse(request)) if question.window => {
                 self.turn.sites.extend(request.aim.as_ref().map(|aim| aim.site.clone()));
                 self.browse(chat, env, request);
+            }
+            (decision, tool @ Tool::Command { .. }) => {
+                self.allowed(tool, decision, question.danger.is_some())
             }
             (decision, tool) => {
                 if decision == Decision::More && question.danger.is_none() {
@@ -464,6 +485,7 @@ impl Agent {
     pub(super) fn record(&mut self, chat: &mut ChatThread, env: &Env, title: &str, out: Output, denied: bool) {
         let Some(call) = self.turn.queue.pop_front() else { return };
         let mut message = ChatMessage::new(Role::Tool, out.text);
+        message.looked = out.looked;
         let vision = self.host.ready().is_some_and(|r| r.vision);
         // Снимок окна нужен модели, а картинку от сервера просил показать пользователь.
         if let Some(bytes) = out.image.filter(|_| vision || foreign::named(&call.name))
@@ -532,12 +554,7 @@ fn permitted(tool: &Tool, env: &Env, chat: &ChatThread) -> Result<()> {
     ensure!(settings.phone || !phone, "Доступ с телефона выключен в настройках");
     let helpers = matches!(tool, Tool::Helpers { .. });
     ensure!(settings.helpers > 0 || !helpers, "Помощники выключены в настройках");
-    ensure!(!tool.pries() || policy::invited(&chat.messages), PRIVATE);
-    let instead = if settings.browser {
-        "Страницы, где нужен вход, открывай через browser"
-    } else {
-        "Открой страницу в обычном браузере через open_site и работай в его окне через look, click и type_text"
-    };
-    ensure!(!tool.logins(), "{LOGINS}. {instead}");
+    ensure!(!tool.pries() || policy::invited(&chat.messages), Shut(PRIVATE.into()));
+    ensure!(!tool.logins(), Shut(format!("{LOGINS}. {}", instead(settings))));
     Ok(())
 }

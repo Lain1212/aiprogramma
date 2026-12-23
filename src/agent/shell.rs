@@ -1,12 +1,12 @@
-use super::Output;
-use crate::platform;
+use super::{Aside, Output, judge::Opens};
+use crate::{cage, platform};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::{BTreeSet, VecDeque},
     ffi::OsString,
     io::Read,
-    path::Path,
-    process::Stdio,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -74,31 +74,89 @@ fn repaired(line: &str) -> Cow<'_, str> {
 }
 
 fn without_own(text: &str) -> String {
-    let own = crate::paths::data().to_string_lossy().to_lowercase();
-    let kept: Vec<_> = text.lines().filter(|l| !l.to_lowercase().contains(&own)).collect();
+    let own = [crate::paths::data(), crate::paths::browser()].map(|path| path.to_string_lossy().to_lowercase());
+    let kept: Vec<_> = text.lines().filter(|l| !own.iter().any(|own| l.to_lowercase().contains(own))).collect();
     if kept.len() == text.lines().count() { text.to_owned() } else { kept.join("\n") }
 }
 
-pub fn run(script: &str, dir: &Path, seconds: u64, cancel: &AtomicBool) -> Result<Output> {
+/// Как выполнить команду.
+#[derive(Clone, Debug, Default)]
+pub struct How {
+    /// Урезать права и разрешить запись только в эти папки.
+    pub cage: Option<Vec<PathBuf>>,
+    pub opens: Opens,
+    /// Пользователь сам попросил посмотреть папку приложения.
+    pub own: bool,
+}
+
+/// Команда с обычными правами или в клетке.
+enum Running {
+    Plain(platform::Process),
+    Caged(cage::Process),
+}
+
+impl Running {
+    fn plain(cmd: &mut Command) -> Result<(Self, Vec<Box<dyn Read + Send>>)> {
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut process = platform::Process::spawn(cmd).context("Не удалось запустить команду")?;
+        let out = process.child.stdout.take().map(|pipe| Box::new(pipe) as _);
+        let errors = process.child.stderr.take().map(|pipe| Box::new(pipe) as _);
+        Ok((Self::Plain(process), out.into_iter().chain(errors).collect()))
+    }
+
+    fn ended(&mut self) -> Result<Option<i32>> {
+        match self {
+            Self::Plain(process) => Ok(process.child.try_wait()?.map(|status| status.code().unwrap_or(-1))),
+            Self::Caged(process) => process.ended(),
+        }
+    }
+
+    fn kill(&mut self) {
+        match self {
+            Self::Plain(process) => process.kill_tree(),
+            Self::Caged(process) => process.kill(),
+        }
+    }
+}
+
+pub fn fits(script: &str, dir: &Path) -> Result<()> {
     ensure!(!script.trim().is_empty(), "Пустая команда");
     ensure!(script.len() < 24_000, "Слишком длинная команда. Сохрани её в файл .ps1");
     ensure!(dir.is_dir(), "Нет папки {}", dir.display());
+    Ok(())
+}
+
+pub fn run(script: &str, dir: &Path, seconds: u64, cancel: &AtomicBool, how: &How) -> Result<Output> {
+    fits(script, dir)?;
     let limit = Duration::from_secs(seconds.clamp(1, 900));
     let mut cmd = platform::shell(script);
-    cmd.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.current_dir(dir);
     let before = folders(dir);
-    let mut process = platform::Process::spawn(&mut cmd).context("Не удалось запустить команду")?;
+    // Клетка открыта, пока команда работает, поэтому объявлена раньше.
+    let cage = how.cage.as_deref().map(cage::enter).transpose();
+    let started = match &cage {
+        Ok(None) => Running::plain(&mut cmd),
+        Ok(Some(cage)) => cage.start(&cmd).map(|(process, pipes)| {
+            (Running::Caged(process), pipes.map(|pipe| Box::new(pipe) as Box<dyn Read + Send>).into_iter().collect())
+        }),
+        Err(e) => Err(anyhow::anyhow!("{e:#}")),
+    };
+    let (mut process, pipes) = match started {
+        Ok(started) => started,
+        Err(e) if how.cage.is_some() => {
+            let why = format!("{e:#}");
+            let text = format!("Не выполнялась: {why}");
+            return Ok(Output { failed: true, aside: Some(Aside::Barred(why)), ..Output::text(text) });
+        }
+        Err(e) => return Err(e),
+    };
     let output = Arc::new(Mutex::new(Capture::default()));
-    let pipes: [Option<Box<dyn Read + Send>>; 2] = [
-        process.child.stdout.take().map(|p| Box::new(p) as _),
-        process.child.stderr.take().map(|p| Box::new(p) as _),
-    ];
     let complained = Arc::<AtomicBool>::default();
     let readers: Vec<_> = pipes
         .into_iter()
         .enumerate()
-        .filter_map(|(i, pipe)| Some((i == 1, pipe?)))
-        .map(|(errors, mut pipe)| {
+        .map(|(i, mut pipe)| {
+            let errors = i == 1;
             let (output, complained) = (output.clone(), complained.clone());
             thread::spawn(move || {
                 let mut buf = [0; 8192];
@@ -115,18 +173,20 @@ pub fn run(script: &str, dir: &Path, seconds: u64, cancel: &AtomicBool) -> Resul
         .collect();
     let started = Instant::now();
     let status = loop {
-        if let Some(status) = process.child.try_wait()? {
-            break Some(status);
+        if let Some(code) = process.ended()? {
+            break Some(code);
         }
         if cancel.load(Ordering::Acquire) || started.elapsed() > limit {
-            process.kill_tree();
+            process.kill();
             break None;
         }
         thread::sleep(Duration::from_millis(20));
     };
     if status.is_some() {
-        // Открытые командой программы продолжают работать и могут держать вывод.
-        process.release();
+        // Открытые командой программы продолжают работать и могут держать вывод. Из клетки не остаётся ничего.
+        if let Running::Plain(process) = &mut process {
+            process.release();
+        }
         let deadline = Instant::now() + Duration::from_millis(500);
         while readers.iter().any(|r| !r.is_finished()) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
@@ -134,23 +194,22 @@ pub fn run(script: &str, dir: &Path, seconds: u64, cancel: &AtomicBool) -> Resul
     }
     ensure!(!cancel.load(Ordering::Acquire), "Остановлено пользователем");
     let text = output.lock().map(|o| o.text()).unwrap_or_default();
-    let text = if super::policy::pries(script, dir) { text } else { without_own(&text) };
+    let text = if how.own { text } else { without_own(&text) };
     let text = crate::text::clip_middle(&text, SHOWN);
-    let muted = |s: &std::process::ExitStatus| s.code() == Some(platform::MUTED);
     let (ok, head) = match status {
-        Some(s) if s.success() => (true, "Готово, код 0".to_owned()),
-        Some(s) if muted(&s) && !complained.load(Ordering::Acquire) => {
+        Some(0) => (true, "Готово, код 0".to_owned()),
+        Some(platform::MUTED) if !complained.load(Ordering::Acquire) => {
             (true, "Готово. Часть пропущена: туда нет доступа или такого нет".to_owned())
         }
-        Some(s) if muted(&s) => (false, "Ошибка, код 1".to_owned()),
-        Some(s) => (false, format!("Ошибка, код {}", s.code().unwrap_or(-1))),
+        Some(platform::MUTED) => (false, "Ошибка, код 1".to_owned()),
+        Some(code) => (false, format!("Ошибка, код {code}")),
         None => (false, format!("Прервано: не завершилась за {} с", limit.as_secs())),
     };
     let body = if text.is_empty() { "(вывода нет)" } else { &text };
-    let note = match ok && opens(script) {
-        true if script.to_lowercase().contains("http") => SITE,
-        true => WINDOW,
-        false => "",
+    let note = match how.opens {
+        Opens::Site if ok => SITE,
+        Opens::Window if ok => WINDOW,
+        _ => "",
     };
     let settled = ok && (text.is_empty() || !note.is_empty());
     // Windows печатает только папку, внутри которой создана новая, и модель путает их пути.
@@ -160,7 +219,15 @@ pub fn run(script: &str, dir: &Path, seconds: u64, cancel: &AtomicBool) -> Resul
         .take(5)
         .map(|name| format!("\n[Новая папка: {}]", dir.join(name).display()))
         .collect();
-    Ok(Output { failed: !ok, settled, ..Output::text(format!("{head}\n{body}{made}{note}")) })
+    let refused = how.cage.as_ref().and_then(|_| cage::refusal(&text));
+    let limits = match &refused {
+        _ if how.cage.is_none() => String::new(),
+        Some(line) if ok => format!("\n[Команда шла с урезанными правами, и часть ей не дали: {line}]"),
+        None if !ok => TIGHT.into(),
+        _ => String::new(),
+    };
+    let aside = refused.filter(|_| !ok).map(Aside::Barred);
+    Ok(Output { failed: !ok, settled, aside, ..Output::text(format!("{head}\n{body}{made}{note}{limits}")) })
 }
 
 fn folders(dir: &Path) -> BTreeSet<OsString> {
@@ -169,22 +236,11 @@ fn folders(dir: &Path) -> BTreeSet<OsString> {
     entries.filter(folder).map(|entry| entry.file_name()).collect()
 }
 
+const TIGHT: &str = "\n[Команда шла с урезанными правами: менять можно только рабочую и временную папку. Если помешало это, повтори её без изменений, и пользователя спросят про обычные права.]";
+
 const SITE: &str = "\n[Адрес передан браузеру, страница открывается. Если просили только открыть её, всё сделано: сразу ответь, ничего не проверяй.]";
 
 const WINDOW: &str = "\n[Программа запущена. Если просили только открыть её, всё сделано: сразу ответь, ничего не проверяй. В её окне ещё ничего не сделано и не сохранено, там может быть вопрос. Если задача этого требует, продолжай через look.]";
-
-fn opens(script: &str) -> bool {
-    let script = script.to_lowercase();
-    let hidden = script.contains("-wait") || script.contains("-nonewwindow");
-    let mut words = script.split(|c: char| !(c.is_alphanumeric() || "-_.".contains(c)));
-    !hidden
-        && words.any(|w| {
-            matches!(
-                w.trim_end_matches(".exe"),
-                "start-process" | "start" | "saps" | "invoke-item" | "ii" | "explorer" | "notepad"
-            )
-        })
-}
 
 #[cfg(test)]
 mod tests {
@@ -226,7 +282,7 @@ mod tests {
     fn a_new_folder_is_named_by_its_whole_path() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir_all(dir.join("старая")).unwrap();
-        let made = run("mkdir новая", &dir, 30, &AtomicBool::new(false)).unwrap();
+        let made = run("mkdir новая", &dir, 30, &AtomicBool::new(false), &How::default()).unwrap();
         let line = format!("[Новая папка: {}]", dir.join("новая").display());
         assert!(made.text.contains(&line) && !made.text.contains("старая"), "{}", made.text);
     }
@@ -240,30 +296,20 @@ mod tests {
     }
 
     #[test]
-    fn a_started_program_is_not_a_finished_task() {
-        for yes in ["Start-Process notepad 'a.txt'", "notepad.exe a.txt", "mkdir a; ii a"] {
-            assert!(opens(yes), "{yes}");
-        }
-        for no in ["Get-Process", "Start-Process setup -Wait", "Restart-Service a", "Write-Output 'start-up'"] {
-            assert!(!opens(no), "{no}");
-        }
-    }
-
-    #[test]
     #[cfg(unix)]
     fn commands_report_status_timeout_and_cancel() {
         let dir = std::env::temp_dir();
         let go = AtomicBool::new(false);
-        let ok = run("echo привет; echo ошибка >&2", &dir, 10, &go).unwrap();
+        let ok = run("echo привет; echo ошибка >&2", &dir, 10, &go, &How::default()).unwrap();
         assert!(!ok.failed && ok.text.contains("привет") && ok.text.contains("ошибка"));
-        let bad = run("exit 3", &dir, 10, &go).unwrap();
+        let bad = run("exit 3", &dir, 10, &go, &How::default()).unwrap();
         assert!(bad.failed && bad.text.contains("код 3"));
         let started = Instant::now();
-        let slow = run("sleep 30", &dir, 1, &go).unwrap();
+        let slow = run("sleep 30", &dir, 1, &go, &How::default()).unwrap();
         assert!(slow.failed && slow.text.contains("Прервано"));
         assert!(started.elapsed().as_secs() < 5);
         go.store(true, Ordering::Release);
-        assert!(run("sleep 30", &dir, 10, &go).is_err());
+        assert!(run("sleep 30", &dir, 10, &go, &How::default()).is_err());
     }
 
     #[test]
@@ -271,22 +317,22 @@ mod tests {
     fn powershell_returns_russian_text_and_exit_codes() {
         let dir = std::env::temp_dir();
         let go = AtomicBool::new(false);
-        let ok = run("Write-Output \"привет\"", &dir, 60, &go).unwrap();
+        let ok = run("Write-Output \"привет\"", &dir, 60, &go, &How::default()).unwrap();
         assert!(!ok.failed && ok.text.contains("привет"), "{}", ok.text);
-        let bad = run("cmd /c exit 3", &dir, 60, &go).unwrap();
+        let bad = run("cmd /c exit 3", &dir, 60, &go, &How::default()).unwrap();
         assert!(bad.failed && bad.text.contains("код 3"), "{}", bad.text);
-        let quiet = run("Get-Item C:\\нет, C:\\Windows -ErrorAction SilentlyContinue | ForEach-Object Name", &dir, 60, &go).unwrap();
+        let quiet = run("Get-Item C:\\нет, C:\\Windows -ErrorAction SilentlyContinue | ForEach-Object Name", &dir, 60, &go, &How::default()).unwrap();
         assert!(!quiet.failed && quiet.text.contains("Windows"), "{}", quiet.text);
-        let loud = run("Get-Item C:\\нет", &dir, 60, &go).unwrap();
+        let loud = run("Get-Item C:\\нет", &dir, 60, &go, &How::default()).unwrap();
         assert!(loud.failed && loud.text.starts_with("Ошибка, код 1"), "{}", loud.text);
         let work = dir.join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir(&work).unwrap();
         std::fs::write(work.join("a.txt"), "СИСЮЛИ").unwrap();
         let script = "Get-Content a.txt; Set-Content b.txt 'да'; Add-Content b.txt 'нет'; Get-Content b.txt; 'ёж' > c.txt; Get-Content c.txt; Select-String -Path a.txt -Pattern 'СЮЛ' -Quiet; Get-Content env:OS";
-        let files = run(script, &work, 60, &go).unwrap();
+        let files = run(script, &work, 60, &go, &How::default()).unwrap();
         std::fs::remove_dir_all(&work).unwrap();
         assert!(!files.failed, "{}", files.text);
         assert!(files.text.contains("СИСЮЛИ\nда\nнет\nёж\nTrue\nWindows_NT"), "{}", files.text);
-        assert!(run("Get-Item Z:\\нет-такого", &dir, 60, &go).unwrap().failed);
+        assert!(run("Get-Item Z:\\нет-такого", &dir, 60, &go, &How::default()).unwrap().failed);
     }
 }

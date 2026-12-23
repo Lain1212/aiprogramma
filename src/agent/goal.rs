@@ -35,6 +35,8 @@ pub(super) enum Stuck {
     Repeat(String),
     Circle,
     Slips,
+    /// Модель раз за разом идёт туда, куда ей нельзя.
+    Shut,
     Silence,
 }
 
@@ -48,6 +50,7 @@ impl Stuck {
             }
             Self::Circle => "последние шаги не дали ничего нового".into(),
             Self::Slips => "вызовы инструментов раз за разом с ошибками".into(),
+            Self::Shut => "ты обращаешься туда, куда помощнику нельзя. Обходить запрет не нужно".into(),
             Self::Silence => "вместо ответа пришла пустота".into(),
         }
     }
@@ -58,6 +61,7 @@ impl Stuck {
             Self::Repeat(_) => "Это действие ничего не меняет. Пробую другой способ",
             Self::Circle => "Нового так не узнать. Пробую другой способ",
             Self::Slips => "Модель путается в вызовах. Пробую другой способ",
+            Self::Shut => "Туда помощнику нельзя",
             Self::Silence => "Модель промолчала. Спрашиваю иначе",
         }
     }
@@ -250,7 +254,9 @@ impl Agent {
             way.causes.clear();
         }
         let same = way.causes.iter().filter(|cause| **cause == why).count();
-        let over = way.stalls.max(same) >= TURNS;
+        // Запрет — не помеха, которую надо обойти.
+        let shut = matches!(stuck, Stuck::Shut);
+        let over = shut || way.stalls.max(same) >= TURNS;
         way.causes.push(why.clone());
         (way.stalls, way.turns, way.gains) = (way.stalls + 1, way.turns + 1, 0);
         let start = fold(&mut chat.messages, way.mark);
@@ -264,8 +270,9 @@ impl Agent {
         let goal = context::goal(&chat.messages);
         let plan = plan(&chat.messages).map(|plan| plan.told()).unwrap_or_default();
         let text = if over {
+            let rest = if shut { "" } else { ", и другие способы не помогли" };
             format!(
-                "\n[Инструменты отключены: {why}, и другие способы не помогли.{tried} Задача пользователя: {goal}.{plan} Напиши ему, что сделано, что именно мешает и что нужно от него. Не говори «готово», если это не так.]"
+                "\n[Инструменты отключены: {why}{rest}.{tried} Задача пользователя: {goal}.{plan} Напиши ему, что сделано, что именно мешает и что нужно от него. Не говори «готово», если это не так.]"
             )
         } else {
             format!(

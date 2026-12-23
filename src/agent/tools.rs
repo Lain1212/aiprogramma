@@ -1,6 +1,7 @@
 use super::{
     Output, files,
     foreign::Deed,
+    judge::Opens,
     kinds::{HELPERS, LEARN, PHONE, PLAN, RECALL, SCHEDULE, SKILL, UNDO},
     lesson::{self, Lesson},
     policy::{self, Places, Risk},
@@ -690,7 +691,6 @@ fn short(path: &Path) -> String {
 impl Tool {
     pub fn pries(&self) -> bool {
         match self {
-            Self::Command { command, dir, .. } => policy::pries(command, dir) || policy::inner(dir),
             Self::Read { path, .. }
             | Self::Write { path, .. }
             | Self::Edit { path, .. }
@@ -704,11 +704,8 @@ impl Tool {
     }
 
     pub fn logins(&self) -> bool {
-        let closed = |path: &Path| policy::logins(&path.to_string_lossy()) || policy::profile(path);
+        let closed = |path: &Path| policy::logins(path) || policy::profile(path);
         match self {
-            Self::Command { command, dir, .. } => {
-                policy::logins(command) || policy::enters_profile(command, dir) || closed(dir)
-            }
             Self::Read { path, .. }
             | Self::Write { path, .. }
             | Self::Edit { path, .. }
@@ -723,10 +720,8 @@ impl Tool {
 
     pub fn risk(&self, places: &Places) -> Risk {
         match self {
-            Self::Command { command, dir, .. } if policy::foreign(command, dir) => {
-                Risk::Danger("Запускает код из плагина")
-            }
-            Self::Command { command, .. } => policy::command(command),
+            // Команду сначала разбирает судья.
+            Self::Command { .. } => Risk::Ask,
             Self::Read { path, .. } | Self::List { path, .. } | Self::Hand { path } => places.read(path),
             Self::Write { path, .. }
                 if journal::too_large(path) && places.write(path) == Risk::Ask =>
@@ -876,7 +871,6 @@ impl Tool {
         cancel: &AtomicBool,
     ) -> Result<Output> {
         match self {
-            Self::Command { command, dir, seconds } => shell::run(command, dir, *seconds, cancel),
             Self::Read { path, .. } if files::is_image(path) && !vision => {
                 anyhow::bail!("Эта модель не видит картинки")
             }
@@ -911,7 +905,8 @@ impl Tool {
                     video.url
                 )))
             }
-            Self::Desktop(_)
+            Self::Command { .. }
+            | Self::Desktop(_)
             | Self::Browse(_)
             | Self::Foreign(_)
             | Self::Undo { .. }
@@ -938,7 +933,8 @@ fn open(name: &str, cancel: &AtomicBool) -> Result<Output> {
         "$n='{quoted}'\n$a=@(Get-StartApps | Where-Object {{ $_.Name.IndexOf($n,[StringComparison]::OrdinalIgnoreCase) -ge 0 }} | Sort-Object {{ $_.Name.Length }})\n\
          if(!$a){{ Write-Output \"Программа не найдена в меню Пуск\"; cmd /c exit 1 }} else {{ Start-Process ('shell:AppsFolder\\'+$a[0].AppID); Write-Output ('Открыта: '+$a[0].Name) }}"
     );
-    shell::run(&script, &crate::paths::home(), 30, cancel)
+    let how = shell::How { opens: Opens::Window, ..shell::How::default() };
+    shell::run(&script, &crate::paths::home(), 30, cancel, &how)
 }
 
 fn window_title(action: &DesktopAction) -> String {

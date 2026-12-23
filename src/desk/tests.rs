@@ -67,8 +67,13 @@ fn a_question_waits_for_the_answer_from_anywhere() {
         arguments: json!({"command":"mkdir a"}).to_string(),
     };
     b.out.send(Event::Done(Ok(Reply { calls: vec![call], ..Reply::default() })));
-    b.desk.tick().unwrap();
-    assert_eq!(b.desk.asking().unwrap().title, "mkdir a");
+    let start = std::time::Instant::now();
+    while b.desk.asking().is_none() && start.elapsed().as_secs() < 60 {
+        b.desk.tick().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let title = if cfg!(windows) { "Создаст папку a" } else { "mkdir a" };
+    assert_eq!(b.desk.asking().unwrap().title, title);
     b.desk.decide(Decision::Deny);
     assert!(b.desk.asking().is_none() && b.desk.agent.idle());
     assert_eq!(b.desk.chat(&id).unwrap().messages.last().unwrap().role, Role::Tool);
@@ -98,7 +103,7 @@ fn a_finished_task_is_undone_by_a_button() {
 
     b.desk.send(&id, user("запиши два")).unwrap();
     b.act("write_file", json!({"path":"2.txt","content":"два"}));
-    b.act("run_command", json!({"command":"echo 2"}));
+    b.act("run_command", json!({"command":"mkdir 3"}));
     assert!(b.desk.undo(&id, &first.task).is_err(), "помощник ещё занят");
     b.reply("Готово");
     let last = b.texts(&id).len() - 1;
@@ -120,7 +125,7 @@ fn a_finished_task_is_undone_by_a_button() {
     b.settle();
     assert_eq!(read("2.txt"), "нет");
     let saved = b.desk.store.load_chats().0;
-    assert!(saved[0].messages.last().unwrap().content.contains("- echo 2"));
+    assert!(saved[0].messages.last().unwrap().content.contains("- mkdir 3"));
 
     // Модель потом знает, что файлы вернули.
     b.desk.send(&id, user("что в папке?")).unwrap();

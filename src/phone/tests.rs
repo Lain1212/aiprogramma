@@ -244,7 +244,8 @@ fn a_question_is_answered_from_the_sofa() {
         let mut live = remote.live(&id);
         let line = live.until(|line| !line["chat"]["doing"]["ask"].is_null());
         let ask = &line["chat"]["doing"]["ask"];
-        assert_eq!((&ask["title"], &ask["danger"]), (&json!("mkdir a"), &Value::Null));
+        let title = if cfg!(windows) { "Создаст папку a" } else { "mkdir a" };
+        assert_eq!((&ask["title"], &ask["danger"]), (&json!(title), &Value::Null));
         let question = ask["id"].as_u64().unwrap();
         let stale = json!({"do":"decide","question":question + 1,"answer":"once"});
         assert_eq!(remote.post("/order", &stale).0, 400);

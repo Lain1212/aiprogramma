@@ -274,6 +274,9 @@ pub struct ChatMessage {
     pub planned: Option<Planned>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+    /// Команда только смотрела, возвращать после неё нечего.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub looked: bool,
     /// Приписка приложения для модели, пользователю её не показывают.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hint: String,
@@ -301,6 +304,7 @@ impl ChatMessage {
             quick: false,
             planned: None,
             notice: None,
+            looked: false,
             hint: String::new(),
             aside: None,
             took: 0.,

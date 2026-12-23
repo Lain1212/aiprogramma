@@ -49,12 +49,12 @@ pub fn enter(folders: &[PathBuf]) -> Result<Cage> {
     let token = system::token(label::CAGE)?;
     let user = system::user()?;
     let folders = folders.iter().map(|folder| suitable(folder)).collect::<Result<Vec<_>>>()?;
-    hide();
+    let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+    hide()?;
     for own in [temp(), crate::paths::cage()] {
         std::fs::create_dir_all(&own)?;
         system::mark(&own, true, &user)?;
     }
-    let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
     for folder in folders {
         let files = files(&folder, MANY).with_context(|| format!("в папке {} слишком много файлов", folder.display()))?;
         if !open.contains(&folder) {
@@ -135,14 +135,17 @@ fn remember(open: &[PathBuf]) {
     }
 }
 
-/// Переписку и настройки приложения из клетки не видно.
-fn hide() {
-    let data = crate::paths::data();
-    if HIDDEN.swap(true, Ordering::AcqRel) || !data.is_dir() {
-        return;
+/// Переписку и настройки приложения из клетки не видно. Папка закрывается первой: новые файлы в ней закрыты сразу.
+fn hide() -> Result<()> {
+    if HIDDEN.load(Ordering::Acquire) {
+        return Ok(());
     }
+    let data = crate::paths::data();
+    std::fs::create_dir_all(&data)?;
+    system::shut(&data).context("Windows не дала закрыть папку приложения")?;
     each(&files(&data, usize::MAX).unwrap_or_default(), |file| drop(system::shut(file)));
-    let _ = system::shut(&data);
+    HIDDEN.store(true, Ordering::Release);
+    Ok(())
 }
 
 /// Проверяет, что папку можно открыть целиком и это не затронет лишнего.

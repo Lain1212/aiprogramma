@@ -103,11 +103,12 @@ impl Deed {
 
     /// Свои секреты приложение не отдаёт и через чужой сервер.
     pub fn pries(&self) -> bool {
-        self.words().iter().any(|text| policy::pries(text, crate::paths::root())) || self.paths().any(policy::inner)
+        self.words().iter().any(|text| policy::names(text, policy::inner)) || self.paths().any(policy::inner)
     }
 
     pub fn logins(&self) -> bool {
-        self.words().iter().any(|text| policy::logins(text)) || self.paths().any(policy::profile)
+        let closed = |path: &Path| policy::logins(path) || policy::profile(path);
+        self.words().iter().any(|text| policy::names(text, closed)) || self.paths().any(closed)
     }
 
     /// `readOnlyHint` пишет сам сервер, поэтому на разрешение он не влияет.

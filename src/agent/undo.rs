@@ -2,7 +2,6 @@
 use super::{
     Agent, Env, Output, Turn,
     kinds::{self, BROWSER, Nature, UNDO},
-    policy::{self, Risk},
     tools::Tool,
 };
 use crate::{
@@ -53,7 +52,7 @@ fn acts(call: &ToolCall) -> bool {
     let arguments: Value = serde_json::from_str(&call.arguments).unwrap_or_default();
     let text = |key: &str| arguments[key].as_str().unwrap_or_default();
     match kinds::of(&call.name).nature {
-        _ if call.name == "run_command" => policy::command(text("command")) != Risk::Free,
+        _ if call.name == "run_command" => true,
         Nature::Inputs if call.name == BROWSER => ["click", "type", "key"].contains(&text("do")),
         Nature::Inputs => call.name != "scroll",
         _ => false,
@@ -63,7 +62,7 @@ fn acts(call: &ToolCall) -> bool {
 /// Команды и нажатия из этой задачи. Их результат остаётся.
 pub fn lasting(messages: &[ChatMessage]) -> Vec<&str> {
     let mut titles = Vec::new();
-    for result in messages.iter().filter_map(|m| m.tool.as_ref()) {
+    for result in messages.iter().filter(|m| !m.looked).filter_map(|m| m.tool.as_ref()) {
         let mut calls = messages.iter().flat_map(|m| &m.calls);
         let call = calls.find(|call| call.id == result.call_id);
         if result.outcome == Outcome::Ok && call.is_some_and(acts) && !titles.contains(&result.title.as_str()) {

@@ -52,6 +52,7 @@ fn set(name: &[u16], what: OBJECT_SECURITY_INFORMATION, rights: &[u8]) -> io::Re
 }
 
 /// Уровень файла или папки, если он отмечен.
+#[cfg(test)]
 pub fn level(path: &Path) -> io::Result<Option<u32>> {
     Ok(label::level(&rights(&wide(path.as_os_str()), LABEL_SECURITY_INFORMATION)?))
 }
@@ -59,16 +60,15 @@ pub fn level(path: &Path) -> io::Result<Option<u32>> {
 /// Ставит отметку клетки или снимает её. Чужие отметки не трогает. Говорит, изменилось ли что-нибудь.
 pub fn mark(path: &Path, on: bool, user: &[u8]) -> io::Result<bool> {
     let name = wide(path.as_os_str());
-    let now = label::level(&rights(&name, LABEL_SECURITY_INFORMATION)?);
-    if now != (!on).then_some(label::CAGE) {
+    let old = rights(&name, LABEL_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION)?;
+    if label::level(&old) != (!on).then_some(label::CAGE) {
         return Ok(false);
     }
-    let new = label::mark(on.then_some(label::CAGE));
+    let new = label::mark(on.then_some(label::CAGE), &old);
     let done = set(&name, LABEL_SECURITY_INFORMATION, &new);
     if !done.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied) {
         return done.map(|()| true);
     }
-    let old = rights(&name, DACL_SECURITY_INFORMATION)?;
     let (Some(more), Some(back)) = (label::lend(&old, user), label::restore(&old)) else {
         return done.map(|()| true);
     };
@@ -81,10 +81,11 @@ pub fn mark(path: &Path, on: bool, user: &[u8]) -> io::Result<bool> {
 /// Прячет от клетки файл или папку приложения.
 pub fn shut(path: &Path) -> io::Result<()> {
     let name = wide(path.as_os_str());
-    if label::level(&rights(&name, LABEL_SECURITY_INFORMATION)?).is_some() {
+    let old = rights(&name, LABEL_SECURITY_INFORMATION)?;
+    if label::level(&old).is_some() {
         return Ok(());
     }
-    set(&name, LABEL_SECURITY_INFORMATION, &label::shut())
+    set(&name, LABEL_SECURITY_INFORMATION, &label::shut(&old))
 }
 
 fn known(kind: WELL_KNOWN_SID_TYPE) -> Result<Vec<u8>> {
@@ -318,11 +319,12 @@ fn job(screen: bool) -> Result<OwnedHandle> {
     };
     let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    let mut limits = JOBOBJECT_BASIC_UI_RESTRICTIONS::default();
-    limits.UIRestrictionsClass = JOB_OBJECT_UILIMIT_DESKTOP
-        | JOB_OBJECT_UILIMIT_EXITWINDOWS
-        | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
-        | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS;
+    let limits = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+        UIRestrictionsClass: JOB_OBJECT_UILIMIT_DESKTOP
+            | JOB_OBJECT_UILIMIT_EXITWINDOWS
+            | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
+            | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS,
+    };
     // SAFETY: размер и вид каждой структуры соответствуют друг другу.
     let limited = unsafe {
         SetInformationJobObject(

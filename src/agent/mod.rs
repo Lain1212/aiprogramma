@@ -5,6 +5,8 @@ mod crew;
 mod files;
 mod foreign;
 mod goal;
+mod guard;
+mod judge;
 pub mod kinds;
 pub mod lesson;
 mod names;
@@ -35,6 +37,7 @@ use crate::{
 };
 use act::{LOGINS, PORTION, PRIVATE, given};
 pub use crew::{Helper, Stage};
+pub use guard::Aside;
 use parcels::Parcels;
 use prompt::{Key, Setup};
 use serde_json::json;
@@ -59,6 +62,10 @@ pub struct Output {
     pub observation: bool,
     /// Действие подтверждено, разбирать в ответе нечего.
     pub settled: bool,
+    /// Команда ничего не меняла.
+    pub looked: bool,
+    /// Это ещё не ответ: сначала агент решает, что делать дальше.
+    pub aside: Option<Aside>,
 }
 
 impl Output {
@@ -80,6 +87,8 @@ pub struct Question {
     pub danger: Option<&'static str>,
     pub window: bool,
     tool: Tool,
+    /// Заголовок рассказывает, что сделает команда, а не повторяет её.
+    told: bool,
     replaces: bool,
 }
 
@@ -111,7 +120,7 @@ impl Question {
 
     pub fn aloud(&self) -> String {
         let what = match &self.tool {
-            Tool::Command { .. } => "Нужно выполнить команду, она на экране",
+            Tool::Command { .. } if !self.told => "Нужно выполнить команду, она на экране",
             _ => &self.title,
         };
         match self.danger {
@@ -164,6 +173,7 @@ struct Turn {
     id: String,
     granted: bool,
     sites: HashSet<String>,
+    guard: guard::Guard,
     steps: usize,
     bad: usize,
     blank: bool,
@@ -231,6 +241,7 @@ impl Agent {
     pub fn new(data: &Path, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (tx, rx) = mpsc::channel();
         let servers = Servers::open(data, wake.clone());
+        crate::cage::recover();
         Self {
             host: Host::new(wake.clone()),
             state: State::Idle,
@@ -293,6 +304,9 @@ impl Agent {
         };
         self.survey();
         pointer::begin(env.settings.pointer && env.settings.mode != Mode::Chat);
+        if env.settings.mode != Mode::Chat {
+            judge::warm();
+        }
         if self.aim(chat) {
             self.summon(chat, env);
         } else {
@@ -372,11 +386,11 @@ impl Agent {
         self.skip_rest(chat, env, "Не выполнялось: пользователь дополнил задачу. Если это всё ещё нужно, вызови заново.");
         message.added = true;
         chat.push(message);
-        let Turn { id, granted, sites, started, snapshot, target, window, trail, way, .. } =
+        let Turn { id, granted, sites, guard, started, snapshot, target, window, trail, way, .. } =
             std::mem::take(&mut self.turn);
-        let way = way.afresh();
+        let (guard, way) = (guard.kept(), way.afresh());
         self.turn =
-            Turn { id, granted, sites, started, snapshot, target, window, trail, way, ..Turn::default() };
+            Turn { id, granted, sites, guard, started, snapshot, target, window, trail, way, ..Turn::default() };
         self.generate(chat, env);
         true
     }
@@ -404,14 +418,14 @@ impl Agent {
         while let Ok((job, result)) = self.rx.try_recv() {
             if job == self.job && matches!(self.state, State::Working(_)) {
                 changed = true;
-                let output = result.unwrap_or_else(|e| Output {
+                let mut output = result.unwrap_or_else(|e| Output {
                     failed: true,
                     ..Output::text(format!("{e:#}"))
                 });
-                if self.crew.is_some() {
-                    self.errand_done(chat, env, output);
-                } else {
-                    self.completed(chat, env, output);
+                match output.aside.take() {
+                    Some(aside) => self.guarded(chat, env, aside, output),
+                    None if self.crew.is_some() => self.errand_done(chat, env, output),
+                    None => self.completed(chat, env, output),
                 }
             }
         }
@@ -463,6 +477,7 @@ impl Agent {
         self.close(chat, notice.is_none());
         self.state = State::Idle;
         self.turn = Turn::default();
+        crate::cage::close();
         self.crew = None;
         self.pending_action = None;
         self.visit = None;
