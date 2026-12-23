@@ -7,7 +7,7 @@ use super::{
     recall, taught,
     tools::{self, Tool},
     undo,
-    watch::Advice,
+    watch::{self, Advice},
 };
 use crate::{
     agenda::Step,
@@ -370,8 +370,8 @@ impl Agent {
         }
         self.reassure(&mut output);
         let Some(call) = self.turn.queue.front().cloned() else { return self.next(chat, env) };
-        let key = format!("{}\0{}\0{said}", call.name, call.arguments);
-        let count = self.turn.repeats.entry(key.clone()).or_default();
+        let key = watch::mark(&call, &said);
+        let count = self.turn.repeats.entry(key).or_default();
         *count += 1;
         let (count, repeat) = (*count, Stuck::Repeat(title.clone()));
         if count >= self.patience(&repeat) {

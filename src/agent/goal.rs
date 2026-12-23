@@ -97,7 +97,7 @@ pub(super) struct Way {
     /// Действия подряд, которые ничего не дали.
     idle: usize,
     causes: Vec<String>,
-    known: HashSet<String>,
+    known: HashSet<u64>,
     /// После этого сообщения ничего полезного ещё не было.
     mark: usize,
     /// Следующий ответ продолжает прошлый с того же места.
@@ -207,7 +207,7 @@ impl Agent {
     }
 
     /// Считает, продвинулось ли дело. `true` — слишком много шагов подряд впустую.
-    pub(super) fn weigh(&mut self, chat: &mut ChatThread, key: String, useful: bool, changed: bool) -> bool {
+    pub(super) fn weigh(&mut self, chat: &mut ChatThread, key: u64, useful: bool, changed: bool) -> bool {
         let new = useful && self.turn.way.known.insert(key);
         let way = &mut self.turn.way;
         if !new {

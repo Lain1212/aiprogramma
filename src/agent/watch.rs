@@ -81,6 +81,13 @@ impl Watch {
     }
 }
 
+/// Отпечаток вызова вместе с ответом: хранить сами тексты долгой задачи было бы накладно.
+pub fn mark(call: &ToolCall, result: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (&call.name, &call.arguments, result).hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Куда смотрит вызов, если это видно из него самого.
 fn place(call: &ToolCall) -> Option<String> {
     let key = match call.name.as_str() {

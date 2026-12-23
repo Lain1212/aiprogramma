@@ -167,7 +167,7 @@ struct Turn {
     bad: usize,
     blank: bool,
     overflow: usize,
-    repeats: HashMap<String, usize>,
+    repeats: HashMap<u64, usize>,
     errors: HashMap<String, usize>,
     queue: VecDeque<ToolCall>,
     snapshot: Option<String>,

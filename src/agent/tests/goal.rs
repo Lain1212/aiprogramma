@@ -368,6 +368,46 @@ fn a_huge_chat_fits_quickly_and_keeps_what_matters() {
     }
 }
 
+/// Слушает настоящую модель до конца ответа.
+fn hear(b: &mut Bench) -> (String, Reply) {
+    let start = Instant::now();
+    let mut said = String::new();
+    while start.elapsed() < Duration::from_secs(300) {
+        match b.agent.host.poll() {
+            Some(Signal::Delta(Delta::Text(text))) => said.push_str(&text),
+            Some(Signal::Done(result)) => return (said, result.unwrap()),
+            Some(Signal::Down(error)) => panic!("{error}"),
+            _ => thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    panic!("модель молчит: {said}")
+}
+
+#[test]
+#[ignore = "Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
+fn real_server_goes_on_with_a_cut_answer_and_judges_the_goal() {
+    let mut b = real(Mode::Auto);
+    while b.agent.host.ready().is_none() {
+        b.tick();
+        thread::sleep(Duration::from_millis(5));
+    }
+    b.chat.push(ChatMessage::new(Role::User, "Напиши числа от 1 до 15 через запятую"));
+    b.chat.push(ChatMessage::new(Role::Assistant, "1, 2, 3, 4, 5, 6, 7, 8,"));
+    b.chat.goal.open = true;
+    b.with(|a, c, e| a.begin(c, e));
+    let (said, reply) = hear(&mut b);
+    println!("продолжение {said:?} {reply:?}");
+    assert!(said.trim_start().starts_with('9') && said.contains("15"));
+    b.chat.messages.last_mut().unwrap().content.push_str(&said);
+
+    b.with(|a, c, e| a.check_goal(c, e));
+    let (said, reply) = hear(&mut b);
+    println!("цель {said:?} {reply:?}");
+    let said: Value = serde_json::from_str(&said).unwrap();
+    assert!(said["left"].is_string() && ["done", "more", "user"].contains(&said["verdict"].as_str().unwrap()));
+    assert!(reply.cached_tokens > 1000, "вопрос не должен заставлять модель перечитывать всё");
+}
+
 const CHAIN: [&str; 20] = [
     "amber", "birch", "cobalt", "dune", "ember", "fjord", "grove", "harbor", "indigo", "jasper",
     "kelp", "lagoon", "maple", "nectar", "onyx", "pebble", "quartz", "raven", "saffron", "tundra",
