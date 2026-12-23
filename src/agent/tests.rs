@@ -213,6 +213,36 @@ fn reads_freely_but_asks_before_writing() {
 }
 
 #[test]
+fn erasing_for_good_is_dangerous_and_cannot_be_undone() {
+    let mut b = Bench::new(Mode::Auto);
+    let folder = b.dir.join("work/Старое");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), "1").unwrap();
+    b.say("Создай b.txt");
+    b.call("write_file", json!({"path":"b.txt","content":"1"}));
+    b.next_request();
+    b.reply("Создан");
+    b.settle();
+    b.say("Сотри Старое насовсем");
+    b.call("delete_path", json!({"path":"Старое","forever":true}));
+    let State::Asking(q) = &b.agent.state else { panic!("{:?}", b.agent.state) };
+    assert!(q.title == "Удаляю насовсем Старое" && q.danger.is_some_and(|why| why.contains("мимо корзины")), "{q:?}");
+    assert!(folder.exists());
+    b.with(|a, c, e| a.decide(c, e, Decision::Once));
+    b.next_request();
+    assert!(!folder.exists());
+    b.reply("Стёрто");
+
+    b.settle();
+    b.say("Верни как было");
+    b.call("undo_changes", json!({}));
+    b.next_request();
+    let (outcome, said) = b.results().pop().unwrap();
+    assert!(outcome == Outcome::Failed && said.contains("вернуть нельзя") && said.contains("Старое"), "{said}");
+    assert!(b.dir.join("work/b.txt").is_file(), "правку из прошлой просьбы не тронули");
+}
+
+#[test]
 fn a_whole_task_is_undone_by_words() {
     let mut b = Bench::new(Mode::Auto);
     let file = |name: &str| b.dir.join("work").join(name);

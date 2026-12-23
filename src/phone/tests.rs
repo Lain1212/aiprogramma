@@ -523,7 +523,7 @@ fn answer(body: &Value, gift: &Path) -> (Duration, Vec<Event>) {
             return (Duration::ZERO, call("run_command", json!({"command":"mkdir -p sofa"})));
         }
         if heard.contains("steret") {
-            return (Duration::ZERO, call("run_command", json!({"command":"rm -r sofa"})));
+            return (Duration::ZERO, call("delete_path", json!({"path":"sofa","forever":true})));
         }
         if heard.contains("hleb") {
             return (Duration::ZERO, call("write_file", list));

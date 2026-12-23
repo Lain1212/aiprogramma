@@ -311,13 +311,31 @@ pub fn relocate(from: &Path, to: &Path, trail: &Trail) -> Result<Output> {
     Ok(Output::done(format!("Перемещено в {}", to.display())))
 }
 
-pub fn delete(path: &Path, trail: &Trail) -> Result<Output> {
+fn removable(path: &Path) -> Result<()> {
     ensure!(path.symlink_metadata().is_ok(), "Нет {}", path.display());
     ensure!(path.parent().is_some_and(|p| p.parent().is_some()), "Корневые папки удалять нельзя");
+    Ok(())
+}
+
+pub fn delete(path: &Path, trail: &Trail) -> Result<Output> {
+    removable(path)?;
     trail.change(Change::Delete(path), || {
         trash::delete(path).map_err(|e| anyhow::anyhow!("Не удалось отправить в корзину: {e}"))
     })?;
     Ok(Output::done(format!("{} в корзине", path.display())))
+}
+
+/// Стирает мимо корзины. У ссылки исчезает только она сама, а не то, куда она ведёт.
+pub fn erase(path: &Path, trail: &Trail) -> Result<Output> {
+    removable(path)?;
+    trail.change(Change::Erase(path), || {
+        let gone = match path.symlink_metadata()?.is_dir() {
+            true => fs::remove_dir_all(path),
+            false => fs::remove_file(path).or_else(|e| fs::remove_dir(path).map_err(|_| e)),
+        };
+        gone.with_context(|| format!("Не всё удалось стереть в {}", path.display()))
+    })?;
+    Ok(Output::done(format!("{} стёрто мимо корзины, вернуть нельзя", path.display())))
 }
 
 #[cfg(test)]

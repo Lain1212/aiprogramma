@@ -86,7 +86,7 @@ const ALL: &[Kind] = &[
     kind("edit_file", "Правка файла", Edit, Changes, Change),
     kind("list_files", "Поиск файлов", Search, Looks, Plain),
     kind("move_path", "Перемещение", Folder, Changes, Plain),
-    kind("delete_path", "Удаление в корзину", Trash, Changes, Plain),
+    kind("delete_path", "Удаление", Trash, Changes, Plain),
     kind(UNDO, "Возврат файлов", Edit, Changes, Plain),
     kind(PHONE, "Отправка на телефон", Phone, Changes, Plain),
     kind("remember", "Запись в память", Memory, Changes, Plain),

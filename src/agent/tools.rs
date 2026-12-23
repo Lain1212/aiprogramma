@@ -58,7 +58,8 @@ pub enum Tool {
     Edit { path: PathBuf, old: String, new: String, all: bool },
     List { path: PathBuf, find: String, text: String },
     Move { from: PathBuf, to: PathBuf },
-    Delete { path: PathBuf },
+    /// `forever` — мимо корзины.
+    Delete { path: PathBuf, forever: bool },
     /// Вернуть файлы, какими они были до задачи. Какой, решает `undo::aim`.
     Undo { task: i64, about: String, files: String },
     /// Предложить файл телефону.
@@ -113,18 +114,20 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
         SCHEDULE,
         "Сделать не сейчас: напомнить, повторять по дням, дождаться события, потом выключить \
          компьютер. Приложение начнёт само, поэтому не жди и не засыпай в команде",
-        json!({"do":{"type":"string","enum":["list","add","remove","met"],
-                "description":"met — проверка дождалась своего события"},
-            "kind":{"type":"string","enum":["remind","task","check","downloads"],
-                "description":"remind — напомнить пользователю, task — выполнить самому, \
+        json!({"do":{"type":"string","enum":["list","remind","task","check","downloads","remove","met"],
+                "description":"remind — только напомнить пользователю словами, \
+                    task — самому узнать или сделать: новости, отчёт, копия папки, \
                     check — проверять, пока событие не случится, \
-                    downloads — когда приложение докачает свои модели и плагины"},
+                    downloads — когда приложение докачает свои модели и плагины, \
+                    list и remove — показать дела и убрать одно, \
+                    met — проверка дождалась своего события"},
             "what":s("О чём напомнить или полное задание для тебя: эту переписку ты уже не увидишь"),
-            "in_minutes":n("Через сколько минут"),
-            "at":s("Или время: 18:30, завтра 09:00, 24.12.2026 09:00"),
+            "in_minutes":n("Через сколько минут, если просят «через …»"),
+            "at":s("Время, если его назвали: 18:30, завтра 09:00, 24.12.2026 09:00"),
             "repeat":s("Если нужно повторять: daily, weekdays, weekends или дни: mon, wed"),
             "every_minutes":n("Для check, по умолчанию 5"),
-            "then":{"type":"string","enum":["shutdown","sleep"],"description":"Что потом сделать с компьютером"},
+            "then":{"type":"string","enum":["shutdown","sleep"],
+                "description":"Только если просят потом выключить или усыпить сам компьютер"},
             "id":n("Для remove: номер из list")}),
         &["do"],
     ));
@@ -184,14 +187,14 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
         ),
         function(
             "run_command",
-            &format!("Выполнить команду {shell} и получить вывод. Несколько команд разделяй ;. Знака && и команды wmic здесь нет. Не для окон и не для ожидания ввода"),
+            &format!("Выполнить команду {shell} и получить вывод. Несколько команд разделяй ;. Знака && и команды wmic здесь нет. Здесь же считай: суммы, строки и средние по файлу. Не для окон и не для ожидания ввода"),
             json!({"command":s("Команда"),"dir":s("Папка запуска, по умолчанию рабочая"),
                 "timeout":n("Секунд до прерывания, по умолчанию 120")}),
             &["command"],
         ),
         function(
             "read_file",
-            "Прочитать текстовый файл или посмотреть картинку",
+            "Прочитать текстовый файл или посмотреть картинку. Чтобы что-то в нём посчитать, вызови run_command",
             json!({"path":s("Путь"),"from_line":n("С какой строки"),"lines":n("Сколько строк")}),
             &["path"],
         ),
@@ -223,8 +226,8 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
         ),
         function(
             "delete_path",
-            "Отправить файл или папку в корзину. Если просят стереть безвозвратно, вместо этого удали командой Remove-Item. Корзину целиком не очищай",
-            json!({"path":s("Путь")}),
+            "Удалить файл или папку в корзину. Саму корзину не очищай: в ней есть и чужое",
+            json!({"path":s("Путь"),"forever":b("true — мимо корзины. Только если просят удалить безвозвратно")}),
             &["path"],
         ),
         function(
@@ -440,6 +443,7 @@ struct Args {
     old_text: String,
     new_text: Option<String>,
     all: bool,
+    forever: bool,
     find: String,
     from: String,
     to: String,
@@ -487,10 +491,14 @@ struct Args {
 
 fn schedule(a: &Args) -> Result<Step> {
     Ok(match a.act.trim() {
-        "add" | "" => Step::Add(agenda::Order::parse(
+        "list" => Step::List,
+        "remove" => Step::Remove(a.id.need("id")?),
+        "met" => Step::Met,
+        act => Step::Add(agenda::Order::parse(
             &agenda::Words {
                 what: &a.what,
-                kind: &a.kind,
+                // В старых переписках вид дела стоит отдельно: do=add, kind=task.
+                kind: if ["", "add"].contains(&act) { &a.kind } else { act },
                 at: &a.at,
                 minutes: a.in_minutes.get("in_minutes")?.filter(|n| *n > 0),
                 repeat: &a.repeat,
@@ -499,10 +507,6 @@ fn schedule(a: &Args) -> Result<Step> {
             },
             chrono::Local::now(),
         )?),
-        "list" => Step::List,
-        "remove" => Step::Remove(a.id.need("id")?),
-        "met" => Step::Met,
-        other => anyhow::bail!("Действия {other} нет. Есть add, list, remove и met"),
     })
 }
 
@@ -564,7 +568,7 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
             text: a.text,
         },
         "move_path" => Tool::Move { from: path(&a.from)?, to: path(&a.to)? },
-        "delete_path" => Tool::Delete { path: path(&a.path)? },
+        "delete_path" => Tool::Delete { path: path(&a.path)?, forever: a.forever },
         UNDO => Tool::Undo { task: 0, about: String::new(), files: String::new() },
         PHONE => Tool::Hand { path: path(&a.path)? },
         "remember" => Tool::Remember { note: a.note },
@@ -696,7 +700,7 @@ impl Tool {
             | Self::Edit { path, .. }
             | Self::List { path, .. }
             | Self::Hand { path }
-            | Self::Delete { path } => policy::inner(path),
+            | Self::Delete { path, .. } => policy::inner(path),
             Self::Move { from, to } => policy::inner(from) || policy::inner(to),
             Self::Foreign(deed) => deed.pries(),
             _ => false,
@@ -711,7 +715,7 @@ impl Tool {
             | Self::Edit { path, .. }
             | Self::List { path, .. }
             | Self::Hand { path }
-            | Self::Delete { path } => closed(path),
+            | Self::Delete { path, .. } => closed(path),
             Self::Move { from, to } => closed(from) || closed(to),
             Self::Foreign(deed) => deed.logins(),
             _ => false,
@@ -732,7 +736,10 @@ impl Tool {
             Self::Learn(_) => {
                 Risk::Danger("По этому тексту помощник будет работать и в других чатах. Прочитайте его")
             }
-            Self::Write { path, .. } | Self::Edit { path, .. } | Self::Delete { path } => {
+            Self::Delete { path, forever: true } if places.write(path) == Risk::Ask => {
+                Risk::Danger("Сотрёт мимо корзины, вернуть потом не выйдет")
+            }
+            Self::Write { path, .. } | Self::Edit { path, .. } | Self::Delete { path, .. } => {
                 places.write(path)
             }
             Self::Move { from, to } => match (places.write(from), places.write(to)) {
@@ -782,7 +789,8 @@ impl Tool {
                 (name, text) => format!("Ищу «{text}» в файлах «{name}» в {}", short(path)),
             },
             Self::Move { from, to } => format!("Перемещаю {} → {}", short(from), short(to)),
-            Self::Delete { path } => format!("Удаляю в корзину {}", short(path)),
+            Self::Delete { path, forever: false } => format!("Удаляю в корзину {}", short(path)),
+            Self::Delete { path, .. } => format!("Удаляю насовсем {}", short(path)),
             Self::Undo { about, .. } => format!("Возвращаю, как было до просьбы «{about}»"),
             Self::Hand { path } => format!("Отправляю на телефон {}", short(path)),
             Self::Remember { note } => format!("Запоминаю: {}", crate::text::clip(note, 80)),
@@ -791,7 +799,8 @@ impl Tool {
             Self::Schedule(step) => match step {
                 Step::Add(order) => {
                     let when = order.when(chrono::Local::now());
-                    format!("Записываю в расписание: {when}, {}", crate::text::clip(&order.what, 80))
+                    let then = order.power().map(|then| format!(", потом {}", then.text())).unwrap_or_default();
+                    format!("Записываю в расписание: {when}, {}{then}", crate::text::clip(&order.what, 80))
                 }
                 Step::Remove(id) => format!("Убираю из расписания дело {id}"),
                 Step::List => "Смотрю расписание".into(),
@@ -842,13 +851,13 @@ impl Tool {
             Self::Read { path, .. }
             | Self::List { path, .. }
             | Self::Hand { path }
-            | Self::Delete { path } => path.display().to_string(),
+            | Self::Delete { path, .. } => path.display().to_string(),
             Self::Move { from, to } => format!("{}\n→ {}", from.display(), to.display()),
             Self::Undo { files, .. } => files.clone(),
             Self::Learn(lesson) => lesson::shown(&lesson.recipe),
             Self::Remember { note } => note.clone(),
             Self::Schedule(Step::Add(order)) => {
-                let then = order.then.map(|then| format!("\nПотом {}", then.text())).unwrap_or_default();
+                let then = order.power().map(|then| format!("\nПотом {}", then.text())).unwrap_or_default();
                 format!("{}\n\nКогда: {}{then}", order.what, order.when(chrono::Local::now()))
             }
             Self::Schedule(_) => String::new(),
@@ -879,7 +888,8 @@ impl Tool {
             Self::Edit { path, old, new, all } => files::edit(path, old, new, *all, trail),
             Self::List { path, find, text } => files::list(path, find, text, cancel),
             Self::Move { from, to } => files::relocate(from, to, trail),
-            Self::Delete { path } => files::delete(path, trail),
+            Self::Delete { path, forever: true } => files::erase(path, trail),
+            Self::Delete { path, .. } => files::delete(path, trail),
             Self::Remember { note } => {
                 crate::storage::remember(memory, note)?;
                 Ok(Output::done("Записано в память".into()))
@@ -1112,6 +1122,36 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_is_made_by_one_word() {
+        let add = |args: Value| match get(SCHEDULE, args) {
+            Ok(Tool::Schedule(Step::Add(order))) => order,
+            other => panic!("{other:?}"),
+        };
+        let tea = add(json!({"do":"remind","what":"чай","in_minutes":5}));
+        assert!(tea.remind && tea.then.is_none());
+        let news = json!({"what":"новости","at":"09:00","repeat":"daily"});
+        let with = |more: Value| {
+            let mut args = news.clone();
+            args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            add(args)
+        };
+        let task = with(json!({"do":"task"}));
+        assert!(!task.remind);
+        assert_eq!(with(json!({"do":"add","kind":"task"})), task, "так писали раньше");
+        assert_eq!(with(json!({"do":"task","kind":"remind"})), task);
+        assert_eq!(get(SCHEDULE, json!({"do":"met"})).unwrap(), Tool::Schedule(Step::Met));
+        let wrong = get(SCHEDULE, json!({"do":"buy","what":"чай","in_minutes":5})).unwrap_err();
+        assert!(wrong.to_string().contains("Есть remind, task"), "{wrong}");
+
+        let off = |args: Value| Tool::Schedule(Step::Add(add(args)));
+        let game = off(json!({"do":"check","what":"скачалась ли игра","then":"shutdown"}));
+        assert!(game.title().ends_with("скачалась ли игра, потом выключить компьютер"), "{}", game.title());
+        assert_eq!(game.risk(&Places::new("", "")), Risk::Ask);
+        let bare = off(json!({"do":"remind","in_minutes":60,"then":"shutdown"}));
+        assert_eq!(bare.title().matches("выключить").count(), 1, "{}", bare.title());
+    }
+
+    #[test]
     fn a_video_is_played_by_one_call() {
         let play = |args: Value| get("play_video", args);
         let song = Tool::Play { query: "кино группа крови".into(), latest: false };
@@ -1226,6 +1266,8 @@ mod tests {
         };
         assert_eq!(risk("read_file", json!({"path":"a.txt"})), Risk::Free);
         assert_eq!(risk("write_file", json!({"path":"a.txt","content":""})), Risk::Ask);
+        assert_eq!(risk("delete_path", json!({"path":"a.txt"})), Risk::Ask);
+        assert!(matches!(risk("delete_path", json!({"path":"a.txt","forever":true})), Risk::Danger(why) if why.contains("мимо корзины")));
         assert_eq!(risk("look", json!({"window_id":1})), Risk::Free);
         assert_eq!(risk("web_search", json!({"query":"погода"})), Risk::Free);
         assert_eq!(risk("use_skill", json!({"name":"pdf"})), Risk::Free);

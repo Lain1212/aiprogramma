@@ -191,6 +191,8 @@ pub struct Outlook {
     pub files: Files,
     /// Прежнее содержимое не сохранилось.
     pub lost: Vec<PathBuf>,
+    /// Стёрто мимо корзины, как и просили.
+    pub erased: Vec<PathBuf>,
     /// Что-то уже возвращали.
     pub done: bool,
 }
@@ -257,17 +259,30 @@ impl Journal {
         })
     }
 
+    /// Последняя задача, в которой что-то стёрли насовсем.
+    pub fn erased(&self, chat: &str) -> Option<i64> {
+        let forever = |step: &Step| matches!(&step.deed, Deed::Gone { old: Old::Lost, .. });
+        self.with(chat, |tasks| {
+            tasks.iter().rev().find(|(_, task)| task.steps.iter().any(forever)).map(|(id, _)| *id)
+        })
+    }
+
     pub fn outlook(&self, chat: &str, task: i64) -> Option<Outlook> {
         self.with(chat, |tasks| {
             let task = tasks.get(&task)?;
             let mut files = Files::new();
             let waiting = task.steps.iter().rev().filter(|step| step.waits());
             waiting.for_each(|step| settle(&mut files, step));
-            let lost = task.steps.iter().filter(|step| *step.old() == Old::Lost);
+            let lost = |gone: bool| -> Vec<_> {
+                let steps = task.steps.iter().filter(|step| *step.old() == Old::Lost);
+                let steps = steps.filter(|step| matches!(step.deed, Deed::Gone { .. }) == gone);
+                steps.map(|step| step.home().to_owned()).collect()
+            };
             Some(Outlook {
                 about: task.about.clone(),
                 files,
-                lost: lost.map(|step| step.home().to_owned()).collect(),
+                lost: lost(false),
+                erased: lost(true),
                 done: task.steps.iter().any(|step| step.back),
             })
         })
@@ -337,6 +352,8 @@ pub enum Change<'a> {
     Move(&'a Path, &'a Path),
     /// Отправить в корзину.
     Delete(&'a Path),
+    /// Стереть мимо корзины. Копия не нужна: просили, чтобы не осталось ничего.
+    Erase(&'a Path),
 }
 
 /// Куда записывает правки одна задача. Пустой ничего не записывает.
@@ -364,6 +381,9 @@ impl Trail {
             let _ = fs::remove_file(place.copy(step.id));
             return Err(e);
         }
+        if let Change::Erase(path) = change {
+            place.purge(path);
+        }
         Ok(*step.old() != Old::Lost)
     }
 }
@@ -385,6 +405,20 @@ impl Place {
         self.journal.with(&self.chat, |tasks| tasks.entry(self.task).or_default().apply(line));
         self.journal.renew();
         Ok(())
+    }
+
+    /// Убирает прежние копии стёртого насовсем, иначе «верни как было» достало бы их.
+    fn purge(&self, path: &Path) {
+        let copied = |step: &&Step| matches!(step.old(), Old::Copy(_)) && step.home().starts_with(path);
+        let stale: Vec<_> = self.journal.with(&self.chat, |tasks| {
+            let steps = tasks.iter().flat_map(|(task, own)| own.steps.iter().map(move |step| (*task, step)));
+            steps.filter(|(_, step)| copied(step)).map(|(task, step)| (task, step.id)).collect()
+        });
+        for (task, id) in stale {
+            let place = Self { task, ..self.clone() };
+            let _ = place.write(Line::Void(id));
+            let _ = fs::remove_file(place.copy(id));
+        }
     }
 
     fn note(&self, change: Change) -> Result<Step> {
@@ -431,6 +465,10 @@ impl Place {
                 let at = chrono::Utc::now().timestamp();
                 let old = copied.map_or(Old::Bin, Old::Copy);
                 (Deed::Gone { path: path.to_owned(), old, at }, Vec::new())
+            }
+            Change::Erase(path) => {
+                let at = chrono::Utc::now().timestamp();
+                (Deed::Gone { path: path.to_owned(), old: Old::Lost, at }, Vec::new())
             }
         };
         let step = Step { id, deed, dirs, back: false };

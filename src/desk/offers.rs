@@ -88,6 +88,9 @@ impl Desk {
         if !outlook.lost.is_empty() {
             note.push(format!("Без запасной копии из-за размера: {}", outlook.lost.len()));
         }
+        if !outlook.erased.is_empty() {
+            note.push(format!("Стёрто мимо корзины, не вернуть: {}", outlook.erased.len()));
+        }
         let done = outlook.done && files == 0;
         let offer = Offer { task: task.to_string(), files, done, note: note.join(". "), teach };
         (files > 0 || done || teach || !offer.note.is_empty()).then_some(offer)

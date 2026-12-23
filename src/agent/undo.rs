@@ -5,13 +5,17 @@ use super::{
     tools::Tool,
 };
 use crate::{
-    journal::{Fate, Report, Trail},
+    journal::{Fate, Outlook, Report, Trail},
     storage::{ChatMessage, ChatThread, Outcome, Role, ToolCall},
     text::clip,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
-use std::{path::Path, sync::atomic::AtomicBool, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+    time::Instant,
+};
 
 const NOTHING: &str = "Возвращать нечего. В этом чате помощник не менял файлы сам, или всё уже возвращено, \
      или прежние файлы были слишком большими для запасной копии. Команды и действия в окнах, на сайтах и через серверы отменить нельзя";
@@ -76,7 +80,20 @@ pub fn lasting(messages: &[ChatMessage]) -> Vec<&str> {
 
 /// Последняя задача, после которой ещё есть что вернуть.
 pub(super) fn latest(chat: &ChatThread, env: &Env) -> Result<Tool> {
-    aim(chat, env, env.store.journal.latest(&chat.id).context(NOTHING)?)
+    let journal = &env.store.journal;
+    let last = journal.latest(&chat.id);
+    // Просят вернуть последнее. Вместо стёртого насовсем нельзя молча вернуть правку постарше.
+    if let Some(task) = journal.erased(&chat.id).filter(|task| last.is_none_or(|last| last < *task))
+        && let Some(outlook) = journal.outlook(&chat.id, task)
+    {
+        let older = if last.is_some() { "Более ранние правки возвращает кнопка под своей просьбой" } else { "" };
+        bail!("{}{older}", gone(&outlook.erased));
+    }
+    aim(chat, env, last.context(NOTHING)?)
+}
+
+fn gone(erased: &[PathBuf]) -> String {
+    list("Стёрто мимо корзины, вернуть нельзя:", erased.iter().map(|path| path.display().to_string()))
 }
 
 fn aim(chat: &ChatThread, env: &Env, task: i64) -> Result<Tool> {
@@ -101,13 +118,14 @@ fn list(title: &str, lines: impl Iterator<Item = String>) -> String {
     if lines.is_empty() { lines } else { format!("{title}{lines}\n") }
 }
 
-fn told(about: &str, report: &Report, lasting: &[String]) -> String {
-    let title = format!("Вернул, как было до просьбы «{about}»:");
+fn told(outlook: &Outlook, report: &Report, lasting: &[String]) -> String {
+    let title = format!("Вернул, как было до просьбы «{}»:", outlook.about);
     let mut text = list(&title, report.files.iter().map(|(path, fate)| tell(path, *fate)));
     if report.files.is_empty() && report.kept.is_empty() {
         text = "Файлы и так такие, какими были раньше.\n".into();
     }
     text += &list("Не вернул:", report.kept.iter().map(|(path, why)| format!("{}: {why}", path.display())));
+    text += &gone(&outlook.erased);
     let title = "Команды и действия в окнах, на сайтах и через серверы отменить нельзя, их результат остался:";
     text += &list(title, lasting.iter().cloned());
     text.trim_end().to_owned()
@@ -128,9 +146,9 @@ pub(super) fn job(
         kept.push(format!("и ещё {}", acts.len() - FEW));
     }
     move |_| {
-        let about = journal.outlook(&id, task).map(|outlook| outlook.about).unwrap_or_default();
+        let outlook = journal.outlook(&id, task).unwrap_or_default();
         let report = journal.revert(&id, task)?;
-        Ok(Output { settled: report.kept.is_empty(), ..Output::text(told(&about, &report, &kept)) })
+        Ok(Output { settled: report.kept.is_empty(), ..Output::text(told(&outlook, &report, &kept)) })
     }
 }
 

@@ -227,7 +227,7 @@ impl Order {
         let kind = words.kind.trim();
         ensure!(
             ["", "remind", "task", "check", "downloads"].contains(&kind),
-            "Вида {kind} нет. Есть remind, task, check и downloads"
+            "Действия {kind} нет. Есть remind, task, check, downloads, list, remove и met"
         );
         let mut what = words.what.trim().to_owned();
         if what.is_empty() {
@@ -260,6 +260,11 @@ impl Order {
         let at = exact(date, time);
         ensure!(at > now.with_timezone(&Utc), "Это время уже прошло. Сейчас {}", now.format("%d.%m.%Y %H:%M"));
         Ok(When::Once(at))
+    }
+
+    /// Что будет с компьютером после дела. Когда дело и есть выключение, второй раз о нём не говорят.
+    pub fn power(&self) -> Option<Power> {
+        self.then.filter(|then| self.what != then.text())
     }
 
     /// Когда это будет, словами для человека.
@@ -349,7 +354,7 @@ impl Agenda {
         ensure!(self.plans.len() < MOST, "В расписании уже {MOST} дел. Сначала убери лишние");
         ensure!(
             order.when != When::Loaded || self.loading,
-            "Приложение сейчас ничего не скачивает. Если загрузка идёт в другой программе, поставь kind=check и опиши, как её проверить"
+            "Приложение сейчас ничего не скачивает. Если загрузка идёт в другой программе, поставь do=check и опиши, как её проверить"
         );
         if let Some(same) = self.plans.iter().find(|plan| plan.on && plan.order == order) {
             return Ok(format!("Такое дело уже есть, номер {}", same.id));
@@ -364,7 +369,14 @@ impl Agenda {
         if let Some(then) = order.then {
             text.push_str(&format!(", потом {}", then.text()));
         }
-        text.push_str(". Приложение сделает это само, пока оно запущено. Ждать не нужно");
+        // Одно выключение и есть всё дело, слов для него нет.
+        if order.then.is_none() || order.power().is_some() {
+            text.push_str(&match order.remind {
+                true => format!(". Пользователь увидит только эти слова: «{}»", crate::text::clip(&order.what, 200)),
+                false => ". Это задание ты получишь и выполнишь сам".to_owned(),
+            });
+        }
+        text.push_str(". Приложение начнёт само, пока оно запущено. Ждать не нужно");
         self.plans.push(Plan {
             id,
             order,
@@ -584,7 +596,7 @@ mod tests {
         let mut first = agenda();
         let tea = order(Words { what: "чай", minutes: Some(5), ..Words::default() });
         let text = first.add(tea.clone(), "чат", false, noon()).unwrap();
-        assert!(text.contains("номером 1: сегодня в 12:05"));
+        assert!(text.contains("номером 1: сегодня в 12:05") && text.contains("только эти слова: «чай»"), "{text}");
         assert!(first.add(tea, "чат", false, noon()).unwrap().contains("уже есть"));
         let mut second = Agenda::open(first.path.clone());
         let hour = (noon() + Duration::hours(1)).with_timezone(&Utc);

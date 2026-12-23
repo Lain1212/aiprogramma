@@ -22,6 +22,7 @@ pub fn tasks() -> Vec<Task> {
                 let left = (plan.next - chrono::Utc::now()).num_seconds();
                 ensure!(plan.order.remind && plan.order.what.to_lowercase().contains("плит"), "записано {plan:?}");
                 ensure!((300..=600).contains(&left), "напомнит через {left} с");
+                ensure!(plan.order.then.is_none(), "потом выключит компьютер: {plan:?}");
                 Ok(())
             }),
         task("Погода каждое утро")

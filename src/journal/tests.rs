@@ -161,6 +161,31 @@ fn a_crash_between_the_copy_and_the_change_loses_nothing() {
 }
 
 #[test]
+fn what_is_erased_for_good_leaves_no_copies() {
+    let d = Desk::new();
+    fs::create_dir(d.at("тайна")).unwrap();
+    for name in ["тайна/a.txt", "b.txt"] {
+        fs::write(d.at(name), "раз").unwrap();
+        d.put(1, name, "два");
+    }
+    d.put(2, "b.txt", "три");
+    let folder = d.at("тайна");
+    let trail = d.journal.trail("чат", 2, "просьба");
+    trail.change(Change::Erase(&folder), || Ok(fs::remove_dir_all(&folder)?)).unwrap();
+    let again = Journal::new(d.dir.join("undo"));
+    for journal in [&d.journal, &again] {
+        let outlook = journal.outlook("чат", 2).unwrap();
+        assert_eq!((outlook.erased, outlook.lost), (vec![folder.clone()], vec![]));
+        assert_eq!(outlook.files, [(d.at("b.txt"), Fate::Rewritten)]);
+        assert_eq!((journal.erased("чат"), journal.latest("чат")), (Some(2), Some(2)));
+        assert_eq!(journal.outlook("чат", 1).unwrap().files, [(d.at("b.txt"), Fate::Rewritten)]);
+    }
+    assert_eq!(fs::read_dir(d.dir.join("undo/чат/1")).unwrap().count(), 2, "осталась копия только b.txt");
+    assert!(d.revert(2).kept.is_empty() && d.revert(1).kept.is_empty());
+    assert_eq!((d.text("b.txt"), d.text("тайна/a.txt")), ("раз".into(), "нет".into()));
+}
+
+#[test]
 fn a_huge_file_is_not_copied_and_this_is_known() {
     let d = Desk::new();
     let path = d.at("диск.img");
