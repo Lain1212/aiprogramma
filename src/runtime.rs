@@ -849,6 +849,29 @@ mod tests {
 
     #[test]
     #[ignore = "Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
+    fn real_server_takes_any_foreign_schema() {
+        use crate::mcp::schema::{simplify, tests::nasty};
+        let (mut session, rx, _) = real(8192);
+        let mut ask = |schemas: &[Value], choice: &str| {
+            let tool = |(i, schema): (usize, &Value)| json!({"type":"function","function":{"name":format!("server__tool_{i}"),"description":"Сделать","parameters":schema}});
+            let mut body = body("Вызывай инструменты.", "Вызови любой инструмент");
+            body["tools"] = schemas.iter().enumerate().map(tool).collect();
+            body["tool_choice"] = json!(choice);
+            body["max_tokens"] = json!(24);
+            session.ask(body).unwrap();
+            done(&rx).1
+        };
+        let refused: Vec<_> = nasty().iter().filter_map(|raw| ask(std::slice::from_ref(raw), "required").err()).collect();
+        println!("без упрощения отклонено {} из {}: {refused:?}", refused.len(), nasty().len());
+        assert!(!refused.is_empty(), "упрощать больше незачем");
+        let simple: Vec<_> = nasty().iter().map(simplify).collect();
+        for choice in ["auto", "required"] {
+            ask(&simple, choice).unwrap_or_else(|e| panic!("{choice}: {e:?}"));
+        }
+    }
+
+    #[test]
+    #[ignore = "Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
     fn real_server_remembers_instructions_after_a_restart() {
         let system = format!("Проверка {}. {}", uuid::Uuid::new_v4(), "Отвечай кратко. ".repeat(400));
         for restarted in [false, true] {

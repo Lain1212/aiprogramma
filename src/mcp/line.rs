@@ -43,7 +43,6 @@ impl Found {
     fn added(&mut self, words: &[String]) {
         let mut rest = words;
         while let [word, next @ ..] = rest {
-            rest = next;
             let many = |sign: char| next.iter().map_while(|word| pair(word, sign)).collect::<Vec<_>>();
             let taken = match word.as_str() {
                 "--" => {

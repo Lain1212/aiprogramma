@@ -81,4 +81,7 @@ jobs:
 
       - name: Real search and a real plugin
         if: always()
-        run: cargo test --locked --features preview -- live_search live_plugin --ignored --nocapture
+        shell: bash
+        run: |
+          cargo test --locked --features preview -- live_search live_plugin --ignored --nocapture
+          cargo test --locked --features preview -- live_mcp --ignored --nocapture

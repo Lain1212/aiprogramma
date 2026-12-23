@@ -16,6 +16,8 @@ pub const KEY: &str = "sk-very-secret";
 pub struct Fake {
     pub modern: bool,
     pub calls: usize,
+    /// Сколько ещё инструментов показать, чтобы проверить большой сервер.
+    pub extra: usize,
     /// Что сделал клиент: познакомился, ответил на проверку связи, отменил вызов.
     pub log: Vec<String>,
     grown: bool,
@@ -69,6 +71,7 @@ impl Fake {
             "tools/list" if params["cursor"] == "2" => {
                 let mut tools = vec![tool("grow", json!({})), tool("die", json!({})), tool("slow", json!({}))];
                 tools.extend(self.grown.then(|| tool("added", json!({}))));
+                tools.extend((0..self.extra).map(|i| tool(&format!("extra_{i}"), json!({}))));
                 vec![done(json!({"tools":tools}))]
             }
             "tools/list" => {
