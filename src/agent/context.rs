@@ -1,5 +1,6 @@
 use super::recap::{line, recap, steps};
 use crate::storage::{Aside, ChatMessage, ChatThread, Planned, Role, Window};
+use chrono::NaiveDate;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -9,12 +10,18 @@ const FRESH: usize = 3;
 const PICTURES: usize = 4;
 const SEEN: &str = "[Пользователь приложил картинку, ты её уже видишь. Инструменты для неё не нужны.]";
 
-fn today(message: &ChatMessage) -> String {
-    let day = message.created_at.with_timezone(&chrono::Local).date_naive();
+/// Когда пришло сообщение. Берётся из него самого, поэтому уже прочитанное моделью не меняется.
+/// День называется один раз, дальше хватает часов.
+fn moment(message: &ChatMessage, told: &mut Option<NaiveDate>) -> String {
+    let at = message.created_at.with_timezone(&chrono::Local);
+    let (day, time) = (at.date_naive(), at.format("%H:%M"));
+    if told.replace(day) == Some(day) {
+        return format!("[Время {time}]");
+    }
     const NAMES: [&str; 7] =
         ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"];
     let name = NAMES[chrono::Datelike::weekday(&day).num_days_from_monday() as usize];
-    format!("[Сегодня {}, {name}]", day.format("%d.%m.%Y"))
+    format!("[Сегодня {}, {name}, {time}]", day.format("%d.%m.%Y"))
 }
 
 const ADDED: &str = "[Пользователь дописал это, пока ты работал. Учти и продолжай с того места, где остановился. Сделанное не повторяй.]";
@@ -142,7 +149,7 @@ impl Window {
             }
         };
         let mut known = HashSet::new();
-        let mut date = String::new();
+        let mut day = None;
         for (i, m) in all.iter().enumerate().skip(self.start) {
             let folded = i > current && i < self.steps && m.role != Role::User;
             if folded || m.aside.is_some() {
@@ -171,11 +178,7 @@ impl Window {
                         text.push_str(&recap(all, self, (longest / 3 * 2).max(2_000)));
                     }
                     text.push_str(&m.hint);
-                    let day = today(m);
-                    if day != date {
-                        text = format!("{day}\n\n{text}");
-                        date = day;
-                    }
+                    text = format!("{}\n\n{text}", moment(m, &mut day));
                     let images: Vec<_> = m
                         .images
                         .iter()
@@ -502,20 +505,23 @@ mod tests {
     }
 
     #[test]
-    fn date_is_told_once_a_day() {
+    fn the_day_is_told_once_and_the_time_every_time() {
         let mut chat = ChatThread::blank();
         for text in ["a", "b", "c"] {
             chat.push(user(text));
             chat.push(answer("ответ"));
         }
-        let at = |s: &str| s.parse::<chrono::DateTime<chrono::Utc>>().unwrap();
-        chat.messages[0].created_at = at("2026-12-22T12:00:00Z");
-        chat.messages[2].created_at = at("2026-12-22T12:05:00Z");
-        chat.messages[4].created_at = at("2026-12-23T12:00:00Z");
+        let at = |s: &str| {
+            let naive = chrono::NaiveDateTime::parse_from_str(s, "%d.%m.%Y %H:%M").unwrap();
+            naive.and_local_timezone(chrono::Local).unwrap().with_timezone(&chrono::Utc)
+        };
+        chat.messages[0].created_at = at("22.12.2026 12:00");
+        chat.messages[2].created_at = at("22.12.2026 18:05");
+        chat.messages[4].created_at = at("23.12.2026 09:30");
         let out = show(&chat, chat.window);
-        assert_eq!(out[0]["content"], "[Сегодня 22.12.2026, вторник]\n\na");
-        assert_eq!(out[2]["content"], "b");
-        assert_eq!(out[4]["content"], "[Сегодня 23.12.2026, среда]\n\nc");
+        assert_eq!(out[0]["content"], "[Сегодня 22.12.2026, вторник, 12:00]\n\na");
+        assert_eq!(out[2]["content"], "[Время 18:05]\n\nb");
+        assert_eq!(out[4]["content"], "[Сегодня 23.12.2026, среда, 09:30]\n\nc");
     }
 
     #[test]
