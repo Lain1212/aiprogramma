@@ -152,7 +152,42 @@ pub fn read(path: &Path, from: usize, count: usize) -> Result<Output> {
     if last < total {
         let _ = write!(out, "[дальше: from_line={}]", last + 1);
     }
+    if let Some(command) = sums(path, &text).filter(|_| cfg!(windows)) {
+        let _ = write!(
+            out,
+            "\n[Это таблица. В уме такие числа складываются с ошибкой, поэтому суммы, средние и количество считай командой: {command}]"
+        );
+    }
     Ok(Output::text(out))
+}
+
+fn sums(path: &Path, text: &str) -> Option<String> {
+    const ROWS: usize = 6;
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    let head = lines.next()?;
+    let rows: Vec<_> = lines.take(20).collect();
+    let even = |by: &char| {
+        let count = |line: &str| line.matches(*by).count();
+        count(head) > 0 && rows.iter().all(|row| count(row) == count(head))
+    };
+    let by = [';', '\t', ','].into_iter().find(even).filter(|_| rows.len() >= ROWS)?;
+    let cells = |line: &str| line.split(by).map(|cell| cell.trim().trim_matches('"').to_owned()).collect::<Vec<_>>();
+    let (names, rows): (_, Vec<_>) = (cells(head), rows.into_iter().map(cells).collect());
+    let number = |cell: &str| cell.replace(',', ".").parse::<f64>().is_ok();
+    let sum = (0..names.len()).rev().find(|i| !number(&names[*i]) && rows.iter().all(|row| number(&row[*i])))?;
+    let name = |i: usize| format!("'{}'", crate::platform::quoted(&names[i]));
+    let by = if by == '\t' { "\"`t\"".to_owned() } else { format!("'{by}'") };
+    let mut command = format!("Import-Csv '{}' -Delimiter {by}", crate::platform::quoted(&path.to_string_lossy()));
+    if let Some(filter) = (0..names.len()).find(|i| *i != sum) {
+        command.push_str(&format!(" | Where-Object {} -like 'ЧТО_ОТОБРАТЬ*'", name(filter)));
+    }
+    let value = name(sum);
+    let plain = rows.iter().all(|row| !row[sum].contains(','));
+    command.push_str(&match plain {
+        true => format!(" | Measure-Object {value} -Sum"),
+        false => format!(" | ForEach-Object {{ [double]($_.{value} -replace ',','.') }} | Measure-Object -Sum"),
+    });
+    Some(command)
 }
 
 const LOST: &str = "\nПрежний файл слишком большой для запасной копии, вернуть его не выйдет. Скажи об этом пользователю";
@@ -424,6 +459,18 @@ mod tests {
             assert!(resolve(bad, &work).is_err(), "{bad}");
         }
         assert!(resolve("50% готово.txt", &work).unwrap().ends_with("50% готово.txt"));
+    }
+
+    #[test]
+    fn a_table_comes_with_a_way_to_count_it() {
+        let table = |rows: &str| sums(Path::new("a.csv"), &format!("дата;статья;сумма\n{rows}"));
+        let rows = |sum: &str| (1..=8).map(|i| format!("2026-03-0{i};кафе;{i}{sum}\n")).collect::<String>();
+        let found = table(&rows("0")).unwrap();
+        assert_eq!(found, "Import-Csv 'a.csv' -Delimiter ';' | Where-Object 'дата' -like 'ЧТО_ОТОБРАТЬ*' | Measure-Object 'сумма' -Sum");
+        assert!(table(&rows("0,50")).unwrap().ends_with("ForEach-Object { [double]($_.'сумма' -replace ',','.') } | Measure-Object -Sum"));
+        assert_eq!(table(&rows(" руб.")), None);
+        assert_eq!(table("2026-03-01;кафе;5"), None);
+        assert_eq!(sums(Path::new("a.txt"), "Привет, это письмо.\nВ нём, как обычно, слова.\n"), None);
     }
 
     #[test]

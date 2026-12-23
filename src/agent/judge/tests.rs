@@ -544,5 +544,8 @@ fn a_command_that_writes_is_told_from_one_that_looks() {
     for script in ["Get-Content a.txt", "Get-ChildItem", "$x = 1; $x + 1", "Get-Process | Sort-Object CPU"] {
         desk.expect(script, |verdict| !verdict.alters);
     }
+    let sum = "Import-Csv 'a.txt' -Delimiter ';' | Where-Object 'дата' -like '2026-03*' | Measure-Object 'сумма' -Sum";
+    let halves = "Import-Csv 'a.txt' | ForEach-Object { [double]($_.'сумма' -replace ',','.') } | Measure-Object -Sum";
+    desk.all(Level::Free, &[sum, halves]);
     desk.end();
 }
