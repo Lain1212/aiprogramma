@@ -230,7 +230,7 @@ impl App {
         });
         follow(ui);
         if let Some(act) = act {
-            self.act(hub, ui.ctx(), act);
+            self.act(hub, act);
         }
     }
 
@@ -306,7 +306,7 @@ impl App {
         Popup::menu(&more).id(id).show(|ui| menu(ui, chat, &hub.desk.projects, act));
     }
 
-    pub(super) fn act(&mut self, hub: &mut Hub, ctx: &egui::Context, act: Act) {
+    pub(super) fn act(&mut self, hub: &mut Hub, act: Act) {
         match act {
             Act::Open(id) if id == hub.desk.current.id => self.page = Page::Chat,
             Act::Open(id) => {

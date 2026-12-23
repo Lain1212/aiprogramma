@@ -43,7 +43,7 @@ impl App {
                 });
             });
         if let Some(act) = act {
-            self.act(hub, ctx, act);
+            self.act(hub, act);
         }
     }
 }

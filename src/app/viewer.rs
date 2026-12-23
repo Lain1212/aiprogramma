@@ -120,7 +120,7 @@ impl Viewer {
     }
 
     /// Возвращает true, если нажали мимо картинки.
-    fn picture(&mut self, hub: &Hub, ui: &Ui, room: Rect, response: &Response, scale: f32) -> bool {
+    fn picture(&mut self, ui: &Ui, room: Rect, response: &Response, scale: f32) -> bool {
         let Some((_, texture)) = &self.shown else { return true };
         let size = texture.size_vec2();
         let free = (room.size() - vec2(130., 120.)).max(vec2(80., 80.));

@@ -105,7 +105,7 @@ impl App {
                     if row > 0 {
                         ui.separator();
                     }
-                    self.offered(ui, index, &mut act);
+                    self.offered(hub, ui, index, &mut act);
                 }
             });
         }
@@ -149,7 +149,7 @@ impl App {
         });
     }
 
-    fn offered(&mut self, ui: &mut Ui, index: usize, act: &mut Option<Act>) {
+    fn offered(&self, hub: &Hub, ui: &mut Ui, index: usize, act: &mut Option<Act>) {
         let offer = &CATALOG[index];
         entry(
             ui,
@@ -200,6 +200,7 @@ impl App {
                 None => {
                     let add = theme::second(ui, "Добавить").clicked() || enter;
                     if add && !self.link.trim().is_empty() {
+                        hub.notice = None;
                         match Order::link(&self.link) {
                             Ok(order) => {
                                 hub.install_plugin(order, None);
@@ -253,4 +254,56 @@ impl App {
             }
         }
     }
+}
+
+fn options(ui: &mut Ui, index: usize, plugin: &Plugin, act: &mut Option<Act>) {
+    ui.spacing_mut().item_spacing.y = 1.;
+    for (mark, name, choice) in [
+        (icon::ARROW_CLOCKWISE, "Скачать заново", Act::Update(index)),
+        (icon::FOLDER_OPEN, "Открыть папку", Act::Folder(index)),
+        (icon::GITHUB_LOGO, "Страница на GitHub", Act::Page(plugin.source.clone())),
+    ] {
+        if theme::item(ui, mark, name, "", false) {
+            *act = Some(choice);
+            ui.close();
+        }
+    }
+    if theme::danger(ui, icon::TRASH, "Удалить") {
+        *act = Some(Act::Remove(index));
+        ui.close();
+    }
+}
+
+fn skills(ui: &mut Ui, index: usize, plugin: &mut Plugin, act: &mut Option<Act>) {
+    let on = plugin.skills.iter().filter(|skill| skill.on).count();
+    let title = match plugin.skills.len() {
+        1 => "Навык".to_owned(),
+        all => format!("Навыки: включено {on} из {all}"),
+    };
+    let several = plugin.skills.len() > 1;
+    let header = |ui: &mut Ui| theme::caption(ui, theme::weak(title));
+    let name = format!("skills {}", plugin.id);
+    ui.add_space(2.);
+    theme::unfold(ui, &name, false, header, |ui| {
+        ui.spacing_mut().item_spacing.y = 10.;
+        ui.add_space(4.);
+        for skill in &mut plugin.skills {
+            let about = crate::text::clip(&skill.about, 160);
+            if several {
+                if theme::switch(ui, &mut skill.on, &skill.name, &about) {
+                    *act = Some(Act::Save(index));
+                }
+            } else {
+                ui.horizontal(|ui| {
+                    if ui.link(format!("/{}", skill.name)).clicked() {
+                        *act = Some(Act::Try(skill.name.clone()));
+                    }
+                    ui.add(egui::Label::new(theme::weak(&about)).truncate());
+                });
+            }
+        }
+        if several && on > 12 {
+            ui.label(theme::weak("Чем больше навыков включено, тем дольше модель читает их перед работой."));
+        }
+    });
 }

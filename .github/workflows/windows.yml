@@ -8,7 +8,11 @@ on:
       - src/agent/**
       - src/browser/**
       - src/computer/**
-      - src/app/phone.rs
+      - src/app.rs
+      - src/life.rs
+      - src/front.rs
+      - src/hub/**
+      - src/presence/**
       - src/voice/**
       - src/download.rs
       - src/update.rs
@@ -96,7 +100,7 @@ jobs:
           [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
           ./front.ps1
           # Программа оконная, сам PowerShell её не ждёт.
-          $test = Start-Process ./tests.exe 'native_notepad_saves_a_file native_windows_are_arranged_by_name native_screen_is_a_picture native_minimised_window_gets_frames --ignored --nocapture --test-threads 1' -NoNewWindow -PassThru
+          $test = Start-Process ./tests.exe 'native_notepad_saves_a_file native_windows_are_arranged_by_name native_screen_is_a_picture --ignored --nocapture --test-threads 1' -NoNewWindow -PassThru
           $null = $test.Handle
           $test.WaitForExit()
           if ($test.ExitCode -ne 0) { throw 'Failed' }
@@ -107,6 +111,31 @@ jobs:
         with:
           name: notepad
           path: screen-*.png
+
+  window:
+    needs: build
+    if: ${{ !inputs.only || contains(inputs.only, 'window') }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Get the test program
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tests
+
+      - name: Close the window, bring it back, answer near the clock
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+          # Видеокарты на сервере нет, окно рисует процессор.
+          curl.exe -sSfL -o mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/26.3.2/mesa3d-26.3.2-release-msvc.7z
+          if ((Get-FileHash mesa.7z).Hash -ne 'C84F03AB5732298821E9D72C9D459F5301A1F1A98CE9A195F0E5FABFC8056D08') { throw 'Другой драйвер' }
+          7z e mesa.7z x64/opengl32.dll x64/libgallium_wgl.dll | Out-Null
+          $env:GALLIUM_DRIVER = 'llvmpipe'
+          $test = Start-Process ./tests.exe 'native_window_closes native_icon_near --ignored --nocapture --test-threads 1' -NoNewWindow -PassThru
+          $null = $test.Handle
+          $test.WaitForExit()
+          if ($test.ExitCode -ne 0) { throw 'Failed' }
 
   update:
     needs: build
