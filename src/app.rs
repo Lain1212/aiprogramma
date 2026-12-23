@@ -87,21 +87,27 @@ fn dress(ctx: &egui::Context, settings: &AppSettings) {
     ctx.set_zoom_factor(settings.zoom as f32 / 100.);
 }
 
+/// Просьбы приходят из других потоков, а в это время может рисоваться строка. Поэтому окно названо явно.
 struct Shown(egui::Context);
+
+impl Shown {
+    fn tell(&self, command: egui::ViewportCommand) {
+        self.0.send_viewport_cmd_to(egui::ViewportId::ROOT, command);
+    }
+}
 
 impl Screen for Shown {
     fn repaint(&self) {
-        self.0.request_repaint();
+        self.0.request_repaint_of(egui::ViewportId::ROOT);
     }
 
     fn close(&self) {
-        self.0.send_viewport_cmd(egui::ViewportCommand::Close);
+        self.tell(egui::ViewportCommand::Close);
     }
 
     fn flash(&self) {
-        if !self.0.input(|i| i.focused) {
-            let kind = egui::UserAttentionType::Informational;
-            self.0.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(kind));
+        if !self.0.input_for(egui::ViewportId::ROOT, |i| i.focused) {
+            self.tell(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
         }
     }
 }

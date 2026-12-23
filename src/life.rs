@@ -116,6 +116,15 @@ mod tests {
         unsafe { PostMessageW(find(presence::TITLE), WM_CLOSE, 0, 0) };
     }
 
+    /// Закрывает программу, чем бы ни кончилась проверка: иначе главный поток ждал бы вечно.
+    struct Leave(Front);
+
+    impl Drop for Leave {
+        fn drop(&mut self) {
+            self.0.ask(Wish::Exit);
+        }
+    }
+
     #[test]
     #[ignore = "Нужен рабочий стол и видеодрайвер"]
     fn native_window_closes_and_comes_back() {
@@ -129,6 +138,7 @@ mod tests {
         let worker = hub::work(hub.clone(), true).unwrap();
         let (outside, inside) = (front.clone(), hub.clone());
         let user = thread::spawn(move || {
+            let _leave = Leave(outside.clone());
             presence::call(&data);
             for round in 1..=3 {
                 wait("окно открылось", || outside.opened());
@@ -159,7 +169,6 @@ mod tests {
             assert!(find(presence::TITLE).is_null());
             hub::lock(&inside).expand_line();
             wait("строка стала окном", || !find(presence::TITLE).is_null());
-            outside.ask(Wish::Exit);
         });
         show(&hub, &bell, &front, false).unwrap();
         user.join().unwrap();
