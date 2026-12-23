@@ -14,6 +14,7 @@ import app.localpc.data.broadcast
 import app.localpc.data.wire
 import app.localpc.ui.compareVersions
 import app.localpc.ui.era
+import app.localpc.ui.fit
 import app.localpc.ui.loud
 import app.localpc.ui.qr
 import com.google.zxing.BarcodeFormat
@@ -86,6 +87,13 @@ class WireTest {
         assertEquals(link, qr(frame, stride, width, height))
         assertNull(qr(ByteArray(stride * height), stride, width, height))
         assertNotNull(Invite.parse(link))
+    }
+
+    @Test
+    fun aWideTableShrinksWhileItsWordsStayWhole() {
+        assertEquals(listOf(50, 60), fit(listOf(50, 60), listOf(20, 30), 200))
+        assertEquals(listOf(50, 150), fit(listOf(50, 350), listOf(50, 90), 200))
+        assertEquals(listOf(300, 300), fit(listOf(300, 300), listOf(150, 150), 200))
     }
 
     @Test

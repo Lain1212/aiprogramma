@@ -259,8 +259,7 @@ fun Composer(session: Session, view: View, draft: Draft, focus: FocusRequester, 
                 Touch(Icons.Check, "Готово", tint = shades.onAccent, fill = shades.accent) { recorder.stop() }
             } else {
                 Touch(Icons.Plus, "Добавить картинку", tint = shades.weak) { sheet = "add" }
-                Brainpower(view, Modifier.weight(1f, fill = false)) { sheet = "model" }
-                Spacer(Modifier.weight(1f))
+                Box(Modifier.weight(1f)) { Brainpower(view) { sheet = "model" } }
                 Touch(Icons.Microphone, "Сказать голосом", tint = shades.weak, enabled = view.online && !recognizing, onClick = ::speak)
                 if (busy && draft.empty) {
                     Touch(Icons.StopFill, "Стоп", size = 18.dp, tint = shades.back, fill = shades.text) {
@@ -305,11 +304,11 @@ fun Composer(session: Session, view: View, draft: Draft, focus: FocusRequester, 
 }
 
 @Composable
-private fun Brainpower(view: View, modifier: Modifier, open: () -> Unit) {
+private fun Brainpower(view: View, open: () -> Unit) {
     val model = view.home?.models?.find { it.chosen }
     val mode = view.home?.mode ?: return
     Row(
-        modifier.clip(CircleShape).clickable(onClickLabel = "Модель и режим", onClick = open).padding(horizontal = 10.dp, vertical = 8.dp),
+        Modifier.clip(CircleShape).clickable(onClickLabel = "Модель и режим", onClick = open).padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

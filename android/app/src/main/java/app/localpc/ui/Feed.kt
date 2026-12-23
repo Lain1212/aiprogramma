@@ -21,13 +21,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -254,10 +251,7 @@ private fun Fold(open: Boolean, toggle: () -> Unit, head: @Composable () -> Unit
 /** Полоса слева показывает, что это ход работы, а не ответ. */
 @Composable
 private fun Threaded(content: @Composable () -> Unit) {
-    Row(Modifier.padding(top = 6.dp, bottom = 4.dp).height(IntrinsicSize.Min)) {
-        Box(Modifier.padding(start = 9.dp).width(1.5.dp).fillMaxHeight().background(shades.line))
-        Box(Modifier.padding(start = 16.dp)) { content() }
-    }
+    Box(Modifier.padding(start = 9.dp, top = 6.dp, bottom = 4.dp).rail(shades.line, 1.5.dp).padding(start = 17.5.dp)) { content() }
 }
 
 @Composable
@@ -507,7 +501,7 @@ private fun Question(ask: Ask, session: Session) {
             Glyph(if (danger) Icons.Warning else Icons.Hand, 20.dp, if (danger) shades.bad else shades.accent)
             Text(ask.danger ?: "Разрешить это действие?", style = Type.label, color = if (danger) shades.bad else shades.text)
         }
-        SelectionContainer { Text(ask.title, style = Type.body) }
+        if (ask.words.isNotEmpty()) SelectionContainer { Text(ask.words, style = Type.body) }
         if (ask.place.isNotEmpty()) Text(ask.place, style = Type.small, color = shades.weak)
         if (ask.detail.isNotEmpty()) Paper(ask.detail)
         if (ask.change.isNotEmpty()) Change(ask.change)

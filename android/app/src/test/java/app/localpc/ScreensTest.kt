@@ -1,9 +1,11 @@
 package app.localpc
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import app.localpc.data.Answer
@@ -79,18 +81,26 @@ class ScreensTest {
         compose.setContent { Dressed(view.look) { Root(session, view) } }
         compose.mainClock.advanceTimeBy(700)
         act()
-        compose.mainClock.advanceTimeBy(900)
+        settle()
         captureScreenRoboImage("build/screens/$name.png")
+    }
+
+    /** Нижний лист живёт в своём окне: оно появляется, только когда система передохнёт между кадрами. */
+    private fun settle() = repeat(4) {
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(300)
     }
 
     private fun tap(name: String) {
         compose.onNode(hasContentDescription(name) or hasText(name)).performClick()
-        compose.mainClock.advanceTimeBy(700)
+        settle()
     }
+
+    private fun seen(name: String) = compose.onNodeWithText(name).assertIsDisplayed()
 
     private val talk = arrayOf(
         listOf(User(0, "Какой чай заварить вечером, чтобы потом уснуть?")),
-        listOf(Thoughts("Рассуждения · 4 с", "Вечером лучше без кофеина.")),
+        listOf(Thoughts("Рассуждения · 4 с", "Вечером лучше без кофеина.\n\n> | Чай | Кофеин |\n> |---|---|\n> | Мята | нет |")),
         listOf(
             Answer(
                 """
@@ -132,7 +142,7 @@ class ScreensTest {
     fun answer() = shot("04-answer", view(*talk))
 
     @Test
-    fun answerDark() = shot("05-answer-dark", view(*talk, look = Look.Dark))
+    fun answerDark() = shot("05-answer-dark", view(*talk, look = Look.Dark)) { tap("Рассуждения · 4 с") }
 
     @Test
     fun working() = shot(
@@ -190,10 +200,16 @@ class ScreensTest {
     fun chats() = shot("09-chats", view(*talk)) { tap("Чаты") }
 
     @Test
-    fun powers() = shot("10-powers", view(*talk)) { tap("Быстрая") }
+    fun powers() = shot("10-powers", view(*talk)) {
+        tap("Быстрая")
+        seen("Рассуждать")
+    }
 
     @Test
-    fun attach() = shot("11-attach", view(*talk, look = Look.Dark)) { tap("Добавить картинку") }
+    fun attach() = shot("11-attach", view(*talk, look = Look.Dark)) {
+        tap("Добавить картинку")
+        seen("Экран ПК")
+    }
 
     @Test
     fun lost() = shot(

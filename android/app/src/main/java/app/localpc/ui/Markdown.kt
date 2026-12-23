@@ -5,17 +5,15 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -168,11 +166,8 @@ private fun Piece(block: Block, style: TextStyle) {
             )
         }
         is Block.Listing -> Listing(block)
-        is Block.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
-            Box(Modifier.width(3.dp).fillMaxHeight().clip(CircleShape).background(shades.line))
-            Column(Modifier.padding(start = 13.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                block.blocks.forEach { Piece(it, style.copy(color = shades.weak)) }
-            }
+        is Block.Quote -> Column(Modifier.rail(shades.line, 3.dp).padding(start = 16.dp), Arrangement.spacedBy(10.dp)) {
+            block.blocks.forEach { Piece(it, style.copy(color = shades.weak)) }
         }
         is Block.Points -> Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             block.items.forEachIndexed { index, item ->
@@ -195,7 +190,7 @@ private fun Listing(block: Block.Listing) {
     val shape = RoundedCornerShape(14.dp)
     Column(Modifier.fillMaxWidth().clip(shape).background(shades.side).border(1.dp, shades.line.copy(alpha = .6f), shape)) {
         Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(block.language, Modifier.weight(1f), style = Type.small, color = shades.weak)
+            Text(block.language.ifEmpty { "код" }, Modifier.weight(1f), style = Type.small, color = shades.weak)
             Copier(block.code, "Скопировать код")
         }
         Box(Modifier.horizontalScroll(rememberScrollState())) {
@@ -204,26 +199,29 @@ private fun Listing(block: Block.Listing) {
     }
 }
 
-/** Колонки по ширине текста, строки по самой высокой ячейке. Не влезло в экран — прокручивается вбок. */
+/** Колонки по ширине текста, строки по самой высокой ячейке. Широкая таблица сжимается до экрана, пока целы слова, дальше прокручивается вбок. */
 @Composable
 private fun Grid(table: Block.Table) {
     val shape = RoundedCornerShape(12.dp)
     val columns = table.head.size
     val rows = listOf(table.head) + table.rows
-    Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val room = constraints.maxWidth
         Layout(
             content = {
                 rows.forEachIndexed { row, cells ->
                     repeat(columns) { Cell(cells.getOrNull(it) ?: AnnotatedString(""), row == 0) }
                 }
             },
-            modifier = Modifier.clip(shape).border(1.dp, shades.line, shape),
+            modifier = Modifier.horizontalScroll(rememberScrollState()).clip(shape).border(1.dp, shades.line, shape),
         ) { cells, _ ->
             val widest = 240.dp.roundToPx()
-            val widths = List(columns) { column ->
-                val texts = rows.indices.map { cells[it * columns + column] }
-                texts.maxOf { it.maxIntrinsicWidth(Constraints.Infinity) }.coerceAtMost(widest)
+            val inColumn = List(columns) { column -> rows.indices.map { cells[it * columns + column] } }
+            val natural = inColumn.map { texts -> texts.maxOf { it.maxIntrinsicWidth(Constraints.Infinity) }.coerceAtMost(widest) }
+            val least = inColumn.mapIndexed { column, texts ->
+                texts.maxOf { it.minIntrinsicWidth(Constraints.Infinity) }.coerceAtMost(natural[column])
             }
+            val widths = fit(natural, least, room)
             val heights = rows.indices.map { row ->
                 widths.indices.maxOf { cells[row * columns + it].minIntrinsicHeight(widths[it]) }
             }
@@ -243,6 +241,14 @@ private fun Grid(table: Block.Table) {
             }
         }
     }
+}
+
+/** Делит [room] между колонками: каждой не меньше самого длинного слова, остальное по потребности. */
+internal fun fit(natural: List<Int>, least: List<Int>, room: Int): List<Int> {
+    val spare = room - least.sum()
+    val wish = natural.sum() - least.sum()
+    if (natural.sum() <= room || spare < 0) return natural
+    return natural.zip(least) { full, word -> word + (full - word) * spare / wish }
 }
 
 @Composable

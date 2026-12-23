@@ -118,7 +118,10 @@ data class Ask(
     val more: String? = null,
     val place: String = "",
     val change: List<DiffLine> = emptyList(),
-)
+) {
+    /** Что произойдёт, словами. Пусто, если это та же команда, что и в [detail]. */
+    val words get() = if (detail.startsWith(title)) "" else title
+}
 
 /** Строка правки. Без стороны — пропуск. */
 @Serializable

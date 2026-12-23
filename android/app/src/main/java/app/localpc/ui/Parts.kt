@@ -35,8 +35,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -129,6 +132,12 @@ fun Wide(
 @Composable
 fun Second(text: String, modifier: Modifier = Modifier, icon: ImageVector? = null, enabled: Boolean = true, onClick: () -> Unit) =
     Wide(text, modifier, Color.Transparent, shades.text, shades.line, enabled, icon, onClick)
+
+/** Черта слева от вложенного: цитаты, хода работы. */
+fun Modifier.rail(color: Color, width: Dp) = drawBehind {
+    val x = width.toPx() / 2
+    drawLine(color, Offset(x, x), Offset(x, size.height - x), width.toPx(), StrokeCap.Round)
+}
 
 /** Строка меню или списка. */
 @Composable

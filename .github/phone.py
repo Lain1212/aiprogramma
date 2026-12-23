@@ -48,7 +48,7 @@ def find(pattern, seconds=30):
     while time.time() < until:
         seen = nodes()
         for node in seen:
-            if re.search(pattern, words(node)):
+            if re.search(pattern, words(node), re.M):
                 return node
         time.sleep(0.5)
     shot("failed")
@@ -80,6 +80,14 @@ tap("^Привязать$")
 find("Утро|утро|день|вечер|Чем займёмся")
 shot("2-hello")
 done("привязалось к настоящему серверу")
+
+tap("^Спрашивать$")
+find("Рассуждать")
+time.sleep(1)
+shot("2-model")
+shell("input keyevent KEYCODE_BACK")
+time.sleep(1)
+done("выбор модели открывается")
 
 tap("Сообщение")
 shell("input text privet")

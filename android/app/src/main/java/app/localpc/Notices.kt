@@ -63,7 +63,7 @@ object Notices {
             .build()
 
     fun ask(context: Context, task: Task, ask: Ask) {
-        val text = listOf(ask.title, ask.detail).filter { it.isNotBlank() }.joinToString("\n")
+        val text = listOf(ask.words, ask.detail).filter { it.isNotBlank() }.joinToString("\n")
         val notice = base(context, LOUD, task.chat)
             .setContentTitle(if (ask.danger == null) "Можно?" else "Опасное действие. Можно?")
             .setContentText(ask.title)
