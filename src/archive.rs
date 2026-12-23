@@ -79,6 +79,8 @@ struct Book {
 pub struct Wish {
     pub query: String,
     pub number: Option<usize>,
+    /// Где искать дальше, если в чатах этого нет.
+    pub elsewhere: &'static str,
 }
 
 impl Archive {
@@ -118,7 +120,7 @@ impl Archive {
                 Some(number) if wish.query.trim().is_empty() || book.place(&asker, number).is_some() => {
                     book.read(&asker, number)
                 }
-                _ => book.find(&asker, &wish.query, Utc::now()),
+                _ => book.find(&asker, &wish, Utc::now()),
             }
         }
     }
@@ -241,8 +243,8 @@ impl Book {
         }
     }
 
-    fn find(&mut self, asker: &str, query: &str, now: DateTime<Utc>) -> Result<String> {
-        let letters: Vec<char> = query.chars().collect();
+    fn find(&mut self, asker: &str, wish: &Wish, now: DateTime<Utc>) -> Result<String> {
+        let letters: Vec<char> = wish.query.chars().collect();
         let mut wanted: Vec<Word> = Vec::new();
         for word in stem::tokens(&letters).iter().filter_map(|(_, token)| Word::of(token)) {
             if !wanted.contains(&word) {
@@ -252,7 +254,7 @@ impl Book {
         ensure!(!wanted.is_empty(), "Назови в query словами, о чём был разговор");
         let best = self.rank(asker, &wanted, now);
         if best.is_empty() {
-            return Ok("В прошлых чатах такого не нашлось. Попробуй другие слова или скажи об этом пользователю".into());
+            return Ok(format!("В прошлых чатах такого не нашлось. {}", wish.elsewhere));
         }
         let mut text = format!("{HEAD} Целиком запись покажет search_chats с её number.\n");
         for (id, index, about) in best {

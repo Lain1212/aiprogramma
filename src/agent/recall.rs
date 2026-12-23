@@ -8,11 +8,14 @@ use super::{
 use crate::{
     archive::Wish,
     browser::{Action, Request},
-    storage::{ChatMessage, ChatThread},
+    storage::{ChatMessage, ChatThread, Mode},
 };
 
 const STRANGERS: &str = "Помощник только что читал чужой текст, а теперь хочет заглянуть в ваши прошлые чаты";
 const AWAY: &str = "Этого адреса вы не называли, а помощник помнит записи из ваших прошлых чатов. С адресом могут уйти и они";
+
+const ASK: &str = "Попробуй другие слова или скажи об этом пользователю";
+const FILES: &str = "Заметки и документы пользователя лежат в файлах: слова внутри них ищет list_files с полем text";
 
 /// Команды, которые ходят в сеть и без полного адреса.
 const NETWORK: [&str; 8] =
@@ -21,7 +24,8 @@ const NETWORK: [&str; 8] =
 impl Agent {
     pub(super) fn recall(&mut self, chat: &ChatThread, env: &Env, query: String, number: Option<usize>) {
         let news = self.archive.news(&chat.id, env.others.into_iter().flatten());
-        let job = self.archive.job(&chat.id, news, Wish { query, number });
+        let elsewhere = if env.settings.mode == Mode::Chat { ASK } else { FILES };
+        let job = self.archive.job(&chat.id, news, Wish { query, number, elsewhere });
         self.work(move |_| job().map(Output::text));
     }
 }

@@ -218,7 +218,7 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
             "list_files",
             "Узнать, что лежит в папке, или найти файлы во всех вложенных папках по имени или содержимому. \
              На экране ничего не открывает",
-            json!({"path":s("Папка"),"find":s("Часть имени для поиска"),
+            json!({"path":s("Папка"),"find":s("Часть имени или маска: отчёт, *.pdf"),
                 "text":s("Текст, который есть внутри файла")}),
             &["path"],
         ),
@@ -553,7 +553,7 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
         "run_command" => Tool::Command {
             dir: if a.dir.trim().is_empty() { workspace.to_owned() } else { path(&a.dir)? },
             seconds: a.timeout.get("timeout")?.unwrap_or(120),
-            command: a.command,
+            command: if cfg!(windows) { shell::bare(&a.command).unwrap_or(a.command) } else { a.command },
         },
         "read_file" => Tool::Read {
             path: path(&a.path)?,

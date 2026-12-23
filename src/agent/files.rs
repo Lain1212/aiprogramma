@@ -248,9 +248,21 @@ fn lines_with(path: &Path, bytes: u64, text: &str) -> Option<String> {
     (!found.is_empty()).then(|| found.concat())
 }
 
+/// Подходит ли имя: часть слова или маска вроде «*.tmp».
+fn fits(name: &str, find: &str) -> bool {
+    let parts: Vec<&str> = find.split('*').collect();
+    let [first, middle @ .., last] = &parts[..] else { return name.contains(find) };
+    let Some(mut rest) = name.strip_prefix(first).and_then(|rest| rest.strip_suffix(last)) else { return false };
+    middle.iter().all(|part| {
+        let found = rest.find(part);
+        rest = found.map_or("", |at| &rest[at + part.len()..]);
+        found.is_some()
+    })
+}
+
 pub fn list(path: &Path, find: &str, text: &str, cancel: &AtomicBool) -> Result<Output> {
     ensure!(path.is_dir(), absent("Нет папки", path));
-    let find = find.trim().trim_matches('*').to_lowercase();
+    let find = find.trim().to_lowercase();
     let text = text.trim().to_lowercase();
     let deep = !find.is_empty() || !text.is_empty();
     let (mut rows, mut named) = (Vec::new(), Vec::new());
@@ -279,7 +291,7 @@ pub fn list(path: &Path, find: &str, text: &str, cancel: &AtomicBool) -> Result<
             let shown = shown.strip_prefix(path).unwrap_or(&shown).display().to_string();
             let row = |inside| (!meta.is_dir(), shown, meta.len(), inside);
             match inside {
-                Some(inside) if find.is_empty() || name.to_lowercase().contains(&find) => rows.push(row(inside)),
+                Some(inside) if find.is_empty() || fits(&name.to_lowercase(), &find) => rows.push(row(inside)),
                 None if find.is_empty() && name.to_lowercase().contains(&text) => named.push(row(String::new())),
                 _ => (),
             }
@@ -386,6 +398,19 @@ mod tests {
             assert!(resolve(bad, &work).is_err(), "{bad}");
         }
         assert!(resolve("50% готово.txt", &work).unwrap().ends_with("50% готово.txt"));
+    }
+
+    #[test]
+    fn a_name_is_found_by_a_part_or_a_mask() {
+        for (name, find) in [
+            ("а.tmp", "*.tmp"), ("отчёт за май.docx", "май"), ("отчёт за май.docx", "отчёт*.docx"),
+            ("отчёт за май.docx", "*за*"), ("a.tar.gz", "a*.*.gz"), ("a", "*"),
+        ] {
+            assert!(fits(name, find), "{name} {find}");
+        }
+        for (name, find) in [("tmp-заметки.txt", "*.tmp"), ("а.tmp.txt", "*.tmp"), ("май.txt", "отчёт*"), ("aa", "aa*a")] {
+            assert!(!fits(name, find), "{name} {find}");
+        }
     }
 
     #[test]

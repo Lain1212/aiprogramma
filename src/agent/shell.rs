@@ -119,6 +119,41 @@ impl Running {
     }
 }
 
+/// Команда и так выполняется в PowerShell. Если завернуть её ещё раз, `powershell -Command "…"`, внешний
+/// подставит вместо `$_` пустоту. Возвращает то, что внутри, если кроме обёртки ничего нет.
+pub fn bare(command: &str) -> Option<String> {
+    let (program, mut rest) = command.trim().split_once(char::is_whitespace)?;
+    if !["powershell", "powershell.exe"].contains(&program.to_lowercase().as_str()) {
+        return None;
+    }
+    loop {
+        let (flag, tail) = rest.trim_start().split_once(char::is_whitespace)?;
+        rest = tail.trim();
+        match flag.to_lowercase().as_str() {
+            "-noprofile" | "-nop" | "-nologo" | "-noninteractive" => (),
+            "-command" | "-c" => break,
+            _ => return None,
+        }
+    }
+    let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let inside = rest[1..].strip_suffix(quote)?;
+    let mut script = String::new();
+    let mut chars = inside.chars().peekable();
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied();
+        match (c, next) {
+            ('`', Some('"' | '$' | '`')) | ('\\', Some('"')) if quote == '"' => script.extend(chars.next()),
+            _ if c == quote => {
+                // Кавычка внутри бывает только удвоенной. Одиночная — это конец строки, дальше что-то ещё.
+                chars.next_if_eq(&quote)?;
+                script.push(quote);
+            }
+            _ => script.push(c),
+        }
+    }
+    (!script.trim().is_empty()).then_some(script)
+}
+
 pub fn fits(script: &str, dir: &Path) -> Result<()> {
     ensure!(!script.trim().is_empty(), "Пустая команда");
     ensure!(script.len() < 24_000, "Слишком длинная команда. Сохрани её в файл .ps1");
@@ -245,6 +280,24 @@ const WINDOW: &str = "\n[Программа запущена. Если прос�
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_wrapped_in_powershell_is_unwrapped() {
+        for (whole, inside) in [
+            (r#"powershell -Command "gc a.csv | % { $_.Length }""#, "gc a.csv | % { $_.Length }"),
+            (r#"powershell.exe -NoProfile -c "echo \"раз\" `"два`" ""три"" `$x""#, r#"echo "раз" "два" "три" $x"#),
+            ("powershell -Command 'echo ''раз'' \"$x\"'", "echo 'раз' \"$x\""),
+        ] {
+            assert_eq!(bare(whole).as_deref(), Some(inside), "{whole}");
+        }
+        for other in [
+            "Get-Date", "powershell", "powershell -File a.ps1", r#"powershell -Command "a" ; del "b""#,
+            r#"powershell -ExecutionPolicy Bypass -Command "& .\a.ps1""#, "powershell -Command Get-Date | Out-File a.txt",
+            r#"powershell -Command """#, r#"cmd /c "dir""#,
+        ] {
+            assert_eq!(bare(other), None, "{other}");
+        }
+    }
 
     #[test]
     fn capture_keeps_both_ends_and_strips_colours() {

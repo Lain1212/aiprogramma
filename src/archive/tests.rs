@@ -27,7 +27,7 @@ impl Shelf {
 
     fn ask(&mut self, asker: &str, query: &str, number: Option<usize>) -> Result<String> {
         let news = self.archive.news(asker, self.chats.iter().filter(|chat| chat.id != asker));
-        self.archive.job(asker, news, Wish { query: query.into(), number })()
+        self.archive.job(asker, news, Wish { query: query.into(), number, elsewhere: "" })()
     }
 
     fn read(&mut self, asker: &str, number: usize) -> Result<String> {
