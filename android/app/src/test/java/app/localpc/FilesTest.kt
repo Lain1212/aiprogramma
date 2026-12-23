@@ -27,6 +27,7 @@ import app.localpc.ui.brief
 import app.localpc.ui.ideas
 import app.localpc.ui.parted
 import java.io.File
+import java.time.Duration
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -70,9 +71,13 @@ class Outsider : ContentProvider() {
 
     override fun update(uri: Uri, values: ContentValues?, where: String?, args: Array<out String>?) = 0
 
-    override fun delete(uri: Uri, where: String?, args: Array<out String>?) = 0
+    override fun delete(uri: Uri, where: String?, args: Array<out String>?): Int {
+        erased += uri
+        return 1
+    }
 
     companion object {
+        val erased = mutableListOf<Uri>()
         val BYTES = ByteArray(200_000) { (it % 251).toByte() }
     }
 }
@@ -185,7 +190,7 @@ class FilesTest {
         var (started, halted) = 0 to 0
         var road = CompletableDeferred<Unit>()
         var arrived = false
-        carrier.start("файл", { halted += 1 }) {
+        carrier.start("файл", { if (it == Trip.Waiting) halted += 1 }) {
             started += 1
             road.await()
             arrived = true
@@ -207,6 +212,37 @@ class FilesTest {
         carrier.pause()
         carrier.resume()
         assertFalse(carrier.moving)
+    }
+
+    @Test
+    fun aPauseKeepsThePlaceAndAFailureCleansIt() {
+        Robolectric.buildContentProvider(Outsider::class.java).create("other.app")
+        Outsider.erased.clear()
+        val carrier = Carrier(app.session, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
+        val parcels = Parcels(app.session, Shelf(app), carrier)
+        val place = "content://other.app/place".toUri()
+        // Компьютера нет, поэтому файл ждёт связи, и его застаёт пауза.
+        parcels.save(Parcel("1", "а.pdf", 5), place)
+        val first = parcels.taken.single()
+        assertTrue(first.trip is Trip.Going)
+        carrier.pause()
+        settle()
+        assertEquals(Trip.Waiting, first.trip)
+        carrier.resume()
+        settle()
+        assertTrue(first.trip is Trip.Going)
+        assertEquals("после паузы место на месте", emptyList<Uri>(), Outsider.erased)
+        parcels.close(first)
+        settle()
+        assertEquals("закрыли карточку", listOf(place), Outsider.erased)
+
+        parcels.save(Parcel("2", "б.pdf", 5), place)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(2))
+        val second = parcels.taken.single()
+        assertTrue("${second.trip}", second.trip is Trip.Failed)
+        assertEquals("связь не вернулась", listOf(place, place), Outsider.erased)
+        parcels.close(second)
+        assertEquals("второй раз стирать нечего", 2, Outsider.erased.size)
     }
 
     @Test

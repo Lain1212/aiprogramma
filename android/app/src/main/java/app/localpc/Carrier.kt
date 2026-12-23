@@ -29,7 +29,7 @@ sealed interface Trip {
 
 /** Возит файлы, только пока приложение на экране. Остановленное продолжится, когда оно вернётся. */
 class Carrier(private val session: Session, private val scope: CoroutineScope) {
-    private class Load(val halted: () -> Unit, val work: suspend () -> Unit, var job: Job? = null)
+    private class Load(val turn: (Trip) -> Unit, val work: suspend () -> Unit, var job: Job? = null)
 
     private val loads = LinkedHashMap<Any, Load>()
     private var open = true
@@ -37,15 +37,17 @@ class Carrier(private val session: Session, private val scope: CoroutineScope) {
     var moving by mutableStateOf(false)
         private set
 
-    fun start(key: Any, halted: () -> Unit, work: suspend () -> Unit) {
+    /** [turn] узнаёт, что файл тронулся или остановился на паузу. */
+    fun start(key: Any, turn: (Trip) -> Unit, work: suspend () -> Unit) {
         cancel(key)
-        val load = Load(halted, work)
+        val load = Load(turn, work)
         loads[key] = load
         moving = open
-        if (open) run(key, load) else halted()
+        if (open) run(key, load) else turn(Trip.Waiting)
     }
 
     private fun run(key: Any, load: Load) {
+        load.turn(Trip.Going(0f))
         val job = scope.launch(start = CoroutineStart.LAZY) {
             load.work()
             loads.remove(key, load)
@@ -65,7 +67,7 @@ class Carrier(private val session: Session, private val scope: CoroutineScope) {
         moving = false
         for (load in loads.values) {
             load.job?.cancel()
-            load.halted()
+            load.turn(Trip.Waiting)
         }
     }
 

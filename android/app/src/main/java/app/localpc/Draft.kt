@@ -144,8 +144,7 @@ class Draft(
     /** Отправляет на компьютер. Повторный вызов начинает сначала. */
     fun carry(item: Cargo) {
         val before = item.trip as? Trip.There
-        item.trip = Trip.Going(0f)
-        carrier.start(item, { item.trip = Trip.Waiting }) {
+        carrier.start(item, { item.trip = it }) {
             item.trip = try {
                 item.look?.join()
                 ship(item, before)
