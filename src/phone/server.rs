@@ -83,8 +83,12 @@ fn welcome(stream: TcpStream, shared: &Shared, stop: &AtomicBool) -> Result<()> 
     let mut stream = StreamOwned::new(session, stream);
     let mut rest = Vec::new();
     let limit = |path: &str| if ["/image", "/hear"].contains(&path) { LARGE } else { SMALL };
-    while !stop.load(Ordering::Acquire) {
+    loop {
         let Some(request) = http::read(&mut stream, &mut rest, limit)? else { return Ok(()) };
+        // Пока ждали просьбу, доступ могли выключить.
+        if stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
         if request.method == "POST" && request.path == "/pair" {
             let answer = pair(shared, &request);
             reply(&mut stream, answer)?;
@@ -110,7 +114,6 @@ fn welcome(stream: TcpStream, shared: &Shared, stop: &AtomicBool) -> Result<()> 
             _ => reply(&mut stream, answer(shared, request))?,
         }
     }
-    Ok(())
 }
 
 fn kind(bytes: &[u8]) -> &'static str {

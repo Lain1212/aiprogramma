@@ -1,0 +1,85 @@
+name: Android
+
+on:
+  push:
+    branches-ignore: [main]
+    paths:
+      - android/**
+      - src/phone/**
+      - .github/workflows/android.yml
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Get source code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: 9.9.4
+          cache-read-only: false
+
+      - name: Unpack the signing key
+        env:
+          KEY: ${{ secrets.ANDROID_KEY }}
+        run: |
+          [ -n "$KEY" ] || { echo 'No key: the package will be signed for tests only'; exit 0; }
+          printf %s "$KEY" | base64 -d > "$RUNNER_TEMP/key.p12"
+          echo "ANDROID_KEY_FILE=$RUNNER_TEMP/key.p12" >> "$GITHUB_ENV"
+
+      - name: Build the package
+        working-directory: android
+        env:
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          gradle --console=plain assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk ../LocalPC-Agent.apk
+          ls -l ../LocalPC-Agent.apk
+
+      - name: Check the signature
+        run: |
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          "$tools/apksigner" verify --print-certs --verbose LocalPC-Agent.apk
+          "$tools/aapt2" dump badging LocalPC-Agent.apk | head -n 12
+
+      - name: Upload the package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: LocalPC-Agent.apk
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Unit tests and pictures of the screens
+        if: always()
+        working-directory: android
+        run: gradle --console=plain recordRoborazziDebug
+
+      - name: Upload pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phone-screens
+          path: android/app/build/screens
+          if-no-files-found: ignore
+          retention-days: 3

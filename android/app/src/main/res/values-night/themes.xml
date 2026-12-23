@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="back">#262624</color>
+    <style name="Theme.LocalPc" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/back</item>
+    </style>
+</resources>
