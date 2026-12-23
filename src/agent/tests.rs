@@ -14,6 +14,8 @@ use crate::{
 use serde_json::Value;
 use std::{path::PathBuf, thread, time::Duration};
 
+mod goal;
+
 struct Bench {
     agent: Agent,
     chat: ChatThread,
@@ -1539,6 +1541,10 @@ fn skipped(kind: &str) -> bool {
 
 impl Bench {
     fn perform(&mut self, task: &str) -> String {
+        self.perform_within(task, 900)
+    }
+
+    fn perform_within(&mut self, task: &str, seconds: u64) -> String {
         self.chat = ChatThread::blank();
         self.chat.push(ChatMessage::new(Role::User, task));
         while self.agent.host.ready().is_none() {
@@ -1547,7 +1553,7 @@ impl Bench {
         }
         let start = Instant::now();
         self.with(|a, c, e| a.begin(c, e));
-        while !self.agent.idle() && start.elapsed().as_secs() < 900 {
+        while !self.agent.idle() && start.elapsed().as_secs() < seconds {
             self.tick();
             if let State::Asking(q) = &self.agent.state {
                 println!("     ? {} · {:?}", q.title, q.danger);

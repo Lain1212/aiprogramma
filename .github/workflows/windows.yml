@@ -226,16 +226,18 @@ jobs:
 
   model:
     needs: build
-    if: ${{ !inputs.only || contains(inputs.only, 'model') }}
+    if: ${{ !inputs.only || contains(inputs.only, 'model') || contains(inputs.only, 'long') }}
     strategy:
       fail-fast: false
       matrix:
-        task: [quick, files, window, browser]
+        # Длинная задача идёт до часа, её можно запустить и отдельно: only=long.
+        task: ${{ fromJSON(inputs.only && !contains(inputs.only, 'model') && '["long"]' || '["quick","files","window","browser","long"]') }}
         model: [usual, free]
         exclude:
           - { task: window, model: free }
+          - { task: long, model: free }
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.task == 'long' && 75 || 45 }}
     env:
       TEST_TASK: ${{ matrix.task }}
       USUAL: https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF/resolve/86835bf9949e4d14d6860f7910b1340ad4f271a9
