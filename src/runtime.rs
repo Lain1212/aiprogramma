@@ -856,7 +856,9 @@ mod tests {
             let (mut session, rx, _) = real(8192);
             let loaded = launch.elapsed().as_secs_f32();
             let start = Instant::now();
-            session.warm(body(&system, ".")).unwrap();
+            let mut instructions = body(&system, ".");
+            instructions["max_tokens"] = json!(1);
+            session.warm(instructions).unwrap();
             let warmed = done(&rx).1.unwrap();
             let read = start.elapsed().as_secs_f32();
             session.ask(body(&system, "Сколько будет 2+2? Только число.")).unwrap();
