@@ -369,9 +369,6 @@ mod tests {
             println!("{:?}", appeared(name, &stop).unwrap().unwrap());
             assert!(arrange(name, Arrange::Close, &stop).unwrap().1);
         }
-        let odd = folder.join("a.нетакого");
-        std::fs::write(&odd, "1").unwrap();
-        println!("{:?}", crate::platform::show(&odd));
         assert!(crate::platform::show(&folder.join("нет.txt")).is_err());
         std::fs::remove_dir_all(folder).unwrap();
     }
