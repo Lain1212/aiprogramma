@@ -26,6 +26,9 @@ struct Pace {
     seconds: f32,
 }
 
+/// Способ, от которого движок падал. Настоящей скорости у него нет.
+const HOPELESS: Pace = Pace { tokens: 1000., seconds: 1e9 };
+
 impl Pace {
     fn add(&mut self, tokens: f32, seconds: f32) {
         if self.tokens > 4000. {
@@ -103,7 +106,8 @@ impl Notes {
     }
 
     pub fn pace(&self, model: &str) -> Option<f32> {
-        self.speeds(model).1.into_values().filter_map(Pace::speed).reduce(f32::max)
+        let measured = |speed: &f32| *speed > 1e-3;
+        self.speeds(model).1.into_values().filter_map(Pace::speed).filter(measured).reduce(f32::max)
     }
 
     pub fn timed(&self, model: &str, way: Way, tokens: usize, per_second: f32) {
@@ -118,8 +122,7 @@ impl Notes {
     pub fn give_up_draft(&self, model: &str) {
         self.record(model, |speeds| {
             for fast_cores in [false, true] {
-                let hopeless = Pace { tokens: 1000., seconds: 1e9 };
-                speeds.insert(Way { draft: true, fast_cores }.name(), hopeless);
+                speeds.insert(Way { draft: true, fast_cores }.name(), HOPELESS);
             }
         });
     }
@@ -224,7 +227,7 @@ mod tests {
         }
         assert_eq!((best("m"), best("другая")), (Some(plain), Some(draft)));
         notes.give_up_draft("другая");
-        assert_eq!(best("другая"), Some(plain));
+        assert_eq!((best("другая"), notes.pace("другая")), (Some(plain), None));
         notes.timed("другая", plain, 400, 5.);
         assert_eq!(best("другая"), Some(plain));
         let fast = Way { fast_cores: true, ..plain };

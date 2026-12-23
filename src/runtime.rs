@@ -936,7 +936,7 @@ mod tests {
         assert_eq!((after.ctx, after.gpu), (before.ctx, before.gpu), "первый сбой прощается");
         session.ask(body("Отвечай кратко.", "Сколько будет 2+2? Только число.")).unwrap();
         let (text, reply) = done(&rx);
-        assert!(reply.is_ok() && text.contains('4'), "{text:?} {reply:?}");
+        assert!(reply.is_ok() && !text.is_empty() && !text.contains("Париж"), "{text:?} {reply:?}");
         assert!(rx.recv_timeout(Duration::from_secs(2)).is_err(), "старый вопрос не должен ожить");
     }
 

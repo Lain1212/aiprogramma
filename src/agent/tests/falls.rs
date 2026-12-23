@@ -247,13 +247,12 @@ fn real_server_falls_and_the_task_goes_on() {
     let log = std::fs::read_to_string(b.dir.join("work/журнал.txt")).unwrap();
     let own = calls.iter().filter(|c| c.arguments.contains("журнал")).count();
     assert!((1..=own).contains(&log.lines().count()), "действие повторилось: {log:?}");
-    b.chat.push(ChatMessage::new(Role::User, "Теперь так же подробно расскажи о лесе."));
-    b.with(|a, c, e| a.begin(c, e));
-    until(&mut b, 200, writes);
-    lap("пишет дальше");
     trouble::freeze();
+    lap("подвешен");
+    b.chat.push(ChatMessage::new(Role::User, "Теперь расскажи о лесе."));
+    b.with(|a, c, e| a.begin(c, e));
     until(&mut b, 60, |b| matches!(b.agent.state, State::Waiting));
-    lap("подвис и замечен");
+    lap("замечен");
     until(&mut b, 300, |b| b.agent.idle());
     lap("договорил");
     for m in b.chat.messages.iter().filter(|m| m.role == Role::Assistant && m.calls.is_empty()) {
