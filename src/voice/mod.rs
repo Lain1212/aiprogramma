@@ -94,10 +94,10 @@ impl Shared {
 
     fn engine(&self) -> Result<Arc<Engine>> {
         let mut slot = self.engine.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(engine) = slot.as_mut() {
-            if Arc::get_mut(engine).is_none_or(Engine::alive) {
-                return Ok(engine.clone());
-            }
+        if let Some(engine) = slot.as_mut()
+            && Arc::get_mut(engine).is_none_or(Engine::alive)
+        {
+            return Ok(engine.clone());
         }
         let engine = Arc::new(Engine::start(&self.dir, self.threads)?);
         *slot = Some(engine.clone());
