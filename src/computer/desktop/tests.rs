@@ -561,6 +561,31 @@ fn a_click_reaches_its_element_after_the_window_has_grown() {
 }
 
 #[test]
+fn what_a_click_lands_on_is_known_before_it() {
+    let mut driver = TestDriver::new("");
+    driver.states[0]["elements"] = json!([
+        {"element_index":12,"role":"Edit","label":"Test","value":"","frame":{"x":-400,"y":1,"w":370,"h":40}},
+        {"element_index":13,"role":"Button","label":"OK","frame":{"x":-100,"y":10,"w":50,"h":20}},
+        {"element_index":14,"role":"Image","label":" ","frame":{"x":-90,"y":12,"w":10,"h":10}}
+    ]);
+    driver.states[0]["screenshot_width"] = json!(370);
+    driver.states[0]["screenshot_height"] = json!(40);
+    let desktop = driver.inspect();
+    let label = |more: Value| {
+        let mut args = json!({"op":"click","window_id":87,"snapshot_id":desktop.last.as_ref().unwrap().id});
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        desktop.label(&action(args)).map(str::to_owned)
+    };
+    assert_eq!(label(json!({"element_index":13})).as_deref(), Some("OK"));
+    assert_eq!(label(json!({"element_index":14})), None);
+    assert_eq!(label(json!({"element_index":13,"button":"right"})), None, "правая кнопка только открывает меню");
+    assert_eq!(label(json!({"element_index":13,"window_id":11})), None);
+    let at = |x: i32, y: i32| label(json!({"x":x,"y":y}));
+    assert_eq!(at(315, 15).as_deref(), Some("OK"), "из подписанных под точкой берётся самый маленький");
+    assert_eq!(at(20, 20).as_deref(), Some("Test"));
+}
+
+#[test]
 fn stale_replaced_or_disabled_elements_do_not_click() {
     for change in [
         "label",

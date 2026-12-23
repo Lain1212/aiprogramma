@@ -186,6 +186,22 @@ pub(super) fn spot(before: &Snapshot, action: &DesktopAction) -> Option<(i32, i3
     }
 }
 
+/// Подпись элемента, на который попадёт клик. По точке это самый маленький из подписанных под ней.
+pub(super) fn label<'a>(before: &'a Snapshot, action: &DesktopAction) -> Option<&'a str> {
+    let said = |e: &'a Value| e["label"].as_str().map(str::trim).filter(|label| !label.is_empty());
+    if let Click { element_index: Some(index), .. } = action {
+        return said(before.element(*index)?);
+    }
+    let (x, y) = spot(before, action)?;
+    let size = |e: &Value| {
+        let [left, top, w, h] = ["x", "y", "w", "h"].map(|key| e["frame"][key].as_f64().unwrap_or(0.));
+        let inside = |at: i32, from: f64, long: f64| (from..from + long).contains(&f64::from(at));
+        (inside(x, left, w) && inside(y, top, h)).then_some(w * h)
+    };
+    let under = before.elements.iter().filter_map(|e| Some((size(e)?, said(e)?)));
+    under.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, label)| label)
+}
+
 fn deliver(driver: &mut dyn Rpc, tool: &str, mut args: Value, front: bool) -> Result<Value> {
     let modes = if front { ["foreground", "background"] } else { ["background", "foreground"] };
     args["delivery_mode"] = json!(modes[0]);

@@ -790,7 +790,10 @@ impl Tool {
             Self::Window { .. } => Risk::Free,
             Self::Open { .. } | Self::Page { .. } => Risk::Ask,
             Self::Site { url } => policy::visit(url),
-            Self::Desktop(action) if action.needs_confirmation() || action.advanced() => Risk::Ask,
+            Self::Desktop(DesktopAction::PressKey { key, .. }) if policy::erases(key) => {
+                Risk::Danger("Удалит мимо корзины, вернуть потом не выйдет")
+            }
+            Self::Desktop(action) if action.restricted() => Risk::Ask,
             Self::Desktop(_) => Risk::Free,
             Self::Foreign(deed) => deed.risk(places),
             Self::Browse(request) => match (&request.action, &request.aim) {

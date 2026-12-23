@@ -243,7 +243,7 @@ fn press(aim: &Aim) -> Risk {
     match aim.kind {
         Kind::Link => {
             let web = aim.href.starts_with("http");
-            match deed(&aim.label).filter(|_| orders(&aim.label)) {
+            match order(&aim.label, 2) {
                 Some(why) => Risk::Danger(why),
                 None if web && local(&aim.href) => visit(&aim.href),
                 None if web => Risk::Free,
@@ -272,7 +272,7 @@ const CARD: &str = "Вместе с этим уйдут данные карты"
 // Пробел в конце — слово целиком, без пробела — только его начало.
 const DEEDS: [(&str, &[&str]); 4] = [
     (
-        "Сайт может списать деньги или оформить заказ",
+        "Может списать деньги или оформить заказ",
         &[
             "оплати", "оплате ", "оплату ", "заплатить ", "плачу ", "купить ", "куплю ", "заказать ",
             "заказываю ", "оформить ", "оформлени", "оформляю ", "бронировать ", "забронировать ",
@@ -282,16 +282,16 @@ const DEEDS: [(&str, &[&str]); 4] = [
         ],
     ),
     (
-        "Удаляет или отменяет что-то на сайте",
+        "Удаляет или отменяет то, что потом может не вернуться",
         &[
             "удалить ", "удалите ", "удаляю ", "очистить корзину ", "очистить истори", "отменить заказ",
             "отменить бронь ", "отменить бронирование ", "отменить подписк", "отменить запись ",
-            "закрыть счет ", "закрыть аккаунт ", "delete ", "remove ", "erase ", "trash ",
+            "закрыть счет ", "закрыть аккаунт ", "delete ", "remove ", "erase ", "trash ", "empty recycle bin ",
             "cancel order ", "cancel subscription ", "deactivate ", "close account ",
         ],
     ),
     (
-        "Сайт отправит или опубликует это от имени пользователя",
+        "Отправит или опубликует это от имени пользователя",
         &[
             "отправить ", "отправляю ", "отправьте ", "опубликовать ", "публиковать ", "запостить ",
             "разместить ", "откликнуться ", "пригласить ", "подать ", "записаться ", "send ", "submit ",
@@ -299,7 +299,7 @@ const DEEDS: [(&str, &[&str]); 4] = [
         ],
     ),
     (
-        "Подтверждает действие на сайте",
+        "Подтверждает действие, которое может быть необратимым",
         &["подтвердить ", "подтверждаю ", "подтвердите ", "confirm "],
     ),
 ];
@@ -331,10 +331,23 @@ fn deed(text: &str) -> Option<&'static str> {
     DEEDS.iter().find(|(_, all)| has(all)).map(|(why, _)| *why)
 }
 
-fn orders(label: &str) -> bool {
+/// Короткая подпись, которая начинается с дела: «Удалить чат», а не «Как удалить чат».
+fn order(label: &str, longest: usize) -> Option<&'static str> {
     let text = words(label);
     let count = text.split_whitespace().filter(|word| word.contains(char::is_alphabetic)).count();
-    count <= 2 && DEEDS.iter().flat_map(|(_, all)| *all).any(|word| text[1..].starts_with(word))
+    let starts = |all: &[&str]| all.iter().any(|word| text[1..].starts_with(word));
+    DEEDS.iter().filter(|_| count <= longest).find(|(_, all)| starts(all)).map(|(why, _)| *why)
+}
+
+/// Чем опасно нажать на это в окне программы. Длинные подписи бывают у писем и чатов в списке.
+pub fn harm(label: &str) -> Option<&'static str> {
+    order(label, 4)
+}
+
+/// В Проводнике это сочетание удаляет мимо корзины.
+pub fn erases(key: &str) -> bool {
+    let key: String = key.to_lowercase().split_whitespace().collect();
+    matches!(key.as_str(), "shift+delete" | "shift+del")
 }
 
 #[cfg(test)]
@@ -389,6 +402,23 @@ mod tests {
         }
         assert!(dangerous(link("Настройки", "http://192.168.0.1/reboot")));
         assert_eq!(link("Написать нам", "mailto:a@tea.ru"), Risk::Ask);
+    }
+
+    #[test]
+    fn a_button_of_a_program_that_deletes_or_sends_is_noticed() {
+        for bad in [
+            "Очистить корзину", "Empty Recycle Bin", "Удалить", "Удалить без возможности восстановления", "Delete\tShift+Del",
+            "Отправить", "Отправить сообщение", "Send", "Оплатить 100 ₽",
+        ] {
+            assert!(harm(bad).is_some(), "{bad}");
+        }
+        for fine in [
+            "Корзина", "Сохранить", "Отправленные", "Да", "OK", "Копировать", "Удалённая работа", "",
+            "Удалить старые письма до пятницы, 12:30, прочитано",
+        ] {
+            assert_eq!(harm(fine), None, "{fine}");
+        }
+        assert!(erases("Shift + Delete") && !erases("delete") && !erases("shift+d"));
     }
 
     #[test]

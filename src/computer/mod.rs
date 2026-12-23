@@ -43,15 +43,20 @@ impl std::error::Error for NotSent {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Approval {
     Ordinary,
+    /// Обычный ввод разрешён заранее: режимом «Сам» или до конца задачи.
+    Trusted,
+    /// Пользователь согласился именно на это действие.
     Once,
     Check,
     GrantWindow,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Consent {
     Once,
     OfferWindow,
+    /// Нажать собираются на то, о чём спрашивают в любом режиме: подпись и чем это опасно.
+    Harm(String, &'static str),
 }
 
 #[derive(Debug, Clone)]
@@ -59,6 +64,8 @@ pub struct Request {
     pub action: DesktopAction,
     pub approval: Approval,
     pub task: String,
+    /// Чем опасно нажать на элемент с такой подписью.
+    pub harm: fn(&str) -> Option<&'static str>,
 }
 
 pub enum Event {
@@ -106,6 +113,12 @@ impl Worker {
         if let Some(driver) = &mut self.driver {
             self.desktop.glance(driver, &mut action)?;
         }
+        if req.approval != Approval::Once
+            && let Some(label) = self.desktop.label(&action)
+            && let Some(why) = (req.harm)(label)
+        {
+            return Ok(Event::NeedsConsent(Consent::Harm(label.to_owned(), why)));
+        }
         if let Some(consent) = self.desktop.prepare(&action, req.approval)? {
             if consent == Consent::OfferWindow {
                 self.offered = Some(req.action.clone());
@@ -122,9 +135,9 @@ impl Worker {
 }
 
 fn authorize(action: &DesktopAction, approval: Approval) -> Result<()> {
-    let restricted = action.needs_confirmation() || action.advanced();
+    let restricted = action.restricted();
     match approval {
-        Approval::Once => Ok(()),
+        Approval::Once | Approval::Trusted => Ok(()),
         Approval::Ordinary => {
             ensure!(!restricted, "Не подтверждено пользователем");
             Ok(())
@@ -283,7 +296,7 @@ mod tests {
     #[test]
     fn no_window_consent_without_a_matching_offer_on_the_same_task() {
         let request =
-            Request { action: enter(), approval: Approval::GrantWindow, task: "new".into() };
+            Request { action: enter(), approval: Approval::GrantWindow, task: "new".into(), harm: |_| None };
         let mut worker =
             Worker { task: "old".into(), offered: Some(enter()), ..Default::default() };
         assert!(worker.run(&request, &Arc::default()).is_err());
@@ -358,7 +371,7 @@ mod tests {
         let mut total = 0.;
         let mut step = |action: serde_json::Value| -> Result<Observation> {
             let action: DesktopAction = serde_json::from_value(action)?;
-            let request = Request { action, approval: Approval::Once, task: "t".into() };
+            let request = Request { action, approval: Approval::Once, task: "t".into(), harm: |_| None };
             let start = std::time::Instant::now();
             let result = worker.borrow_mut().run(&request, &Arc::default());
             let time = start.elapsed().as_secs_f32();

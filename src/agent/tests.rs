@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     chat::{Delta, Failure, Reply},
-    computer::{self, Observation},
+    computer::{self, Approval, Consent, Observation},
     mcp::fixture::{KEY, Site},
     plugins,
     runtime::{Event, Outbox, Ready},
@@ -310,6 +310,32 @@ fn auto_mode_works_alone_but_not_with_secrets() {
     assert!(b.dir.join("work/x/y.txt").is_file());
     b.call("read_file", json!({"path":"~/.ssh/id_rsa"}));
     assert!(matches!(&b.agent.state, State::Asking(q) if q.danger.is_some()));
+}
+
+#[test]
+fn a_button_that_deletes_is_asked_about_even_in_auto_mode() {
+    let mut b = Bench::new(Mode::Auto);
+    let (computer, asked, done) = Computer::fake();
+    b.agent.computer = computer;
+    b.say("Почисти корзину");
+    b.call("click", json!({"window_id":7,"snapshot_id":"s1","element_index":3}));
+    let request = asked.try_recv().unwrap();
+    assert_eq!(request.approval, Approval::Trusted);
+    let label = "Очистить корзину";
+    let why = (request.harm)(label).expect("про это спрашивают");
+    done.send(computer::Event::NeedsConsent(Consent::Harm(label.into(), why))).unwrap();
+    b.tick();
+    let State::Asking(question) = &b.agent.state else { panic!("{:?}", b.agent.state) };
+    assert_eq!((question.danger, question.title.as_str()), (Some(why), "Нажимаю «Очистить корзину»"));
+    b.with(|a, c, e| a.decide(c, e, Decision::Once));
+    assert_eq!(asked.try_recv().unwrap().approval, Approval::Once, "второго вопроса уже не будет");
+    done.send(computer::Event::Done(screen("Корзина пуста"))).unwrap();
+    b.next_request();
+
+    b.call("press_key", json!({"window_id":7,"key":"shift+delete"}));
+    assert!(matches!(&b.agent.state, State::Asking(q) if q.danger.is_some()));
+    b.with(|a, c, e| a.decide(c, e, Decision::Deny));
+    assert!(asked.try_recv().is_err());
 }
 
 #[test]

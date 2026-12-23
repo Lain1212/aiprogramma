@@ -99,6 +99,9 @@ impl Agent {
                     self.control(chat, env, action, Approval::Check)
                 }
                 (Some(danger), tool) => self.ask(tool, danger, false),
+                (None, Tool::Desktop(action)) if action.restricted() => {
+                    self.control(chat, env, action, Approval::Trusted)
+                }
                 (None, tool) => self.run(chat, env, tool),
             };
         }
@@ -188,8 +191,7 @@ impl Agent {
 
     pub(super) fn run(&mut self, chat: &mut ChatThread, env: &Env, tool: Tool) {
         if let Tool::Desktop(action) = tool {
-            let input = action.needs_confirmation() || action.advanced();
-            let approval = if input { Approval::Once } else { Approval::Ordinary };
+            let approval = if action.restricted() { Approval::Once } else { Approval::Ordinary };
             return self.control(chat, env, action, approval);
         }
         if let Tool::Browse(request) = tool {
@@ -290,7 +292,7 @@ impl Agent {
         }
         self.state = State::Working(Tool::Desktop(action.clone()).title());
         self.pending_action = Some(action.clone());
-        let request = computer::Request { action, approval, task: self.turn.id.clone() };
+        let request = computer::Request { action, approval, task: self.turn.id.clone(), harm: policy::harm };
         if let Err(e) = self.computer.submit(request, self.wake.clone()) {
             let output = Output { failed: true, ..Output::text(format!("{e:#}")) };
             self.completed(chat, env, output);
@@ -303,6 +305,12 @@ impl Agent {
         }
         let Some(action) = self.pending_action.take() else { return };
         match event {
+            computer::Event::NeedsConsent(Consent::Harm(label, why)) => {
+                self.ask(Tool::Desktop(action), Some(why), false);
+                if let State::Asking(question) = &mut self.state {
+                    question.title = format!("Нажимаю «{}»", crate::text::clip(&label, 60));
+                }
+            }
             computer::Event::NeedsConsent(consent) => {
                 self.ask(Tool::Desktop(action), None, consent == Consent::OfferWindow)
             }

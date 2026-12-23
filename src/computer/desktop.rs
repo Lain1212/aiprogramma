@@ -293,6 +293,11 @@ impl DesktopAction {
         !self.read_only() && !matches!(self, Self::Launch { .. } | Self::Focus { .. })
     }
 
+    /// Нужно ли на это согласие.
+    pub fn restricted(&self) -> bool {
+        self.needs_confirmation() || self.advanced()
+    }
+
     pub fn advanced(&self) -> bool {
         matches!(
             self,
@@ -493,13 +498,19 @@ impl Desktop {
         })
     }
 
+    /// Подпись на том, что собираются нажать.
+    pub(super) fn label(&self, action: &DesktopAction) -> Option<&str> {
+        let DesktopAction::Click { window_id, button: None | Some(Button::Left), .. } = action else { return None };
+        input::label(self.last.as_ref().filter(|last| last.window.id == *window_id)?, action)
+    }
+
     pub(super) fn prepare(
         &mut self,
         action: &DesktopAction,
         approval: Approval,
     ) -> Result<Option<Consent>> {
         match approval {
-            Approval::Once => {
+            Approval::Once | Approval::Trusted => {
                 self.grant = None;
                 return Ok(None);
             }
