@@ -26,7 +26,8 @@ pub(super) struct Job {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
-    Model(usize),
+    /// Какая модель и какой вариант: обычный или без цензуры.
+    Model(usize, usize),
     Vision,
     PickModel,
     PickFiles,
@@ -82,8 +83,7 @@ impl App {
         match (kind, result) {
             (_, Err(_)) if stopped => (),
             (_, Err(e)) => self.notice = Some(format!("{e:#}")),
-            (Kind::Model(_) | Kind::PickModel, Ok(Some(path))) => {
-                self.refresh_models();
+            (Kind::Model(..) | Kind::PickModel, Ok(Some(path))) => {
                 self.choose_model(&path);
             }
             (Kind::PickFiles, Ok(Some(path))) => self.attach_path(&path),

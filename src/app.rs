@@ -241,14 +241,8 @@ impl App {
             talk,
             phone,
         };
-        app.refresh_models();
         app.refresh_plugins();
-        if !Path::new(&app.desk.settings.model_path).is_file() {
-            app.desk.settings.model_path.clear();
-            if let [only] = &app.desk.models[..] {
-                app.desk.settings.model_path = only.to_string_lossy().into_owned();
-            }
-        }
+        app.desk.recall_model();
         app.desk.look_for_vision();
         if !cfg!(test) {
             app.listen();
@@ -272,10 +266,6 @@ impl App {
                 self.notice = Some("Ctrl+Alt+Пробел уже занято другой программой".into());
             }
         }
-    }
-
-    fn refresh_models(&mut self) {
-        self.desk.models = crate::desk::models::scan(&paths::models());
     }
 
     fn choose_model(&mut self, path: &Path) {

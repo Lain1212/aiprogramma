@@ -107,8 +107,8 @@ class WireTest {
     fun smallThings() {
         assertEquals("192.168.1.255", broadcast(byteArrayOf(192.toByte(), 168.toByte(), 1, 5), 24))
         assertEquals("10.0.15.255", broadcast(byteArrayOf(10, 0, 3, 5), 20))
-        assertTrue(compareVersions("0.4.1", "0.4.0") > 0 && compareVersions("0.10.0", "0.9.9") > 0)
-        assertTrue(compareVersions("", "0.4.0") == 0 && compareVersions("0.4.0", "0.4.0") == 0)
+        assertTrue(compareVersions("0.5.0", "0.4.9") > 0 && compareVersions("0.10.0", "0.9.9") > 0)
+        assertTrue(compareVersions("", "0.4.0") == 0 && compareVersions("0.4.1", "0.4.0") == 0)
         val today = LocalDate.of(2026, 12, 23)
         fun days(count: Long) = era(today.minusDays(count).atTime(12, 0).toInstant(ZoneOffset.UTC).toEpochMilli(), today, ZoneOffset.UTC)
         assertEquals(listOf("Сегодня", "Вчера", "На этой неделе", "Раньше"), listOf(0L, 1L, 4L, 40L).map(::days))

@@ -1,7 +1,7 @@
 use crate::{download, download::Asset, monitor::ResourceSnapshot, paths, progress::Progress};
 use anyhow::{Context, Result};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -9,48 +9,95 @@ pub struct Item {
     pub title: &'static str,
     pub about: &'static str,
     pub card: f64,
+    /// Обычная и без цензуры.
+    pub builds: [Build; 2],
+}
+
+pub struct Build {
     folder: &'static str,
     files: &'static [Asset<'static>],
 }
 
-pub const ITEMS: [Item; 3] = [
+pub static ITEMS: [Item; 3] = [
     Item {
         title: "Быстрая",
-        about: "Qwen3.5 4B с ускорителем. Для ноутбуков и слабых видеокарт",
+        about: "Qwen3.5 4B. Для ноутбуков и слабых видеокарт",
         card: 5.,
-        folder: "Qwen3.5-4B-MTP",
-        files: &[
-            Asset {
-                name: "Qwen3.5-4B-Q4_K_M.gguf",
-                url: "https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF/resolve/86835bf9949e4d14d6860f7910b1340ad4f271a9/Qwen3.5-4B-Q4_K_M.gguf",
-                bytes: 2_834_975_040,
-                sha256: "3874209241c9a397e2f62cd3f70f80fd2dfbf0dfccb6838416bdb48a714e8630",
+        builds: [
+            Build {
+                folder: "Qwen3.5-4B-MTP",
+                files: &[
+                    Asset {
+                        name: "Qwen3.5-4B-Q4_K_M.gguf",
+                        url: "https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF/resolve/86835bf9949e4d14d6860f7910b1340ad4f271a9/Qwen3.5-4B-Q4_K_M.gguf",
+                        bytes: 2_834_975_040,
+                        sha256: "3874209241c9a397e2f62cd3f70f80fd2dfbf0dfccb6838416bdb48a714e8630",
+                    },
+                    Asset {
+                        name: "mmproj-F16.gguf",
+                        url: "https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF/resolve/86835bf9949e4d14d6860f7910b1340ad4f271a9/mmproj-F16.gguf",
+                        bytes: 672_423_488,
+                        sha256: "d63b1a847fe9cd52e8e1525008cd33703821299f5a9eae40b2865426208767e7",
+                    },
+                ],
             },
-            Asset {
-                name: "mmproj-F16.gguf",
-                url: "https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF/resolve/86835bf9949e4d14d6860f7910b1340ad4f271a9/mmproj-F16.gguf",
-                bytes: 672_423_488,
-                sha256: "d63b1a847fe9cd52e8e1525008cd33703821299f5a9eae40b2865426208767e7",
+            Build {
+                folder: "Qwen3.5-4B-Uncensored",
+                files: &[
+                    Asset {
+                        name: "Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf",
+                        url: "https://huggingface.co/HauhauCS/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive/resolve/c09cdbcdb1fefad6d335809d445621b5f5ba0c6e/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf",
+                        bytes: 2_707_513_696,
+                        sha256: "79e28ecacf84e75b6056cf4059636d435aa9eb67795780f7b7dbc7d32a962741",
+                    },
+                    Asset {
+                        name: "mmproj-F16.gguf",
+                        url: "https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF/resolve/86835bf9949e4d14d6860f7910b1340ad4f271a9/mmproj-F16.gguf",
+                        bytes: 672_423_488,
+                        sha256: "d63b1a847fe9cd52e8e1525008cd33703821299f5a9eae40b2865426208767e7",
+                    },
+                ],
             },
         ],
     },
     Item {
         title: "Универсальная",
-        about: "Qwen3.5 9B с ускорителем. Для видеокарт от 8 ГБ",
+        about: "Qwen3.5 9B. Для видеокарт от 8 ГБ",
         card: 7.5,
-        folder: "Qwen3.5-9B-MTP",
-        files: &[
-            Asset {
-                name: "Qwen3.5-9B-Q4_K_M.gguf",
-                url: "https://huggingface.co/unsloth/Qwen3.5-9B-MTP-GGUF/resolve/9716a636ee4bddc3fed678220b7a33dd2a4160ae/Qwen3.5-9B-Q4_K_M.gguf",
-                bytes: 5_868_826_976,
-                sha256: "e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe",
+        builds: [
+            Build {
+                folder: "Qwen3.5-9B-MTP",
+                files: &[
+                    Asset {
+                        name: "Qwen3.5-9B-Q4_K_M.gguf",
+                        url: "https://huggingface.co/unsloth/Qwen3.5-9B-MTP-GGUF/resolve/9716a636ee4bddc3fed678220b7a33dd2a4160ae/Qwen3.5-9B-Q4_K_M.gguf",
+                        bytes: 5_868_826_976,
+                        sha256: "e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe",
+                    },
+                    Asset {
+                        name: "mmproj-F16.gguf",
+                        url: "https://huggingface.co/unsloth/Qwen3.5-9B-MTP-GGUF/resolve/9716a636ee4bddc3fed678220b7a33dd2a4160ae/mmproj-F16.gguf",
+                        bytes: 918_165_984,
+                        sha256: "5a40d1f771686432172a4981018a0d30d03a5aaf5793a5badd5416573362a232",
+                    },
+                ],
             },
-            Asset {
-                name: "mmproj-F16.gguf",
-                url: "https://huggingface.co/unsloth/Qwen3.5-9B-MTP-GGUF/resolve/9716a636ee4bddc3fed678220b7a33dd2a4160ae/mmproj-F16.gguf",
-                bytes: 918_165_984,
-                sha256: "5a40d1f771686432172a4981018a0d30d03a5aaf5793a5badd5416573362a232",
+            Build {
+                folder: "Qwen3.5-9B-Uncensored",
+                files: &[
+                    Asset {
+                        name: "Qwen3.5-9B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf",
+                        url: "https://huggingface.co/HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive/resolve/0a41c68809d375475f954be12ba7c40efa56c2a9/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf",
+                        bytes: 5_627_044_224,
+                        sha256: "2ca636d9e81d3d23ca9b60c234fe185d30ec082eeba69ce770fdb0c76559a4f5",
+                    },
+                    Asset {
+                        name: "mmproj-F16.gguf",
+                        url: "https://huggingface.co/unsloth/Qwen3.5-9B-MTP-GGUF/resolve/9716a636ee4bddc3fed678220b7a33dd2a4160ae/mmproj-F16.gguf",
+                        bytes: 918_165_984,
+                        sha256: "5a40d1f771686432172a4981018a0d30d03a5aaf5793a5badd5416573362a232",
+                    },
+                ],
             },
         ],
     },
@@ -58,31 +105,58 @@ pub const ITEMS: [Item; 3] = [
         title: "Умная",
         about: "Qwen4 35B, нужно 32 ГБ оперативной памяти. Целиком влезает только в видеокарту на 32 ГБ, на других часть считает процессор, и ответы заметно медленнее",
         card: 27.,
-        folder: "Qwen4-35B-A3B",
-        files: &[
-            Asset {
-                name: "Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf",
-                url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf",
-                bytes: 12_954_108_000,
-                sha256: "790e2aa968be66f52fd0a0c0d34d41f7f4c1695e63bdb6e72212027076a2b155",
+        builds: [
+            Build {
+                folder: "Qwen4-35B-A3B",
+                files: &[
+                    Asset {
+                        name: "Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf",
+                        url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf",
+                        bytes: 12_954_108_000,
+                        sha256: "790e2aa968be66f52fd0a0c0d34d41f7f4c1695e63bdb6e72212027076a2b155",
+                    },
+                    Asset {
+                        name: "Qwen4-35B-A3B-UD-IQ2_XS-00002-of-00002.gguf",
+                        url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00002-of-00002.gguf",
+                        bytes: 11_520_258_240,
+                        sha256: "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+                    },
+                    Asset {
+                        name: "mmproj-F16.gguf",
+                        url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/mmproj-F16.gguf",
+                        bytes: 899_283_200,
+                        sha256: "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6",
+                    },
+                ],
             },
-            Asset {
-                name: "Qwen4-35B-A3B-UD-IQ2_XS-00002-of-00002.gguf",
-                url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00002-of-00002.gguf",
-                bytes: 11_520_258_240,
-                sha256: "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
-            },
-            Asset {
-                name: "mmproj-F16.gguf",
-                url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/mmproj-F16.gguf",
-                bytes: 899_283_200,
-                sha256: "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6",
+            Build {
+                folder: "Qwen4-35B-A3B-Uncensored",
+                files: &[
+                    Asset {
+                        name: "Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00001-of-00002.gguf",
+                        url: "https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/resolve/e2b8f44da7572a0aab765d53989773b6e73eac43/Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00001-of-00002.gguf",
+                        bytes: 12_709_689_632,
+                        sha256: "ea8aebb0039f5473b6c36191a45b71465df6c14935201aea24a77a38cac508ba",
+                    },
+                    Asset {
+                        name: "Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00002-of-00002.gguf",
+                        url: "https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/resolve/e2b8f44da7572a0aab765d53989773b6e73eac43/Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00002-of-00002.gguf",
+                        bytes: 11_520_258_240,
+                        sha256: "49b857ad091ade192fedea77effbb613853803ec78cfef2a021d0502106ad089",
+                    },
+                    Asset {
+                        name: "mmproj-Qwen4-35B-A3B-F16.gguf",
+                        url: "https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/resolve/e2b8f44da7572a0aab765d53989773b6e73eac43/mmproj-Qwen4-35B-A3B-F16.gguf",
+                        bytes: 899_283_104,
+                        sha256: "2cbab98319622627295d8bc182e79e504e5417c868633119fe1c0037561f1855",
+                    },
+                ],
             },
         ],
     },
 ];
 
-impl Item {
+impl Build {
     pub fn gigabytes(&self) -> f64 {
         self.files.iter().map(|f| f.bytes).sum::<u64>() as f64 / 1e9
     }
@@ -96,6 +170,20 @@ impl Item {
         self.files
             .iter()
             .all(|f| std::fs::metadata(dir.join(f.name)).is_ok_and(|m| m.len() == f.bytes))
+    }
+
+    /// Где лежит: своя загрузка или такой же файл, который пользователь показал сам.
+    pub fn place(&self, models: &[PathBuf]) -> Option<PathBuf> {
+        let (own, main) = (self.path(), &self.files[0]);
+        if self.installed() {
+            return Some(own);
+        }
+        let same = |path: &&PathBuf| {
+            **path != own
+                && path.file_name().is_some_and(|name| name == main.name)
+                && std::fs::metadata(path).is_ok_and(|m| m.len() == main.bytes)
+        };
+        models.iter().find(same).cloned()
     }
 
     pub fn install(&self, out: &Progress, stop: &AtomicBool) -> Result<PathBuf> {
@@ -118,6 +206,18 @@ impl Item {
     }
 }
 
+/// Название модели из списка, если это она.
+pub fn title(path: &Path) -> Option<String> {
+    ITEMS.iter().find_map(|item| {
+        let [usual, free] = &item.builds;
+        if usual.path() == path {
+            Some(item.title.to_owned())
+        } else {
+            (free.path() == path).then(|| format!("{} без цензуры", item.title))
+        }
+    })
+}
+
 pub fn recommended(pc: &ResourceSnapshot) -> usize {
     let vram = pc.vram_total_gib.unwrap_or(0.);
     ITEMS.iter().rposition(|item| item.card <= vram).unwrap_or(0)
@@ -129,11 +229,23 @@ mod tests {
 
     #[test]
     fn catalogue_is_pinned() {
-        for f in ITEMS.iter().flat_map(|i| i.files) {
+        for f in ITEMS.iter().flat_map(|i| &i.builds).flat_map(|b| b.files) {
             let revision = f.url.split("/resolve/").nth(1).unwrap().split('/').next().unwrap();
             assert!(f.url.starts_with("https://huggingface.co/") && f.url.ends_with(f.name));
             assert_eq!((revision.len(), f.sha256.len()), (40, 64), "{}", f.name);
         }
+    }
+
+    #[test]
+    fn every_build_has_its_own_folder_and_name() {
+        let builds: Vec<_> = ITEMS.iter().flat_map(|i| &i.builds).collect();
+        let folders: std::collections::HashSet<_> = builds.iter().map(|b| b.folder).collect();
+        assert_eq!(folders.len(), builds.len());
+        assert_eq!(title(&ITEMS[0].builds[0].path()).as_deref(), Some("Быстрая"));
+        assert_eq!(title(&ITEMS[2].builds[1].path()).as_deref(), Some("Умная без цензуры"));
+        assert_eq!(title(Path::new("m.gguf")), None);
+        // Недокачанная своя загрузка не считается готовой, даже если первый файл уже на месте.
+        assert_eq!(builds[0].place(&[builds[0].path()]), None);
     }
 
     #[test]

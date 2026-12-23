@@ -121,9 +121,8 @@ fn row(desk: &Desk, chat: &ChatThread) -> Row {
 fn model(path: &Path, chosen: &str) -> Model {
     let id = path.to_string_lossy().into_owned();
     let brief = models::brief(&models::name(&id));
-    let item = catalog::ITEMS.iter().find(|item| item.path() == path);
-    let (name, about) = match item {
-        Some(item) => (item.title.to_owned(), brief),
+    let (name, about) = match catalog::title(path) {
+        Some(title) => (title, brief),
         None => (brief, String::new()),
     };
     Model { name, about, chosen: id == chosen, id }

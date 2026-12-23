@@ -50,6 +50,8 @@ pub enum Look {
 #[serde(default)]
 pub struct AppSettings {
     pub model_path: String,
+    /// Файлы моделей, которые пользователь показал сам. Они лежат вне папки приложения.
+    pub models: Vec<String>,
     pub llama_server_path: String,
     pub mmproj: String,
     pub context: usize,
@@ -84,6 +86,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             model_path: String::new(),
+            models: Vec::new(),
             llama_server_path: String::new(),
             mmproj: String::new(),
             context: 0,

@@ -72,3 +72,27 @@ fn a_question_waits_for_the_answer_from_anywhere() {
     assert!(b.desk.asking().is_none() && b.desk.agent.idle());
     assert_eq!(b.desk.chat(&id).unwrap().messages.last().unwrap().role, Role::Tool);
 }
+
+#[test]
+fn a_model_shown_once_stays_in_the_list() {
+    let mut b = Bench::new();
+    let dir = std::env::temp_dir().join(format!("Модели {}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let own = dir.join("своя.gguf");
+    std::fs::write(&own, "GGUF").unwrap();
+    let name = own.to_string_lossy().into_owned();
+    b.desk.settings.model_path = name.clone();
+    b.desk.recall_model();
+    assert!(b.desk.models.contains(&own) && b.desk.settings.model_path == name);
+
+    b.desk.settings.model_path = "другая.gguf".into();
+    b.desk.recall_model();
+    b.desk.keep_model(&own);
+    assert!(b.desk.models.contains(&own));
+    b.desk.store.save_settings(&b.desk.settings).unwrap();
+    assert_eq!(b.desk.store.load_settings().models, [name.clone()]);
+
+    b.desk.forget_model(&name);
+    assert!(!b.desk.models.contains(&own) && own.is_file());
+    std::fs::remove_dir_all(dir).unwrap();
+}

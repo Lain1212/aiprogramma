@@ -21,6 +21,17 @@ pub fn scan(root: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// Модели из папки приложения и файлы, которые пользователь показал сам.
+pub fn known(root: &Path, own: &[String]) -> Vec<PathBuf> {
+    let mut found = scan(root);
+    for path in own.iter().map(PathBuf::from) {
+        if path.is_file() && !found.contains(&path) {
+            found.push(path);
+        }
+    }
+    found
+}
+
 pub fn name(path: &str) -> String {
     let stem = Path::new(path).file_stem().unwrap_or_default().to_string_lossy().into_owned();
     match stem.find("-00001-of-") {
@@ -30,6 +41,7 @@ pub fn name(path: &str) -> String {
 }
 
 /// Имя без служебных хвостов: «Qwen3.5 9B» вместо «Qwen3.5-9B-Q4_K_M».
+/// Модели без цензуры называют по-разному, для человека это одно и то же.
 pub fn brief(name: &str) -> String {
     let service = |part: &str| {
         let part = part.to_uppercase();
@@ -37,9 +49,14 @@ pub fn brief(name: &str) -> String {
         packed.is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
             || ["UD", "MTP", "GGUF", "F16", "BF16", "INSTRUCT", "IT"].contains(&part.as_str())
     };
-    let parts: Vec<_> = name.split(['-', ' ']).take_while(|part| !service(part)).collect();
+    let free = |part: &str| {
+        let part = part.to_lowercase();
+        ["uncensored", "abliterated", "heretic"].iter().any(|word| part.contains(word))
+    };
+    let parts: Vec<_> = name.split(['-', ' ']).take_while(|part| !service(part) && !free(part)).collect();
     let short = if parts.is_empty() { name.to_owned() } else { parts.join(" ") };
-    crate::text::clip(&short, 24)
+    let short = crate::text::clip(&short, 24);
+    if free(name) { format!("{short} без цензуры") } else { short }
 }
 
 #[cfg(test)]
@@ -58,6 +75,11 @@ mod tests {
         assert_eq!(brief("Qwen3.5-9B-Q4_K_M"), "Qwen3.5 9B");
         assert_eq!(brief("Qwen4-35B-A3B-UD-IQ2_XS"), "Qwen4 35B A3B");
         assert_eq!(brief("Q4_K_M"), "Q4_K_M");
+        assert_eq!(brief("Qwen4-35B-A3B-Uncensored-AD-IQ2_XS"), "Qwen4 35B A3B без цензуры");
+        assert_eq!(brief("Huihui-Qwen3.5-9B-abliterated.Q4_K_M"), "Huihui Qwen3.5 9B без цензуры");
+        let own = ["m.gguf", "нет.gguf"].map(|file| dir.join(file).to_string_lossy().into_owned());
+        assert_eq!(known(&dir.join("a"), &own), [dir.join("a/x-00001-of-00002.gguf"), dir.join("m.gguf")]);
+        assert_eq!(known(&dir, &own), scan(&dir));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

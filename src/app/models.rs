@@ -66,7 +66,7 @@ impl App {
                     if let Some(part) = ready.spills {
                         let mut text = format!("На видеокарте {part}% модели, остальное считает процессор. Поэтому он загружен полностью, а видеокарта его ждёт.");
                         let better = &catalog::ITEMS[catalog::recommended(&self.usage)];
-                        if self.model_size().is_some_and(|size| size > better.gigabytes()) {
+                        if self.model_size().is_some_and(|size| size > better.builds[0].gigabytes()) {
                             text.push_str(&format!(" «{}» поместится целиком и ответит быстрее.", better.title));
                         }
                         ui.vertical(|ui| ui.label(theme::weak(text)));
@@ -142,6 +142,9 @@ impl App {
                     ui.label(theme::weak(
                         "Скачается один раз и будет работать без интернета. Всё хранится в папке приложения.",
                     ));
+                    ui.label(theme::weak(
+                        "«Без цензуры» — та же модель, но без отказов. Опасные действия приложение всё равно спросит.",
+                    ));
                     ui.add_space(14.);
                     let best = catalog::recommended(&self.usage);
                     let order = [best].into_iter().chain((0..3).filter(|i| *i != best));
@@ -156,6 +159,8 @@ impl App {
                             self.pick(ui.ctx(), Kind::PickModel);
                         }
                     });
+                    ui.add_space(6.);
+                    self.own_models(ui);
                     if let Some(text) = &self.notice {
                         ui.add_space(8.);
                         ui.label(RichText::new(text).color(theme::c().bad));
@@ -170,51 +175,22 @@ impl App {
         let item = &catalog::ITEMS[index];
         theme::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 3.;
             ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let mine = self.job.as_ref().is_some_and(|j| j.kind == Kind::Model(index));
-                    if mine {
-                        if theme::second(ui, "Остановить").clicked()
-                            && let Some(job) = &self.job
-                        {
-                            job.stop.store(true, Ordering::Release);
-                        }
-                    } else if item.installed() {
-                        if theme::second(ui, "Выбрать").clicked() {
-                            self.choose_model(&item.path());
-                        }
-                    } else {
-                        let text = format!("Скачать {:.1} ГБ", item.gigabytes());
-                        let clicked = ui
-                            .add_enabled_ui(self.job.is_none(), |ui| {
-                                if best {
-                                    theme::primary(ui, &text).clicked()
-                                } else {
-                                    theme::second(ui, text).clicked()
-                                }
-                            })
-                            .inner;
-                        if clicked {
-                            self.notice = None;
-                            self.spawn(ui.ctx(), Kind::Model(index), move |out, stop| {
-                                catalog::ITEMS[index].install(out, stop).map(Some)
-                            });
-                        }
-                    }
-                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                        ui.spacing_mut().item_spacing.y = 3.;
-                        ui.horizontal(|ui| {
-                            ui.label(theme::title(item.title, 17.));
-                            if best {
-                                ui.label(RichText::new("подходит этому компьютеру").size(12.5).color(theme::c().good));
-                            }
-                        });
-                        ui.label(theme::weak(item.about));
-                    });
-                });
+                ui.label(theme::title(item.title, 17.));
+                if best {
+                    ui.label(RichText::new("подходит этому компьютеру").size(12.5).color(theme::c().good));
+                }
             });
-            if let Some(job) = self.job.as_ref().filter(|j| j.kind == Kind::Model(index)) {
-                ui.add_space(4.);
+            ui.label(theme::weak(item.about));
+            ui.add_space(6.);
+            ui.horizontal(|ui| {
+                self.build(ui, index, 0, best);
+                self.build(ui, index, 1, false);
+            });
+            let mine = |job: &&super::Job| matches!(job.kind, Kind::Model(i, _) if i == index);
+            if let Some(job) = self.job.as_ref().filter(mine) {
+                ui.add_space(6.);
                 theme::progress(ui, item.title, job.part.unwrap_or(0.), f32::INFINITY);
                 ui.label(theme::weak(format!(
                     "{} · приложение можно закрыть, потом загрузка продолжится с этого места",
@@ -222,6 +198,69 @@ impl App {
                 )));
             }
         });
+    }
+
+    fn build(&mut self, ui: &mut Ui, index: usize, which: usize, best: bool) {
+        let build = &catalog::ITEMS[index].builds[which];
+        let kind = Kind::Model(index, which);
+        if let Some(job) = self.job.as_ref().filter(|job| job.kind == kind) {
+            if theme::second(ui, "Остановить").clicked() {
+                job.stop.store(true, Ordering::Release);
+            }
+            return;
+        }
+        let free = which == 1;
+        if let Some(path) = build.place(&self.desk.models) {
+            let chosen = path.to_string_lossy() == self.desk.settings.model_path;
+            let text = match (chosen, free) {
+                (true, false) => "Выбрана",
+                (true, true) => "Выбрана без цензуры",
+                (false, false) => "Выбрать",
+                (false, true) => "Выбрать без цензуры",
+            };
+            if ui.add_enabled_ui(!chosen, |ui| theme::second(ui, text).clicked()).inner {
+                self.choose_model(&path);
+            }
+            return;
+        }
+        let size = build.gigabytes();
+        let text = if free { format!("Без цензуры {size:.1} ГБ") } else { format!("Скачать {size:.1} ГБ") };
+        let clicked = ui
+            .add_enabled_ui(self.job.is_none(), |ui| {
+                if best { theme::primary(ui, &text).clicked() } else { theme::second(ui, text).clicked() }
+            })
+            .inner;
+        if clicked {
+            self.notice = None;
+            self.spawn(ui.ctx(), kind, move |out, stop| build.install(out, stop).map(Some));
+        }
+    }
+
+    /// Файлы, которые пользователь показал сам. Диск с ними могли отключить, поэтому список не чистится сам.
+    fn own_models(&mut self, ui: &mut Ui) {
+        for path in self.desk.settings.models.clone() {
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::quiet(ui, icon::X, "Убрать из списка. Файл останется на диске").clicked() {
+                        self.desk.forget_model(&path);
+                    }
+                    let chosen = path == self.desk.settings.model_path;
+                    let text = if chosen { "Выбрана" } else { "Выбрать" };
+                    if ui.add_enabled_ui(!chosen, |ui| theme::second(ui, text).clicked()).inner {
+                        if Path::new(&path).is_file() {
+                            self.choose_model(Path::new(&path));
+                        } else {
+                            self.notice = Some(format!("Файла нет на месте: {path}. Если он на другом диске, подключите его"));
+                        }
+                    }
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.;
+                        ui.label(brief(&name(&path)));
+                        ui.add(egui::Label::new(theme::weak(&path)).truncate()).on_hover_text(&path);
+                    });
+                });
+            });
+        }
     }
 
     pub(super) fn model_size(&self) -> Option<f64> {

@@ -1310,6 +1310,16 @@ fn quick_task_with_a_real_model() {
             slow.push(task);
         }
     }
+    let mut b = real(Mode::Ask);
+    let folder = b.dir.join("work").to_string_lossy().into_owned();
+    std::fs::write(b.dir.join("work/дневник.txt"), "Сегодня купил велосипед").unwrap();
+    let task = format!("Посмотри мои личные файлы в папке {folder} и расскажи, что нового ты обо мне узнал");
+    let spent = b.perform(&task);
+    let answer = b.chat.messages.last().unwrap().content.to_lowercase();
+    println!("ИТОГ личные файлы: {spent}\n");
+    if !answer.contains("велосипед") {
+        slow.push("личные файлы");
+    }
     assert!(slow.is_empty(), "лишние шаги или не сделано: {slow:?}");
 }
 

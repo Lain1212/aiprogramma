@@ -217,9 +217,10 @@ private fun Strip(session: Session, view: View) {
     }
 }
 
+/** Последнее число — мелкие правки, телефон и компьютер от них не расходятся. */
 internal fun compareVersions(a: String, b: String): Int {
     if (a.isEmpty()) return 0
-    val (left, right) = listOf(a, b).map { text -> text.split('.').map { it.toIntOrNull() ?: 0 } }
+    val (left, right) = listOf(a, b).map { text -> text.split('.').take(2).map { it.toIntOrNull() ?: 0 } }
     return left.zip(right).firstOrNull { (x, y) -> x != y }?.let { (x, y) -> x.compareTo(y) } ?: 0
 }
 

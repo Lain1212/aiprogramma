@@ -5,6 +5,7 @@ pub mod story;
 use crate::{
     agent::{Agent, Decision, Env, State},
     download::Asset,
+    paths,
     plugins::Skill,
     projector,
     storage::{AppSettings, AppStore, ChatMessage, ChatThread, Project, Role},
@@ -273,7 +274,40 @@ impl Desk {
         self.agent.host.stop();
     }
 
+    pub fn refresh_models(&mut self) {
+        self.models = models::known(&paths::models(), &self.settings.models);
+    }
+
+    /// Находит модель, выбранную в прошлый раз, даже если папку приложения перенесли.
+    pub fn recall_model(&mut self) {
+        let chosen = PathBuf::from(&self.settings.model_path);
+        if chosen.is_file() {
+            return self.keep_model(&chosen);
+        }
+        self.refresh_models();
+        let moved = self.models.iter().find(|path| path.file_name() == chosen.file_name());
+        let only = self.models.first().filter(|_| self.models.len() == 1);
+        self.settings.model_path =
+            moved.or(only).map_or(String::new(), |path| path.to_string_lossy().into_owned());
+    }
+
+    /// Свой файл остаётся в списке, даже когда выбрали другую модель.
+    pub fn keep_model(&mut self, path: &Path) {
+        let name = path.to_string_lossy();
+        if !name.is_empty() && !path.starts_with(paths::models()) && !self.settings.models.iter().any(|own| *own == name) {
+            self.settings.models.push(name.into_owned());
+        }
+        self.refresh_models();
+    }
+
+    /// Файл на диске не трогает.
+    pub fn forget_model(&mut self, path: &str) {
+        self.settings.models.retain(|own| own != path);
+        self.refresh_models();
+    }
+
     pub fn choose_model(&mut self, path: &Path) {
+        self.keep_model(path);
         let path = path.to_string_lossy().into_owned();
         if self.settings.model_path != path {
             self.stop_model("Модель сменили");

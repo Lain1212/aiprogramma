@@ -192,11 +192,15 @@ jobs:
       fail-fast: false
       matrix:
         task: [quick, files, window, browser]
+        model: [usual, free]
+        exclude:
+          - { task: window, model: free }
     runs-on: windows-latest
     timeout-minutes: 45
     env:
       TEST_TASK: ${{ matrix.task }}
-      MODEL: https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF/resolve/86835bf9949e4d14d6860f7910b1340ad4f271a9
+      USUAL: https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF/resolve/86835bf9949e4d14d6860f7910b1340ad4f271a9
+      FREE: https://huggingface.co/HauhauCS/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive/resolve/c09cdbcdb1fefad6d335809d445621b5f5ba0c6e
       ENGINE: https://github.com/ggml-org/llama.cpp/releases/download/b13418/llama-b13418-bin-win-cpu-x64.zip
     steps:
       - name: Get the test program
@@ -209,8 +213,9 @@ jobs:
         run: |
           curl.exe -sSfL -o engine.zip $env:ENGINE
           Expand-Archive engine.zip engine
-          curl.exe -sSfL -o model.gguf "$env:MODEL/Qwen3.5-4B-Q4_K_M.gguf"
-          curl.exe -sSfL -o mmproj.gguf "$env:MODEL/mmproj-F16.gguf"
+          $model = if ('${{ matrix.model }}' -eq 'free') { "$env:FREE/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf" } else { "$env:USUAL/Qwen3.5-4B-Q4_K_M.gguf" }
+          curl.exe -sSfL -o model.gguf $model
+          curl.exe -sSfL -o mmproj.gguf "$env:USUAL/mmproj-F16.gguf"
           $env:TEST_SERVER = (Get-ChildItem engine -Recurse -Filter llama-server.exe | Select-Object -First 1).FullName
           $env:TEST_GGUF = "$PWD/model.gguf"
           $env:TEST_MMPROJ = "$PWD/mmproj.gguf"

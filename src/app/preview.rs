@@ -199,7 +199,7 @@ fn preview() {
         let (tx, result) = mpsc::channel();
         std::mem::forget(tx);
         app.job = Some(Job {
-            kind: Kind::Model(1),
+            kind: Kind::Model(1, 0),
             label: "2.4 из 6.6 ГБ".into(),
             part: Some(0.36),
             stop: Arc::default(),
