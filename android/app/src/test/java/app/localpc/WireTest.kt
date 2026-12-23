@@ -77,9 +77,9 @@ class WireTest {
         val plan = listOf(Point("начать", true), Point("посчитать"))
         assertEquals("1 из 2 · Шагов: 14", progress(Goal("", plan, 14)))
         assertEquals("Шагов: 3", progress(Goal("", steps = 3)))
-        assertEquals("Прервалась · 1 из 2", progress(Goal("", plan, 14, true)))
-        assertEquals("Прервалась · Шагов: 3", progress(Goal("", steps = 3, paused = true)))
-        assertEquals("Прервалась", progress(Goal(paused = true)))
+        assertEquals("Не закончена · 1 из 2", progress(Goal("", plan, 14, true)))
+        assertEquals("Не закончена · Шагов: 3", progress(Goal("", steps = 3, paused = true)))
+        assertEquals("Не закончена", progress(Goal(paused = true)))
     }
 
     @Test

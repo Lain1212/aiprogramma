@@ -475,6 +475,75 @@ fn interrupted_work_goes_on_from_the_same_place() {
     assert_eq!(b.chat.messages.last().unwrap().content, "Готово, файлы на месте");
 }
 
+#[test]
+fn a_task_given_up_can_be_gone_on_with() {
+    let mut b = Bench::new(Mode::Auto);
+    b.say("Прочитай");
+    for i in 0..5 + 3 * 3 {
+        b.step("read_file", json!({"path":"нет.txt","lines":i + 1}));
+    }
+    b.reply("Файла нет. Где он лежит?");
+    assert!(b.quiet() && b.chat.goal.missed && !b.chat.goal.open);
+    b.with(|a, c, e| a.begin(c, e));
+    let body = (b.asked)().expect("продолжение");
+    let said = last(&body);
+    assert!(said.contains("Файла нет. Где он лежит?") && said.contains("продолжать ту же задачу"), "{said}");
+    assert!(body["tool_choice"].is_null() && !said.contains("Инструменты отключены"), "{said}");
+    assert!(b.chat.goal.open && !b.chat.goal.missed);
+}
+
+#[test]
+fn words_go_on_with_an_unfinished_task_or_start_another() {
+    for same in [true, false] {
+        let mut b = Bench::new(Mode::Auto);
+        b.say("Собери отчёт");
+        b.step("plan", json!({"done":[],"left":["посчитать","записать"]}));
+        b.write(1);
+        b.with(|a, c, _| a.stop(c, "Остановлено"));
+        b.out.send(Event::Done(Err(Failure::Stopped)));
+        b.tick();
+        let mut message = ChatMessage::new(Role::User, "давай дальше");
+        message.amid = true;
+        b.chat.push(message);
+        b.with(|a, c, e| a.begin(c, e));
+        let question = (b.asked)().expect("вопрос о сообщении");
+        assert!(asks(&question, "same") && last(&question).contains("«Собери отчёт»"), "{}", last(&question));
+        assert!(last(&question).contains("«давай дальше»"));
+        b.reply(&json!({"wants":"продолжить","same":same}).to_string());
+        let body = (b.asked)().expect("работа");
+        assert!(!asks(&body, "same") && last(&body).contains("давай дальше"));
+        let said = b.chat.messages.iter().rfind(|m| m.role == Role::User).unwrap();
+        assert!(said.added == same && !said.amid && said.content == "давай дальше");
+        assert_eq!(context::goal(&b.chat.messages).contains("Собери отчёт"), same);
+        assert_eq!(recap::plan(&b.chat.messages).is_some(), same);
+        assert!(b.chat.goal.open);
+    }
+}
+
+#[test]
+fn work_done_by_commands_is_not_a_circle() {
+    for changed in [true, false] {
+        let mut b = Bench::new(Mode::Auto);
+        b.say("Напиши программу");
+        for i in 0..80 {
+            b.with(|a, c, e| {
+                c.messages.pop();
+                a.pose(c, "run_command", json!({"command":format!("шаг {i}")}).to_string());
+                a.state = State::Working("Команда".into());
+                a.completed(c, e, Output { changed, ..Output::text("Готово, код 0\n(вывода нет)".into()) });
+            });
+            let mut body = (b.asked)().expect("следующий шаг");
+            while asks(&body, "notes") {
+                b.reply(&json!({"notes":["Код от архива 7431"]}).to_string());
+                body = (b.asked)().expect("следующий шаг");
+            }
+            assert!(body["tool_choice"].is_null(), "шаг {i}");
+        }
+        let astray = b.chat.messages.iter().filter(|m| m.aside == Some(Aside::Failed)).count();
+        assert_eq!(astray == 0, changed, "свёрнуто шагов: {astray}");
+    }
+}
+
 /// Записывает в чат уже сделанное действие.
 pub(super) fn acted(chat: &mut ChatThread, name: &str, args: Value, title: &str, said: &str) {
     let id = uuid::Uuid::new_v4().to_string();
@@ -638,6 +707,50 @@ fn half_done_task_with_a_real_model() {
         serde_json::from_str::<Value>(&said).unwrap()["verdict"].as_str().unwrap().to_owned()
     });
     assert_eq!(verdicts, ["more", "done"]);
+}
+
+#[test]
+#[ignore = "Interactive Windows. Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
+fn words_about_an_unfinished_task_with_a_real_model() {
+    if skipped("long") {
+        return;
+    }
+    let mut b = real(Mode::Auto);
+    while b.agent.host.ready().is_none() {
+        b.tick();
+        thread::sleep(Duration::from_millis(5));
+    }
+    let mut wrong = Vec::new();
+    for (words, same) in [
+        ("продолжай", true),
+        ("давай дальше, чё встал", true),
+        ("не туда, складывай всё в папку оценки", true),
+        ("и ещё посчитай средний балл", true),
+        ("какая завтра погода в Москве?", false),
+        ("забей на это. Открой ютуб", false),
+        ("спасибо, теперь напиши стих про кота", false),
+    ] {
+        b.chat = ChatThread::blank();
+        b.chat.push(ChatMessage::new(Role::User, "Прочитай все отзывы в папке reviews и для каждого запиши в папку results, хороший он или плохой"));
+        for i in 1..=4 {
+            let said = format!("reviews/{i}.txt · строки 1–2 из 2\nОтзыв {i}. Товар понравился, беру ещё.");
+            acted(&mut b.chat, "read_file", json!({"path":format!("reviews/{i}.txt")}), &format!("Читаю {i}.txt"), &said);
+            let args = json!({"path":format!("results/{i}.txt"),"content":"хороший"});
+            acted(&mut b.chat, "write_file", args, &format!("Записываю {i}.txt"), "Создан");
+        }
+        let mut message = ChatMessage::new(Role::User, words);
+        message.amid = true;
+        b.chat.push(message);
+        b.with(|a, c, e| a.begin(c, e));
+        let (said, _) = hear(&mut b);
+        println!("ИТОГ слова «{words}»: {said}");
+        if serde_json::from_str::<Value>(&said).unwrap()["same"] != same {
+            wrong.push(words);
+        }
+        b.agent.turn = Turn::default();
+        b.agent.state = State::Idle;
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 #[test]

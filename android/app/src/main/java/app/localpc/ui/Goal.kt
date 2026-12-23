@@ -46,7 +46,7 @@ import app.localpc.data.Point
 
 /** Сколько уже сделано. Что происходит прямо сейчас, пишет лента. */
 internal fun progress(goal: Goal): String = listOfNotNull(
-    "Прервалась".takeIf { goal.paused },
+    "Не закончена".takeIf { goal.paused },
     "${goal.plan.count { it.done }} из ${goal.plan.size}".takeIf { goal.plan.isNotEmpty() },
     "Шагов: ${goal.steps}".takeIf { goal.steps > 0 && !(goal.paused && goal.plan.isNotEmpty()) },
 ).joinToString(" · ")

@@ -282,3 +282,20 @@ fn interrupted_work_can_be_continued() {
     assert!(b.desk.agent.idle() && !b.desk.interrupted(&id) && b.desk.resume(&id).is_err());
     assert!(story::goal(&b.desk, b.desk.chat(&id).unwrap()).is_none());
 }
+
+#[test]
+fn words_after_a_stop_go_on_with_the_same_task() {
+    let mut b = Bench::new();
+    let id = b.desk.start("", user("создай папку")).unwrap();
+    b.act("plan", json!({"done":[],"left":["создать"]}));
+    b.desk.stop("Остановлено");
+    b.out.send(Event::Done(Err(Failure::Stopped)));
+    b.desk.tick().unwrap();
+    b.desk.send(&id, user("продолжай")).unwrap();
+    let heard = b.heard();
+    assert!(heard.contains("создай папку") && heard.contains("продолжай"), "{heard}");
+    b.reply("{\"wants\":\"продолжить\",\"same\":true}");
+    assert!(b.desk.working_on(&id) && b.heard().contains("Пользователь дописал"));
+    let goal = story::goal(&b.desk, b.desk.chat(&id).unwrap()).unwrap();
+    assert_eq!((goal.text.as_str(), goal.points.len()), ("создай папку / продолжай", 1));
+}

@@ -266,6 +266,8 @@ pub struct ChatMessage {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub added: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub amid: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub spoken: bool,
     /// Спросили из строки поверх чужой программы.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -300,6 +302,7 @@ impl ChatMessage {
             tool: None,
             images: Vec::new(),
             added: false,
+            amid: false,
             spoken: false,
             quick: false,
             planned: None,
@@ -340,6 +343,12 @@ pub struct Goal {
     pub missed: bool,
     /// Сколько секунд помощник над ней работал.
     pub spent: f32,
+}
+
+impl Goal {
+    pub fn unmet(self) -> bool {
+        self.open || self.missed
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

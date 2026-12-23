@@ -39,7 +39,8 @@ impl Watch {
             / words.len().max(1) as f32;
         self.seen.extend(&words);
         self.old = false;
-        if changed {
+        let same = call.name == "run_command" && near && words.len() >= FEW && new < 0.1;
+        if changed && !same {
             self.looks = 0;
             self.stale = self.stale.saturating_sub(2);
             return Advice::Go;
@@ -180,6 +181,23 @@ mod tests {
             assert_eq!(watch.step(&call("edit_file", format!("правка {i}")), "Изменён", true), Advice::Go);
             assert_eq!(watch.step(&call("run_command", "cargo build".into()), errors, false), Advice::Go);
         }
+    }
+
+    #[test]
+    fn writing_code_by_commands_is_work_but_the_same_failure_is_not() {
+        let mut watch = Watch::default();
+        for i in 0..60 {
+            let script = format!("Set-Content часть{i}.py 'print({i})'");
+            assert_eq!(watch.step(&call("run_command", script), "Готово, код 0\n(вывода нет)", true), Advice::Go, "{i}");
+        }
+        let said = "Traceback line ten in module main: undefined name result";
+        let advice: Vec<_> = (0..7)
+            .map(|i| {
+                let script = format!("Set-Content main.py '{}{i}'; python main.py", "код ".repeat(60));
+                watch.step(&call("run_command", script), said, true)
+            })
+            .collect();
+        assert_eq!((advice[0], advice[3], advice[6]), (Advice::Go, Advice::Warn, Advice::Stop));
     }
 
     #[test]

@@ -95,6 +95,7 @@ pub(super) enum About {
     Notes,
     /// Сколько раз нужно то же самое нажатие.
     Again,
+    Same(usize),
 }
 
 /// Как задача движется к цели.
@@ -150,6 +151,13 @@ impl Way {
         }
     }
 
+    pub fn unplaced(&self) -> Option<usize> {
+        match self.quiz.as_ref()?.about {
+            About::Same(at) => Some(at),
+            _ => None,
+        }
+    }
+
     /// Другой способ уже искали, и он пока ничего не дал.
     pub fn stuck(&self) -> bool {
         self.stalls > 0
@@ -173,6 +181,7 @@ impl Agent {
             About::Goal(_) => "Сверяюсь с целью",
             About::Notes => "Записываю важное",
             About::Again => "Проверяю, нужно ли повторить",
+            About::Same(_) => "Читаю сообщение",
         })
     }
 
@@ -186,43 +195,55 @@ impl Agent {
         let fresh = chat.messages.last().is_none_or(|m| m.role == Role::User);
         if let Some(ask) = chat.messages.last_mut().filter(|_| fresh) {
             ask.hint.clear();
+            ask.amid = false;
             chat.goal.spent = 0.;
+            chat.goal.missed = false;
         }
         chat.goal.open = true;
         self.turn.way.before = chat.goal.spent;
         fresh
     }
 
+    pub(super) fn wonders(&self, chat: &ChatThread, env: &Env) -> bool {
+        let Some((last, before)) = chat.messages.split_last() else { return false };
+        last.amid && (acts(before) > 0 || plan(before).is_some()) && super::called(env.skills, &last.content).is_none()
+    }
+
+    pub(super) fn wonder(&mut self, chat: &mut ChatThread, env: &Env) {
+        chat.goal.open = true;
+        self.turn.way.quiz = Some(Quiz::new(About::Same(chat.messages.len() - 1)));
+        self.generate(chat, env);
+    }
+
+    fn placed(&mut self, chat: &mut ChatThread, env: &Env, at: usize, said: &Value) {
+        let mut message = chat.messages.remove(at);
+        message.amid = false;
+        if said["same"] != true {
+            chat.push(message);
+            return self.set_out(chat, env);
+        }
+        mend(chat);
+        message.added = true;
+        chat.push(message);
+        (self.turn.way.before, self.turn.way.mark) = (chat.goal.spent, chat.messages.len());
+        self.generate(chat, env);
+    }
+
     /// Продолжает с того места, где работу прервали.
     pub(super) fn pick_up(&mut self, chat: &mut ChatThread) {
-        let unsaid = |m: &ChatMessage| {
-            m.role == Role::Assistant && m.is_blank() && m.notice.is_none() && m.aside.is_none()
-        };
-        while chat.messages.last().is_some_and(unsaid) {
-            chat.messages.pop();
-        }
-        set_apart(&mut chat.messages);
-        if let Some(asked) = chat.messages.iter().rposition(|m| !m.calls.is_empty()) {
-            let answered = |id: &str| {
-                let mut results = chat.messages[asked..].iter().filter_map(|m| m.tool.as_ref());
-                results.any(|t| t.call_id == id)
-            };
-            let calls = chat.messages[asked].calls.clone();
-            for call in calls.into_iter().filter(|call| !answered(&call.id)).collect::<Vec<_>>() {
-                let text = "Неизвестно, выполнилось ли это: работа прервалась. Проверь, прежде чем повторять.";
-                let mut message = ChatMessage::new(Role::Tool, text);
-                message.tool = Some(ToolResult {
-                    call_id: call.id,
-                    title: super::kinds::of(&call.name).label.into(),
-                    outcome: Outcome::Failed,
-                    observation: false,
-                });
-                chat.push(message);
+        let missed = mend(chat);
+        let begun = chat.messages.last_mut().filter(|m| unfinished(m));
+        if let Some(last) = begun {
+            if missed {
+                let said = line(&last.content, 400);
+                last.aside = Some(Aside::Early);
+                hint(chat, &format!(
+                    "\n[Ты закончил на этом: «{said}». Пользователь просит продолжать ту же задачу. Если он уже сделал то, что было нужно от него, проверь это и иди дальше. Если нет, возьми способ, которого ещё не пробовал. Сделанное не повторяй.]"
+                ));
+            } else {
+                last.notice = None;
+                self.turn.way.carry = true;
             }
-        }
-        if let Some(last) = chat.messages.last_mut().filter(|m| unfinished(m)) {
-            last.notice = None;
-            self.turn.way.carry = true;
         } else if acts(&chat.messages) > 0 {
             hint(
                 chat,
@@ -356,6 +377,10 @@ impl Agent {
                 (at, goal_question(&context::asks(&chat.messages, 1_500), &chat.messages[at].content, read))
             }
             About::Notes => (chat.messages.len(), notes_question(&context::goal(&chat.messages))),
+            About::Same(at) => {
+                let before = context::asks(&chat.messages[..at], 1_500);
+                (at, same_question(&before, &chat.messages[at].content))
+            }
             About::Again => {
                 // Нажатие ещё не сделано, поэтому его в вопросе нет.
                 let at = chat.messages.iter().rposition(|m| !m.calls.is_empty());
@@ -370,7 +395,7 @@ impl Agent {
         };
         let answer = chat.messages.split_off(at);
         let mut body = match about {
-            About::Goal(_) | About::Again => self.body(chat, env, ready, system, tools),
+            About::Goal(_) | About::Again | About::Same(_) => self.body(chat, env, ready, system, tools),
             About::Notes => {
                 self.compose(chat, limit, env, ready, system, tools)
             }
@@ -381,7 +406,11 @@ impl Agent {
         let extra = self.sent.saturating_sub(room);
         let freed = body["messages"].as_array_mut().and_then(|messages| {
             let freed = trim(messages, extra)?;
-            append(messages, &ask.text);
+            let apart = matches!(about, About::Same(_)) && messages.last().is_none_or(|m| m["role"] != "user");
+            match apart {
+                true => messages.push(json!({"role":"user","content":ask.text.trim_start()})),
+                false => append(messages, &ask.text),
+            }
             Some(freed)
         });
         let Some(freed) = freed else {
@@ -389,6 +418,7 @@ impl Agent {
             match about {
                 About::Goal(_) => self.finish(chat, None),
                 About::Again => self.count_again(chat, env, &Value::Null),
+                About::Same(at) => self.placed(chat, env, at, &Value::Null),
                 About::Notes => return false,
             }
             return true;
@@ -442,6 +472,7 @@ impl Agent {
         match quiz.about {
             About::Goal(at) => self.judge(chat, env, at, &said),
             About::Again => self.count_again(chat, env, &said),
+            About::Same(at) => self.placed(chat, env, at, &said),
             About::Notes => {
                 self.note(chat, &said);
                 self.turn.way.noted = true;
@@ -600,6 +631,18 @@ fn goal_question(goal: &str, answer: &str, read: Option<&str>) -> Ask {
     }
 }
 
+fn same_question(before: &str, said: &str) -> Ask {
+    let said = if said.trim().is_empty() { "(только картинка)".into() } else { crate::text::clip_middle(said, 1_500) };
+    Ask {
+        text: format!(
+            "\n\n[Вопрос приложения. Раньше пользователь просил: «{before}». Эта задача не закончена. Сейчас он написал: «{said}». Ответь JSON. wants: чего он хочет этим сообщением, коротко. same: true — он хочет, чтобы ты продолжил ту же задачу, отвечает на твой вопрос о ней, исправляет её или дополняет; false — это другая просьба или просто разговор.]"
+        ),
+        schema: json!({"type":"object","additionalProperties":false,"required":["wants","same"],
+            "properties":{"wants":{"type":"string","maxLength":120},"same":{"type":"boolean"}}}),
+        longest: 150,
+    }
+}
+
 fn notes_question(goal: &str) -> Ask {
     Ask {
         text: format!(
@@ -649,6 +692,40 @@ fn append(messages: &mut [Value], text: &str) {
         Value::Array(parts) => parts.push(json!({"type":"text","text":text})),
         _ => (),
     }
+}
+
+fn mend(chat: &mut ChatThread) -> bool {
+    let missed = std::mem::take(&mut chat.goal.missed);
+    let unsaid = |m: &ChatMessage| {
+        m.role == Role::Assistant && m.is_blank() && m.notice.is_none() && m.aside.is_none()
+    };
+    while chat.messages.last().is_some_and(unsaid) {
+        chat.messages.pop();
+    }
+    set_apart(&mut chat.messages);
+    if let Some(asked) = chat.messages.iter().rposition(|m| !m.calls.is_empty()) {
+        let answered = |id: &str| {
+            let mut results = chat.messages[asked..].iter().filter_map(|m| m.tool.as_ref());
+            results.any(|t| t.call_id == id)
+        };
+        let calls = chat.messages[asked].calls.clone();
+        for call in calls.into_iter().filter(|call| !answered(&call.id)).collect::<Vec<_>>() {
+            let text = "Неизвестно, выполнилось ли это: работа прервалась. Проверь, прежде чем повторять.";
+            let mut message = ChatMessage::new(Role::Tool, text);
+            message.tool = Some(ToolResult {
+                call_id: call.id,
+                title: super::kinds::of(&call.name).label.into(),
+                outcome: Outcome::Failed,
+                observation: false,
+            });
+            chat.push(message);
+        }
+    }
+    let at = anchor(chat, chat.messages.len());
+    if let Some(message) = chat.messages.get_mut(at).filter(|_| missed) {
+        message.hint.clear();
+    }
+    missed
 }
 
 fn unfinished(message: &ChatMessage) -> bool {

@@ -443,19 +443,20 @@ impl Agent {
             );
         }
         let acted = !output.failed && call.name != kinds::PLAN;
+        let fruitful = acted || output.changed;
         let nature = kinds::of(&call.name).nature;
         let changed = match nature {
-            Nature::Looks | Nature::Checks => false,
+            Nature::Looks | Nature::Checks => output.changed,
             Nature::Inputs => self.turn.smooth,
             Nature::Changes => !foreign::reads(&call, &self.offer, &self.servers),
         };
         if acted && (changed || call.name == "run_command") {
             self.turn.guard.moved_on();
         }
-        if acted && stuck.is_none() && self.advise(chat, &call, &said, changed, &mut output) {
+        if fruitful && stuck.is_none() && self.advise(chat, &call, &said, changed, &mut output) {
             stuck = Some(Stuck::Circle);
         }
-        let useful = acted && (changed || !self.turn.watch.old());
+        let useful = fruitful && !self.turn.watch.old();
         self.record(chat, env, &title, output, false);
         // Если страница сменилась, та же кнопка на ней уже другая.
         let moved = acted && self.turn.halt.is_some();

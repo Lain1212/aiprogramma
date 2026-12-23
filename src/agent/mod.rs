@@ -66,6 +66,7 @@ pub struct Output {
     pub settled: bool,
     /// Команда ничего не меняла.
     pub looked: bool,
+    pub changed: bool,
     /// Это ещё не ответ: сначала агент решает, что делать дальше.
     pub aside: Option<Aside>,
 }
@@ -309,6 +310,13 @@ impl Agent {
         if env.settings.mode != Mode::Chat {
             judge::warm();
         }
+        if self.wonders(chat, env) {
+            return self.wonder(chat, env);
+        }
+        self.set_out(chat, env);
+    }
+
+    fn set_out(&mut self, chat: &mut ChatThread, env: &Env) {
         if self.aim(chat) {
             self.summon(chat, env);
         } else {
@@ -385,6 +393,15 @@ impl Agent {
 
     fn heed(&mut self, chat: &mut ChatThread, env: &Env) -> bool {
         let Some(mut message) = self.addition.take() else { return false };
+        if let Some(asked) = self.turn.way.unplaced().and_then(|at| chat.messages.get_mut(at)) {
+            if !asked.content.is_empty() && !message.content.is_empty() {
+                asked.content.push('\n');
+            }
+            asked.content.push_str(&message.content);
+            asked.images.append(&mut message.images);
+            self.generate(chat, env);
+            return true;
+        }
         let unmade = self.unmade();
         self.skip_rest(chat, env, "Не выполнялось: пользователь дополнил задачу.");
         goal::hint(chat, &unmade);

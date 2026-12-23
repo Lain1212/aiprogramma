@@ -450,9 +450,9 @@ class ScreensTest {
 
     @Test
     fun goalPaused() = shot("27-goal-paused", view(report[0]).with(goal.copy(paused = true))) {
-        seen("Прервалась · 2 из 5")
+        seen("Не закончена · 2 из 5")
         compose.onNodeWithText("Продолжить").assertIsEnabled()
-        tap("Прервалась · 2 из 5")
+        tap("Не закончена · 2 из 5")
         seen("Сделать общий итог")
     }
 
@@ -462,7 +462,7 @@ class ScreensTest {
         "28-goal-waits",
         view(report[0], look = Look.Dark).with(goal.copy(plan = emptyList(), paused = true)).copy(home = home),
     ) {
-        seen("Прервалась · Шагов: 14")
+        seen("Не закончена · Шагов: 14")
         compose.onNodeWithText("Продолжить").assertIsNotEnabled()
     }
 

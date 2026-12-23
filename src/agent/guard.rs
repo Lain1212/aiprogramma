@@ -2,6 +2,7 @@
 use super::{
     Agent, Decision, Env, Output, State,
     act::{LOGINS, PRIVATE},
+    files,
     judge::{self, Closed, Level, Verdict},
     policy::{self, Places},
     recall,
@@ -9,7 +10,7 @@ use super::{
     tools::Tool,
 };
 use crate::storage::{AppSettings, ChatThread, Mode};
-use std::{collections::HashSet, fmt, path::PathBuf};
+use std::{collections::HashSet, fmt, path::PathBuf, time::SystemTime};
 
 /// Столько раз за задачу модель может толкнуться в закрытую дверь.
 const PUSHES: usize = 3;
@@ -207,8 +208,14 @@ impl Agent {
         let verdict = &self.turn.guard.verdict;
         let looked = verdict.level == Level::Free;
         let how = How { cage, opens: verdict.opens, own: verdict.closed == Some(Closed::Own) };
+        let alters = verdict.alters;
         if let Tool::Command { command, dir, seconds } = tool {
-            self.work(move |cancel| Ok(Output { looked, ..shell::run(&command, &dir, seconds, cancel, &how)? }));
+            self.work(move |cancel| {
+                let since = SystemTime::now();
+                let done = shell::run(&command, &dir, seconds, cancel, &how)?;
+                let changed = !looked && (alters && !done.failed || files::touched(&dir, since));
+                Ok(Output { looked, changed, ..done })
+            });
         }
     }
 }

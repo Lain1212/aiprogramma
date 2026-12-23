@@ -527,3 +527,22 @@ fn the_list_matches_the_real_powershell() {
     assert!(seen.len() > 60, "{}", String::from_utf8_lossy(&output.stderr));
     assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
 }
+
+#[test]
+fn a_command_that_writes_is_told_from_one_that_looks() {
+    let mut desk = Desk::new();
+    for script in [
+        "Set-Content a.txt 1",
+        "'1' > новый.txt",
+        "(Get-Content a.txt) -replace '1','2' | Set-Content a.txt",
+        "New-Item -ItemType Directory новая",
+        "Remove-Item a.txt",
+        "Copy-Item a.txt c.txt",
+    ] {
+        desk.expect(script, |verdict| verdict.alters);
+    }
+    for script in ["Get-Content a.txt", "Get-ChildItem", "$x = 1; $x + 1", "Get-Process | Sort-Object CPU"] {
+        desk.expect(script, |verdict| !verdict.alters);
+    }
+    desk.end();
+}

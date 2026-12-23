@@ -199,7 +199,7 @@ impl Desk {
     }
 
     /// Отправляет сообщение. Если помощник занят этим же чатом, дополняет задачу.
-    pub fn send(&mut self, id: &str, message: ChatMessage) -> Result<()> {
+    pub fn send(&mut self, id: &str, mut message: ChatMessage) -> Result<()> {
         ensure!(!message.content.is_empty() || !message.images.is_empty(), "Пустое сообщение");
         if self.working_on(id) {
             let ChatMessage { content, images, .. } = message;
@@ -209,7 +209,9 @@ impl Desk {
             return Ok(());
         }
         self.free()?;
-        self.chat_mut(id)?.push(message);
+        let chat = self.chat_mut(id)?;
+        message.amid = chat.goal.unmet() && message.planned.is_none() && !message.quick;
+        chat.push(message);
         self.begin(id)
     }
 
@@ -246,7 +248,7 @@ impl Desk {
 
     /// Задача начата, не закончена, и сейчас ею никто не занят.
     pub fn interrupted(&self, id: &str) -> bool {
-        !self.working_on(id) && self.chat(id).is_some_and(|chat| chat.goal.open)
+        !self.working_on(id) && self.chat(id).is_some_and(|chat| chat.goal.unmet())
     }
 
     /// Продолжает прерванную задачу с того места, где она остановилась.

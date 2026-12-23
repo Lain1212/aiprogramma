@@ -19,7 +19,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let hint = "Помощник продолжит с того места, где остановился";
                     resume = theme::second(ui, "Продолжить").on_hover_text(hint).clicked();
-                    theme::caption(ui, theme::weak("Работа прервалась"));
+                    theme::caption(ui, theme::weak("Цель пока не достигнута"));
                 });
             }
         });

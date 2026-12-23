@@ -59,6 +59,7 @@ pub struct Verdict {
     pub clear: bool,
     /// Запускает программы, а не только команды самого PowerShell.
     pub runs: bool,
+    pub alters: bool,
     pub opens: Opens,
     /// Куда можно писать с урезанными правами.
     pub folders: Vec<PathBuf>,
@@ -192,6 +193,7 @@ impl Scale<'_> {
     }
 
     fn change(&mut self, place: &Place, how: &str) {
+        self.all.alters |= *place != Place::Other;
         let how = if how.is_empty() { None } else { Some(how) };
         match place {
             Place::File(spot) => {
@@ -220,6 +222,7 @@ impl Scale<'_> {
     }
 
     fn erase(&mut self, place: &Place) {
+        self.all.alters |= *place != Place::Other;
         match place {
             Place::File(spot) => {
                 self.guard(&spot.path);

@@ -11,6 +11,7 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
+    time::SystemTime,
 };
 
 const MAX_FILE: u64 = 20 * 1024 * 1024;
@@ -233,6 +234,31 @@ fn junk(path: &Path, name: &str) -> bool {
         || path == crate::paths::browser()
 }
 
+pub fn touched(dir: &Path, since: SystemTime) -> bool {
+    let fresh = |meta: &fs::Metadata| meta.modified().is_ok_and(|at| at >= since);
+    let mut pending = vec![(dir.to_owned(), 0)];
+    let mut left = 20_000;
+    while let Some((dir, depth)) = pending.pop() {
+        if fs::metadata(&dir).is_ok_and(|meta| fresh(&meta)) {
+            return true;
+        }
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten().take(left) {
+            left -= 1;
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() && junk(&entry.path(), &entry.file_name().to_string_lossy()) {
+                continue;
+            }
+            if meta.is_file() && fresh(&meta) {
+                return true;
+            }
+            if meta.is_dir() && !crate::platform::is_link(&meta) && depth < 8 {
+                pending.push((entry.path(), depth + 1));
+            }
+        }
+    }
+    false
+}
+
 fn lines_with(path: &Path, bytes: u64, text: &str) -> Option<String> {
     if bytes > 4 * 1024 * 1024 || is_image(path) {
         return None;
@@ -398,6 +424,32 @@ mod tests {
             assert!(resolve(bad, &work).is_err(), "{bad}");
         }
         assert!(resolve("50% готово.txt", &work).unwrap().ends_with("50% готово.txt"));
+    }
+
+    #[test]
+    fn a_change_anywhere_in_a_folder_is_noticed() {
+        let dir = std::env::temp_dir().join(format!("Перемены {}", uuid::Uuid::new_v4()));
+        let deep = dir.join("src/глубже");
+        fs::create_dir_all(&deep).unwrap();
+        fs::create_dir_all(dir.join("node_modules")).unwrap();
+        fs::write(deep.join("a.py"), "1").unwrap();
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(60));
+        let since = || {
+            pause();
+            let now = SystemTime::now();
+            pause();
+            now
+        };
+        let now = since();
+        assert!(!touched(&dir, now));
+        fs::write(dir.join("node_modules/b.js"), "1").unwrap();
+        assert!(!touched(&dir, now), "чужие библиотеки не в счёт");
+        fs::write(deep.join("a.py"), "2").unwrap();
+        assert!(touched(&dir, now));
+        let now = since();
+        fs::remove_file(deep.join("a.py")).unwrap();
+        assert!(touched(&dir, now), "удаление тоже перемена");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
