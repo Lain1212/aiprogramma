@@ -44,10 +44,15 @@ impl Watch {
             self.stale = self.stale.saturating_sub(2);
             return Advice::Go;
         }
+        // Похожие отзывы или счета состоят из одних и тех же слов, но читать их всё равно нужно.
+        let unseen = place(call).is_some_and(|at| self.places.insert(at));
+        if unseen && call.name == "read_file" {
+            self.stale = self.stale.saturating_sub(1);
+            return Advice::Go;
+        }
         self.looks += 1;
         let long = self.looks > LIMIT;
-        // Похожие отзывы или счета состоят из одних и тех же слов, но читать их всё равно нужно.
-        if place(call).is_some_and(|at| self.places.insert(at) && (!long || call.name == "read_file")) {
+        if unseen && !long {
             self.stale = self.stale.saturating_sub(1);
         } else if words.len() >= FEW || long {
             self.old = new < 0.1 || (near || long) && new < 0.35;
@@ -179,8 +184,23 @@ mod tests {
             let call = call("read_file", format!("{{\"path\":\"отзыв{i}.txt\"}}"));
             watch.step(&call, "отзыв покупателя: всё хорошо, доставка быстрая, спасибо магазину", false)
         };
-        assert!((0..100).all(|i| matches!(read(i), Advice::Go | Advice::Check)));
+        // Напоминание посреди чтения сбивало модель: она бросала файлы недочитанными.
+        assert!((0..100).all(|i| read(i) == Advice::Go));
         assert!((0..100).any(|_| read(5) == Advice::Stop));
+    }
+
+    /// Файлы на диске кончаются, а похожие страницы можно открывать без конца.
+    #[test]
+    fn similar_pages_are_opened_only_for_so_long() {
+        let mut watch = Watch::default();
+        let mut open = |i: usize| {
+            let call = call("open_page", format!("{{\"url\":\"https://shop.ru/item/{i}\"}}"));
+            watch.step(&call, "товар дня: скидка, доставка завтра, отзывы, гарантия, купить", false)
+        };
+        let advice: Vec<_> = (0..LIMIT).map(&mut open).collect();
+        assert!(advice.iter().all(|a| matches!(a, Advice::Go | Advice::Check)));
+        assert_eq!(advice[CHECK - 1], Advice::Check);
+        assert!((LIMIT..LIMIT + STOP).any(|i| open(i) == Advice::Stop));
     }
 
     #[test]

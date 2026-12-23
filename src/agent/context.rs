@@ -46,17 +46,17 @@ fn recent(indexes: Vec<usize>, keep: usize) -> usize {
 }
 
 /// О чём попросил пользователь, вместе с тем, что дописал потом.
-pub fn asks(messages: &[ChatMessage]) -> String {
+pub fn asks(messages: &[ChatMessage], longest: usize) -> String {
     let asks: Vec<_> = messages[task(messages).min(messages.len())..]
         .iter()
         .filter(|m| m.role == Role::User && !m.content.trim().is_empty())
-        .map(|m| line(&m.content, 300))
+        .map(|m| line(&m.content, longest))
         .collect();
     asks.join(" / ")
 }
 
 pub fn goal(messages: &[ChatMessage]) -> String {
-    format!("«{}»", asks(messages))
+    format!("«{}»", asks(messages, 300))
 }
 
 // llama.cpp не перечитывает неизменное начало запроса, поэтому переписка только дописывается.

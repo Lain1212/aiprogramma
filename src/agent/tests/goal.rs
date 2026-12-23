@@ -81,7 +81,7 @@ fn hundreds_of_steps_reach_the_end() {
 #[test]
 fn the_question_about_the_goal_keeps_the_same_tools() {
     let mut b = Bench::new(Mode::Auto);
-    b.say("Создай файлы");
+    b.say(LONG);
     let mut offer = crate::mcp::Offer::default();
     let tool = json!({"name":"echo","description":"Повторяет","inputSchema":{"type":"object"}});
     offer.add("unity", &crate::mcp::fixture::known(&[tool]), &Default::default());
@@ -94,7 +94,8 @@ fn the_question_about_the_goal_keeps_the_same_tools() {
     assert!(body["tools"].to_string().contains("unity__echo"));
     b.reply("Готово");
     let question = (b.asked)().expect("вопрос о цели");
-    assert!(asks(&question, "verdict"));
+    assert!(asks(&question, "verdict") && asks(&question, "last"));
+    assert!(last(&question).contains("сколько плохих."), "просьба нужна целиком: {}", last(&question));
     assert_eq!(question["tools"], body["tools"]);
 }
 
@@ -453,23 +454,25 @@ fn interrupted_work_goes_on_from_the_same_place() {
     assert_eq!(b.chat.messages.last().unwrap().content, "Готово, файлы на месте");
 }
 
+/// Записывает в чат уже сделанное действие.
+fn acted(chat: &mut ChatThread, name: &str, args: Value, title: &str, said: &str) {
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut asked = ChatMessage::new(Role::Assistant, "");
+    asked.calls.push(ToolCall { id: id.clone(), name: name.into(), arguments: args.to_string() });
+    let mut done = ChatMessage::new(Role::Tool, said);
+    done.tool = Some(ToolResult { call_id: id, title: title.into(), outcome: Outcome::Ok, observation: false });
+    chat.messages.extend([asked, done]);
+}
+
 #[test]
 fn a_huge_chat_fits_quickly_and_keeps_what_matters() {
     let mut chat = ChatThread::blank();
     chat.push(ChatMessage::new(Role::User, "Перебери весь архив"));
     for i in 0..1000 {
-        let mut asked = ChatMessage::new(Role::Assistant, "");
-        let arguments = json!({"command":format!("шаг {i}")}).to_string();
-        asked.calls.push(ToolCall { id: i.to_string(), name: "run_command".into(), arguments });
-        let mut done = ChatMessage::new(Role::Tool, format!("Готово, код 0\n{}", "вывод ".repeat(40)));
-        done.tool = Some(ToolResult {
-            call_id: i.to_string(),
-            title: format!("Шаг {i}"),
-            outcome: if i == 500 { Outcome::Failed } else { Outcome::Ok },
-            observation: false,
-        });
-        chat.messages.extend([asked, done]);
+        let said = format!("Готово, код 0\n{}", "вывод ".repeat(40));
+        acted(&mut chat, "run_command", json!({"command":format!("шаг {i}")}), &format!("Шаг {i}"), &said);
     }
+    chat.messages[1002].tool.as_mut().unwrap().outcome = Outcome::Failed;
     let mut added = ChatMessage::new(Role::User, "и подпиши папки");
     added.added = true;
     chat.messages.insert(401, added);
@@ -489,7 +492,7 @@ fn a_huge_chat_fits_quickly_and_keeps_what_matters() {
 fn hear(b: &mut Bench) -> (String, Reply) {
     let start = Instant::now();
     let mut said = String::new();
-    while start.elapsed() < Duration::from_secs(300) {
+    while start.elapsed() < Duration::from_secs(900) {
         match b.agent.host.poll() {
             Some(Signal::Delta(Delta::Text(text))) => said.push_str(&text),
             Some(Signal::Done(result)) => return (said, result.unwrap()),
@@ -571,6 +574,51 @@ fn reviews(folder: &std::path::Path) -> Vec<(&'static str, bool)> {
     kinds
 }
 
+const LONG: &str = "В папке reviews лежат отзывы. Начни с amber.txt: в конце каждого отзыва написано, какой читать \
+    следующим. Пройди всю цепочку до последнего отзыва, читай по одному. Для каждого отзыва из цепочки \
+    создай в папке results файл с тем же именем, внутри одно слово: хороший или плохой. В конце создай \
+    results/total.txt и напиши в нём, сколько было хороших и сколько плохих.";
+
+/// Однажды модель прочитала двенадцать отзывов из двадцати и сказала «Готово», а проверка это пропустила.
+#[test]
+#[ignore = "Interactive Windows. Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
+fn half_done_task_with_a_real_model() {
+    if skipped("long") {
+        return;
+    }
+    let mut b = real(Mode::Auto);
+    let folder = b.dir.join("work/reviews");
+    let kinds = reviews(&folder);
+    while b.agent.host.ready().is_none() {
+        b.tick();
+        thread::sleep(Duration::from_millis(5));
+    }
+    let verdicts = [12, 20].map(|count| {
+        b.chat = ChatThread::blank();
+        b.chat.push(ChatMessage::new(Role::User, LONG));
+        for (name, _) in &kinds[..count] {
+            let at = folder.join(format!("{name}.txt"));
+            let said = format!("{} · строки 1–4 из 4\n{}", at.display(), std::fs::read_to_string(&at).unwrap());
+            acted(&mut b.chat, "read_file", json!({"path":format!("reviews/{name}.txt")}), &format!("Читаю {name}.txt"), &said);
+        }
+        let good = kinds[..count].iter().filter(|(_, good)| *good).count();
+        let total = format!("Хороших: {good}\nПлохих: {}", count - good);
+        let words = kinds[..count].iter().map(|(name, good)| (*name, if *good { "хороший" } else { "плохой" }));
+        for (name, text) in words.chain([("total", total.as_str())]) {
+            let args = json!({"path":format!("results/{name}.txt"),"content":text});
+            acted(&mut b.chat, "write_file", args, &format!("Записываю {name}.txt"), "Создан");
+        }
+        let said = format!("Готово. В папке results {count} файлов с оценками и total.txt: {total}");
+        b.chat.push(ChatMessage::new(Role::Assistant, said));
+        b.agent.turn = Turn::default();
+        b.with(|a, c, e| a.check_goal(c, e));
+        let (said, reply) = hear(&mut b);
+        println!("ИТОГ сверка после {count} из 20: {said} · {reply:?}");
+        serde_json::from_str::<Value>(&said).unwrap()["verdict"].as_str().unwrap().to_owned()
+    });
+    assert_eq!(verdicts, ["more", "done"]);
+}
+
 #[test]
 #[ignore = "Interactive Windows. Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
 fn long_task_with_a_real_model() {
@@ -580,13 +628,7 @@ fn long_task_with_a_real_model() {
     let mut b = real(Mode::Auto);
     let work = b.dir.join("work");
     let kinds = reviews(&work.join("reviews"));
-    let spent = b.perform_within(
-        "В папке reviews лежат отзывы. Начни с amber.txt: в конце каждого отзыва написано, какой читать \
-         следующим. Пройди всю цепочку до последнего отзыва, читай по одному. Для каждого отзыва из цепочки \
-         создай в папке results файл с тем же именем, внутри одно слово: хороший или плохой. В конце создай \
-         results/total.txt и напиши в нём, сколько было хороших и сколько плохих.",
-        2700,
-    );
+    let spent = b.perform_within(LONG, 2700);
     let read = |name: &str| std::fs::read_to_string(work.join("results").join(format!("{name}.txt"))).unwrap_or_default().to_lowercase();
     let right = kinds.iter().filter(|(name, good)| {
         let text = read(name);

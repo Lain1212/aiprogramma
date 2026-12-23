@@ -91,7 +91,7 @@ pub fn goal(desk: &Desk, chat: &ChatThread) -> Option<Goal> {
     let plan = plan.unwrap_or_default();
     let done = plan.done.into_iter().map(|point| (point, true));
     Some(Goal {
-        text: context::asks(&chat.messages),
+        text: context::asks(&chat.messages, 300),
         points: done.chain(plan.left.into_iter().map(|point| (point, false))).collect(),
         steps,
         seconds: if paused { chat.goal.spent } else { desk.agent.worked() },

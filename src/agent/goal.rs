@@ -328,7 +328,7 @@ impl Agent {
         let (at, ask) = match about {
             About::Goal(at) => {
                 let said = crate::text::clip_middle(&chat.messages[at].content, 700);
-                (at, goal_question(&context::goal(&chat.messages), &said))
+                (at, goal_question(&context::asks(&chat.messages, 1_500), &said))
             }
             About::Notes => (chat.messages.len(), notes_question(&context::goal(&chat.messages))),
         };
@@ -392,6 +392,8 @@ impl Agent {
         result: &Result<Reply, Failure>,
     ) -> bool {
         let Some(quiz) = self.turn.way.quiz.take() else { return false };
+        #[cfg(test)]
+        println!("     ответ приложению: {}", quiz.heard);
         chat.messages.pop();
         match result {
             Ok(reply) => self.learn(reply),
@@ -538,12 +540,12 @@ struct Ask {
 fn goal_question(goal: &str, answer: &str) -> Ask {
     Ask {
         text: format!(
-            "\n\n[Вопрос приложения. Задача пользователя: {goal}. Ты собираешься закончить и ответить: «{answer}». Сверь это с просьбой и с тем, что действительно сделано выше. Проверять сделанное ещё раз и предлагать лишнее не нужно. Ответь JSON. left: что из просьбы ещё не сделано, коротко, или пустая строка. verdict: done — сделано всё, more — осталось то, что ты можешь сделать сам, user — дальше нужен пользователь.]"
+            "\n\n[Вопрос приложения. Задача пользователя: «{goal}». Ты собираешься закончить и ответить: «{answer}». Сверь это с просьбой и с тем, что действительно сделано выше. Проверять сделанное ещё раз и предлагать лишнее не нужно. Ответь JSON. last: что обработано последним и что должно идти за ним — следующий файл, страница, пункт списка, а если дальше ничего нет, слово «конец». left: что из просьбы ещё не сделано, коротко, или пустая строка. verdict: done — сделано всё, more — осталось то, что ты можешь сделать сам, user — дальше нужен пользователь.]"
         ),
-        schema: json!({"type":"object","additionalProperties":false,"required":["left","verdict"],
-            "properties":{"left":{"type":"string","maxLength":200},
+        schema: json!({"type":"object","additionalProperties":false,"required":["last","left","verdict"],
+            "properties":{"last":{"type":"string","maxLength":160},"left":{"type":"string","maxLength":200},
                 "verdict":{"type":"string","enum":["done","more","user"]}}}),
-        longest: 200,
+        longest: 300,
     }
 }
 
