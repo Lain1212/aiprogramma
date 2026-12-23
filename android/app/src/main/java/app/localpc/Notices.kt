@@ -14,6 +14,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import app.localpc.data.Ask
 import app.localpc.data.Verdict
+import app.localpc.ui.plain
 
 /** Уведомления: работа идёт, нужен ответ, готово. */
 object Notices {
@@ -76,10 +77,11 @@ object Notices {
     }
 
     fun done(context: Context, task: Task, answer: String?) {
+        val text = answer?.let(::plain)?.ifBlank { null } ?: "Готово"
         val notice = base(context, LOUD, task.chat)
             .setContentTitle(task.title.ifEmpty { "Готово" })
-            .setContentText(answer?.take(200)?.ifBlank { null } ?: "Готово")
-            .setStyle(NotificationCompat.BigTextStyle().bigText(answer?.take(500)?.ifBlank { null } ?: "Готово"))
+            .setContentText(text.take(200))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text.take(500)))
             .setAutoCancel(true)
             .build()
         show(context, notice)

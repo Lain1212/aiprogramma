@@ -41,6 +41,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,7 +99,9 @@ fun Feed(thread: Thread, hands: Hands, modifier: Modifier = Modifier) {
             if (moving || !more) follow = !more
         }
     }
-    LaunchedEffect(thread) { if (follow && !list.isScrollInProgress) list.scrollToItem(count - 1, FAR) }
+    // Клавиатура поднимает низ экрана, и лента поднимается вместе с ней.
+    val height by remember { derivedStateOf { list.layoutInfo.viewportSize.height } }
+    LaunchedEffect(thread, height) { if (follow && !list.isScrollInProgress) list.scrollToItem(count - 1, FAR) }
     Box(modifier) {
         LazyColumn(
             Modifier.fillMaxSize(),

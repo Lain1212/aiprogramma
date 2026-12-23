@@ -16,6 +16,7 @@ import app.localpc.ui.compareVersions
 import app.localpc.ui.era
 import app.localpc.ui.fit
 import app.localpc.ui.loud
+import app.localpc.ui.plain
 import app.localpc.ui.qr
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
@@ -87,6 +88,12 @@ class WireTest {
         assertEquals(link, qr(frame, stride, width, height))
         assertNull(qr(ByteArray(stride * height), stride, width, height))
         assertNotNull(Invite.parse(link))
+    }
+
+    @Test
+    fun noticesCarryNoMarkup() {
+        assertEquals("Папка создана, всё готово.", plain("Папка создана, **всё готово**."))
+        assertEquals(false, plain("## Итог\n\n- *раз*\n- ~~два~~\n\n| а | б |\n|---|---|\n| **в** | г |").contains(Regex("[*#]")))
     }
 
     @Test

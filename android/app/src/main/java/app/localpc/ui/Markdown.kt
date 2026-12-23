@@ -66,6 +66,7 @@ import org.commonmark.node.SoftLineBreak
 import org.commonmark.node.StrongEmphasis
 import org.commonmark.node.ThematicBreak
 import org.commonmark.parser.Parser
+import org.commonmark.renderer.text.TextContentRenderer
 import org.commonmark.node.Text as Words
 
 /** Разобранный ответ. Куски сравниваются, поэтому при печати перерисовывается только последний. */
@@ -80,10 +81,11 @@ sealed interface Block {
     data object Rule : Block
 }
 
-private val parser: Parser by lazy {
-    val extensions = listOf(TablesExtension.create(), StrikethroughExtension.create(), AutolinkExtension.create())
-    Parser.builder().extensions(extensions).build()
-}
+private val extensions = listOf(TablesExtension.create(), StrikethroughExtension.create(), AutolinkExtension.create())
+private val parser: Parser by lazy { Parser.builder().extensions(extensions).build() }
+
+/** Без разметки: для уведомлений. */
+fun plain(text: String): String = TextContentRenderer.builder().extensions(extensions).build().render(parser.parse(text))
 
 private fun Node.children(): Sequence<Node> = generateSequence(firstChild) { it.next }
 
