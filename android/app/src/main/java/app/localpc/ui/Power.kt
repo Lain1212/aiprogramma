@@ -48,6 +48,24 @@ internal fun brief(home: Home): String = when (home.engine.state) {
     Power.Failed -> "Модель не запустилась"
 }
 
+/** Расписание выключает компьютер. Минуту это ещё можно отменить. */
+@Composable
+internal fun LeavingCard(session: Session, view: View) {
+    val leaving = view.home?.leaving?.takeIf { view.online } ?: return
+    Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Card {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Glyph(Icons.Power, 24.dp, shades.accent)
+                Column(Modifier.weight(1f)) {
+                    Text(leaving, style = Type.label)
+                    Text("Так вы просили в расписании", style = Type.small, color = shades.weak)
+                }
+            }
+            Wide("Не надо", Modifier.fillMaxWidth()) { session.stay() }
+        }
+    }
+}
+
 @Composable
 private fun Light(home: Home?, size: Dp = 7.dp) {
     val state = home?.engine?.state

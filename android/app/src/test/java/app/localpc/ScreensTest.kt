@@ -357,6 +357,15 @@ class ScreensTest {
     }
 
     @Test
+    fun leaving() = shot(
+        "31-leaving",
+        view(*talk).copy(home = home.copy(leaving = "Компьютер вот-вот выключится")),
+    ) {
+        seen("Компьютер вот-вот выключится")
+        seen("Не надо")
+    }
+
+    @Test
     fun parcels() {
         fun delivery(name: String, trip: Trip) = Delivery(Parcel(name, name, 734_003_200)).also {
             it.trip = trip

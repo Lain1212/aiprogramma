@@ -53,6 +53,7 @@
             android:foregroundServiceType="connectedDevice" />
 
         <receiver android:name=".Reply" android:exported="false" />
+        <receiver android:name=".Stay" android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

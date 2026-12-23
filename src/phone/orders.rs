@@ -108,7 +108,7 @@ pub fn carry_out(desk: &mut Desk, inbox: &mut Inbox, order: Order) -> Result<Don
             settings.think = think.unwrap_or(settings.think);
             settings.web = web.unwrap_or(settings.web);
         }
-        Order::Voice => bail!("Голос скачивает приложение"),
+        Order::Voice | Order::Stay => bail!("Это делает само приложение"),
         Order::Parcel { id } => desk.agent.parcels.settle(&id),
         Order::Discard { files } => inbox.forget(&files),
         Order::Unknown => bail!(OLD),

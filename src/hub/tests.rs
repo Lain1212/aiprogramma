@@ -205,6 +205,9 @@ fn a_met_check_ends_and_leaves_a_minute_to_change_your_mind() {
     assert!(room.hub.desk.agent.agenda.plans().is_empty());
     let left = room.hub.plans.leaving.unwrap().at - Instant::now();
     assert!(left > Duration::from_secs(50), "{left:?}");
+    room.hub.stay();
+    room.hub.turn();
+    assert!(room.hub.plans.leaving.is_none() && room.hub.jobs.get(Kind::Power).is_none());
 }
 
 #[test]

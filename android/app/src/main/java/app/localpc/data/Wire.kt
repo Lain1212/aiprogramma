@@ -120,6 +120,8 @@ data class Home(
     val parcels: List<Parcel> = emptyList(),
     /** Как найти компьютер не из дома. Пусто, если это выключено или ещё не готово. */
     val door: Door? = null,
+    /** Компьютер вот-вот выключится или уснёт. Передумать просит `Stay`. */
+    val leaving: String? = null,
 )
 
 @Serializable
@@ -499,6 +501,11 @@ sealed interface Order {
     @SerialName("voice")
     @Serializable
     data object Voice : Order
+
+    /** Не выключать и не усыплять компьютер. */
+    @SerialName("stay")
+    @Serializable
+    data object Stay : Order
 
     /** Файл сохранён на телефоне или не нужен. */
     @SerialName("parcel")

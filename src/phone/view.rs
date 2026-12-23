@@ -1,7 +1,10 @@
 //! Что видит телефон.
-use super::wire::{
-    Ask, ChatRow, DiffLine, Doing, Door, Engine, Goal, Head, Hearing, Helper, Home, Item, Model,
-    Offer, Parcel, Point, Power, Project, Skill,
+use super::{
+    Around,
+    wire::{
+        Ask, ChatRow, DiffLine, Doing, Door, Engine, Goal, Head, Helper, Home, Item, Model, Offer,
+        Parcel, Point, Power, Project, Skill,
+    },
 };
 use crate::{
     agent::{State, kinds},
@@ -21,7 +24,7 @@ use std::{
 const LONGEST: usize = 6000;
 
 impl Home {
-    pub fn of(desk: &Desk, pc: &str, voice: &Hearing, door: Option<Door>) -> Self {
+    pub fn of(desk: &Desk, pc: &str, around: &Around, door: Option<Door>) -> Self {
         let mut chats: Vec<_> = desk.all().filter(|chat| !chat.messages.is_empty()).collect();
         chats.sort_by_key(|chat| std::cmp::Reverse((chat.pinned, chat.updated_at)));
         let settings = &desk.settings;
@@ -39,7 +42,7 @@ impl Home {
             mode: settings.mode,
             think: settings.think,
             web: settings.web,
-            voice: voice.clone(),
+            voice: around.voice.clone(),
             skills: desk
                 .skills
                 .iter()
@@ -56,6 +59,7 @@ impl Home {
                 })
                 .collect(),
             door,
+            leaving: around.leaving.clone(),
         }
     }
 }

@@ -21,6 +21,7 @@ import app.localpc.ui.plain
 object Notices {
     const val WORKING = 1
     private const val NEWS = 2
+    private const val LEAVING = 3
     private const val QUIET = "work"
     private const val LOUD = "news"
 
@@ -88,7 +89,20 @@ object Notices {
         show(context, notice)
     }
 
+    fun leaving(context: Context, text: String) {
+        val intent = Intent(context, Stay::class.java)
+        val stay = PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+        val notice = base(context, LOUD, "")
+            .setContentTitle(text)
+            .setContentText("Так вы просили в расписании")
+            .addAction(NotificationCompat.Action.Builder(0, "Не надо", stay).setAuthenticationRequired(true).build())
+            .build()
+        show(context, notice, LEAVING)
+    }
+
     fun clear(context: Context) = NotificationManagerCompat.from(context).cancel(NEWS)
+
+    fun left(context: Context) = NotificationManagerCompat.from(context).cancel(LEAVING)
 
     private fun verdict(context: Context, ask: Ask, verdict: Verdict, title: String): NotificationCompat.Action {
         val intent = Intent(context, Reply::class.java)
@@ -107,7 +121,7 @@ object Notices {
     }
 
     @Suppress("MissingPermission")
-    private fun show(context: Context, notice: Notification) {
-        if (allowed(context)) NotificationManagerCompat.from(context).notify(NEWS, notice)
+    private fun show(context: Context, notice: Notification, id: Int = NEWS) {
+        if (allowed(context)) NotificationManagerCompat.from(context).notify(id, notice)
     }
 }

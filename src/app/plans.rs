@@ -152,7 +152,7 @@ impl App {
             ui.label(theme::weak("Так вы просили в расписании."));
             ui.add_space(4.);
             if theme::primary(ui, "Не надо").clicked() {
-                hub.plans.leaving = None;
+                hub.stay();
                 self.page = Page::Settings;
                 self.tab = Tab::Plans;
             }

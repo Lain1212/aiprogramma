@@ -182,6 +182,11 @@ impl Hub {
         self.front.ask(Wish::Window);
     }
 
+    /// Передумали выключать компьютер.
+    pub fn stay(&mut self) {
+        self.plans.leaving = None;
+    }
+
     fn leave(&mut self) -> Option<Duration> {
         let Leaving { power, at } = self.plans.leaving?;
         let left = at.saturating_duration_since(Instant::now());

@@ -147,6 +147,23 @@ impl Shared {
     }
 }
 
+/// Что телефон показывает, кроме чатов.
+#[derive(Clone, Default)]
+pub struct Around {
+    pub voice: Hearing,
+    /// Компьютер вот-вот выключится или уснёт.
+    pub leaving: Option<String>,
+}
+
+/// О чём телефон просит само приложение, а не помощника.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wishes {
+    /// Скачать голос.
+    pub voice: bool,
+    /// Не выключать компьютер.
+    pub stay: bool,
+}
+
 pub struct Phone {
     shared: Arc<Shared>,
     calls: Receiver<Call>,
@@ -242,14 +259,18 @@ impl Phone {
         lock(&self.shared.reach).clone()
     }
 
-    /// Выполняет просьбы телефона. `true` — он просит скачать голос.
-    pub fn serve(&mut self, desk: &mut Desk) -> bool {
-        let mut voice = false;
+    /// Выполняет просьбы телефона. Возвращает те, что не к помощнику.
+    pub fn serve(&mut self, desk: &mut Desk) -> Wishes {
+        let mut wishes = Wishes::default();
         desk.agent.parcels.open = self.shared.board().open > 0;
         while let Ok(call) = self.calls.try_recv() {
             match call {
                 Call::Order(Order::Voice, back) => {
-                    voice = true;
+                    wishes.voice = true;
+                    let _ = back.send(Ok(Done::default()));
+                }
+                Call::Order(Order::Stay, back) => {
+                    wishes.stay = true;
                     let _ = back.send(Ok(Done::default()));
                 }
                 Call::Order(order, back) => {
@@ -269,11 +290,11 @@ impl Phone {
             }
             self.told = None;
         }
-        voice
+        wishes
     }
 
     /// Показывает телефонам, что изменилось. Возвращает, когда заглянуть ещё раз.
-    pub fn show(&mut self, desk: &Desk, voice: &Hearing) -> Option<Duration> {
+    pub fn show(&mut self, desk: &Desk, around: &Around) -> Option<Duration> {
         self.server.as_ref()?;
         let mut board = self.shared.board();
         if board.watched.is_empty() {
@@ -287,7 +308,7 @@ impl Phone {
         self.told = Some(Instant::now());
         let mut changed = false;
         let door = lock(&self.shared.reach).door();
-        let home = serde_json::to_string(&Home::of(desk, &self.shared.name, voice, door));
+        let home = serde_json::to_string(&Home::of(desk, &self.shared.name, around, door));
         if let Ok(home) = home
             && *home != *board.home
         {

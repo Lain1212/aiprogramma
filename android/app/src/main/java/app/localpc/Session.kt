@@ -371,6 +371,9 @@ class Session(context: Context) {
 
     fun fetchVoice() = order(Order.Voice)
 
+    /** Отменяет выключение компьютера. */
+    fun stay() = order(Order.Stay)
+
     private fun order(order: Order, after: (Exception?) -> Unit = {}, then: (Done) -> Unit = {}) {
         scope.launch {
             val trouble = try {

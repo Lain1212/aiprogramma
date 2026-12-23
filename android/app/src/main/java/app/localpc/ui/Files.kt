@@ -247,7 +247,7 @@ fun ParcelCards(session: Session, view: View) {
 }
 
 @Composable
-private fun Card(content: @Composable () -> Unit) {
+internal fun Card(content: @Composable () -> Unit) {
     val shape = RoundedCornerShape(20.dp)
     Column(
         Modifier.fillMaxWidth().clip(shape).background(shades.field).border(1.dp, shades.line, shape).padding(14.dp),

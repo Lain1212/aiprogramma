@@ -96,6 +96,9 @@ struct Room {
     link: HashMap<String, String>,
     dir: PathBuf,
     downloads: PathBuf,
+    around: Around,
+    /// О чём телефон попросил само приложение.
+    wishes: Wishes,
 }
 
 impl Room {
@@ -113,7 +116,8 @@ impl Room {
         let link = reqwest::Url::parse(&phone.invite().unwrap()).unwrap();
         assert_eq!((link.scheme(), link.host_str()), ("localpc", Some("pair")));
         let link = link.query_pairs().into_owned().collect();
-        Self { bench: Bench::new(), phone, link, dir, downloads }
+        let (around, wishes) = Default::default();
+        Self { bench: Bench::new(), phone, link, dir, downloads, around, wishes }
     }
 
     fn stranger(&self) -> Remote {
@@ -139,9 +143,12 @@ impl Room {
     /// Пока телефон занят делом, компьютер работает как обычно.
     fn during<T: Send>(&mut self, work: impl FnOnce() -> T + Send) -> T {
         thread_scope(|| {
-            self.phone.serve(&mut self.bench.desk);
+            let wishes = self.phone.serve(&mut self.bench.desk);
+            if wishes != Wishes::default() {
+                self.wishes = wishes;
+            }
             self.bench.desk.tick().unwrap();
-            self.phone.show(&self.bench.desk, &Hearing::default());
+            self.phone.show(&self.bench.desk, &self.around);
         }, work)
     }
 }
@@ -423,6 +430,17 @@ fn the_model_is_started_and_stopped_from_the_phone() {
     });
 }
 
+#[test]
+fn a_shutdown_is_called_off_from_the_sofa() {
+    let (mut room, remote) = Room::paired();
+    room.around.leaving = Some("Компьютер вот-вот выключится".into());
+    room.during(|| {
+        remote.live("").until(|line| line["home"]["leaving"] == "Компьютер вот-вот выключится");
+        remote.order(json!({"do":"stay"}));
+    });
+    assert_eq!(room.wishes, Wishes { stay: true, voice: false });
+}
+
 /// Компьютер с подставной моделью. К нему подключается настоящий телефон из .github/phone.py.
 #[test]
 #[ignore = "Ждёт телефон. Нужен PHONE_LINK: куда записать ссылку из QR-кода"]
@@ -462,7 +480,7 @@ fn a_computer_waits_for_a_real_phone() {
             loading = None;
         }
         room.bench.desk.tick().unwrap();
-        room.phone.show(&room.bench.desk, &Hearing::default());
+        room.phone.show(&room.bench.desk, &Around::default());
         // Работу остановили с телефона, и ответа на прошлый вопрос уже не ждут.
         if room.bench.desk.agent.idle() && !says.is_empty() {
             says.clear();

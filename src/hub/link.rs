@@ -1,7 +1,8 @@
 //! Телефон слушают и показывают ему новое на каждом шаге помощника.
 use super::{Hub, Kind};
 use crate::{
-    phone::{Ears, Hearing},
+    agenda::Power,
+    phone::{Around, Ears, Hearing},
     storage::AppSettings,
 };
 use std::time::Duration;
@@ -22,8 +23,11 @@ impl Hub {
     }
 
     pub(super) fn serve_phone(&mut self) {
-        let wants_voice = self.phone.as_mut().is_some_and(|phone| phone.serve(&mut self.desk));
-        if wants_voice && !self.talk.installed && self.jobs.get(Kind::Voice).is_none() {
+        let wishes = self.phone.as_mut().map(|phone| phone.serve(&mut self.desk)).unwrap_or_default();
+        if wishes.stay {
+            self.stay();
+        }
+        if wishes.voice && !self.talk.installed && self.jobs.get(Kind::Voice).is_none() {
             self.install_voice();
         }
     }
@@ -35,7 +39,11 @@ impl Hub {
             None if self.talk.installed => Ears::Ready,
             None => Ears::Missing,
         };
-        let hearing = Hearing { state, part: loading.map(|job| job.part()) };
-        self.phone.as_mut()?.show(&self.desk, &hearing)
+        let voice = Hearing { state, part: loading.map(|job| job.part()) };
+        let leaving = self.plans.leaving.map(|leaving| match leaving.power {
+            Power::Off => "Компьютер вот-вот выключится".to_owned(),
+            Power::Sleep => "Компьютер вот-вот уснёт".to_owned(),
+        });
+        self.phone.as_mut()?.show(&self.desk, &Around { voice, leaving })
     }
 }

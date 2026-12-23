@@ -58,6 +58,7 @@ class Watcher : Service() {
                 delay(700)
                 last?.let { Notices.done(this, it, session.outcome(it.chat)) }
                 lost.cancel()
+                linger(session)
                 return@collectLatest finish(session)
             }
             last = task
@@ -70,6 +71,17 @@ class Watcher : Service() {
             asked = ask?.id
             val manager = getSystemService(android.app.NotificationManager::class.java)
             manager.notify(Notices.WORKING, Notices.working(this, task))
+        }
+    }
+
+    /** После дела из расписания компьютер может выключиться. Пока это можно отменить, связь нужна. */
+    private suspend fun linger(session: Session) {
+        val leaving = session.view.value.home?.leaving ?: return
+        Notices.leaving(this, leaving)
+        try {
+            withTimeoutOrNull(90_000) { session.view.first { it.home?.leaving == null || !it.online } }
+        } finally {
+            Notices.left(this)
         }
     }
 
@@ -104,5 +116,13 @@ class Reply : BroadcastReceiver() {
     companion object {
         const val QUESTION = "question"
         const val VERDICT = "verdict"
+    }
+}
+
+/** «Не надо» в уведомлении о выключении компьютера. */
+class Stay : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        (context.applicationContext as LocalPc).session.stay()
+        Notices.left(context)
     }
 }

@@ -146,6 +146,7 @@ private fun Room(session: Session, view: View) {
             } else {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Singularity(40.dp) }
             }
+            LeavingCard(session, view)
             ParcelCards(session, view)
             GoalCard(session, view)
             Bubble(session, view)
