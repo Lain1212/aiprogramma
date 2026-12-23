@@ -7,7 +7,7 @@ use crate::{
     chat::{Delta, Failure, Finish, Reply},
     pointer,
     runtime::Ready,
-    storage::{ChatMessage, ChatThread, Level, Role},
+    storage::{ChatMessage, ChatThread, Level, Mode, Role},
 };
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -92,7 +92,10 @@ impl Agent {
     fn request(&mut self, chat: &mut ChatThread, env: &Env, ready: &Ready) -> Value {
         let settings = env.settings;
         let system = self.system(chat, env, ready.vision);
-        let tools = tools::schemas(&Access::of(settings), env.skills);
+        let mut tools = tools::schemas(&Access::of(settings), env.skills);
+        if settings.mode != Mode::Chat {
+            tools.extend(self.offer.schemas());
+        }
         let mut body = self.body(chat, env, ready, system, tools);
         let (temperature, top_p) = match settings.fantasy {
             Level::Low => (0.3, 0.9),

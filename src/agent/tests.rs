@@ -29,7 +29,7 @@ impl Bench {
         let dir = std::env::temp_dir().join(format!("Агент {}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let store = AppStore::open(dir.join("data")).unwrap();
-        let mut agent = Agent::new(Arc::new(|| ()));
+        let mut agent = Agent::new(&dir.join("data"), Arc::new(|| ()));
         let ready = Ready { ctx: 16384, vision: true, gpu: true, spills: None, pace: None };
         let (host, out, asked) = Host::fake(ready);
         agent.host = host;

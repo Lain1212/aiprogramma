@@ -1,9 +1,10 @@
 use super::{NotSent, runtime::VERSION};
+use crate::mcp::wire::{self, brief};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Write},
     os::windows::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
@@ -141,11 +142,7 @@ impl Driver {
         };
         let hello = driver.request(
             "initialize",
-            json!({
-                "protocolVersion": PROTOCOL,
-                "capabilities": {},
-                "clientInfo": {"name": "local-pc-agent", "version": env!("CARGO_PKG_VERSION")}
-            }),
+            wire::hello(PROTOCOL),
             Duration::from_secs(12),
         )?;
         check_server(&hello)?;
@@ -235,10 +232,7 @@ impl Driver {
                 b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
             );
         }
-        serde_json::to_writer(
-            &mut frame,
-            &json!({"jsonrpc":"2.0", "id":self.id, "method":method, "params":params}),
-        )?;
+        serde_json::to_writer(&mut frame, &wire::request(self.id, method, params))?;
         frame.push(b'\n');
         let reply = self
             .tx
@@ -311,16 +305,9 @@ fn set_limits(job: &OwnedHandle, kill_on_exit: bool) -> Result<()> {
 }
 
 fn read_frame(reader: &mut impl BufRead, limit: usize) -> Result<Value> {
-    let mut line = Vec::new();
-    let n = reader
-        .take((limit + 1) as u64)
-        .read_until(b'\n', &mut line)?;
-    ensure!(
-        n > 0,
-        "CUA разорвал соединение. Проверьте интерактивный сеанс Windows и права"
-    );
-    ensure!(n <= limit, "Слишком большой ответ CUA");
-    ensure!(line.last() == Some(&b'\n'), "Неполный ответ CUA");
+    let line = wire::line(reader, limit)
+        .context("Ответ CUA не дочитан")?
+        .context("CUA разорвал соединение. Проверьте интерактивный сеанс Windows и права")?;
     serde_json::from_slice(&line).context("Неверный JSON от Qwen CUA")
 }
 
@@ -362,15 +349,6 @@ fn wait_reply(
         ensure!(msg["result"].is_object(), "Отсутствует результат CUA");
         return Ok(msg["result"].take());
     }
-}
-
-fn brief(v: &Value) -> String {
-    v.as_str()
-        .unwrap_or("нет описания")
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(360)
-        .collect()
 }
 
 fn check_result(result: Value) -> Result<Value> {

@@ -2,7 +2,7 @@ use super::{App, theme};
 use crate::{
     hub::{Hub, Kind},
     paths, platform,
-    plugins::{self, CATALOG, Order, Plugin},
+    plugins::{CATALOG, Order, Plugin},
 };
 use egui::{
     Align, CornerRadius, Frame, Layout, Margin, Popup, RichText, ScrollArea, Sense, Ui, vec2,
@@ -19,6 +19,7 @@ enum Act {
     Page(String),
     Save(usize),
     Try(String),
+    Links,
 }
 
 fn logo(id: &str) -> &'static str {
@@ -117,7 +118,10 @@ impl App {
 
     fn mine(&mut self, hub: &mut Hub, ui: &mut Ui, index: usize, act: &mut Option<Act>) {
         let busy = hub.jobs.get(Kind::Plugin(None)).is_some();
+        let servers = hub.desk.agent.servers.list();
         let plugin = &mut hub.plugins[index];
+        let own = |view: &&crate::mcp::View| view.plugin.as_ref() == Some(&plugin.name);
+        let servers = servers.iter().filter(own).count();
         theme::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             let (name, about) = (plugin.name.clone(), plugin.about.clone());
@@ -145,7 +149,12 @@ impl App {
                 },
             );
             plugin.on = on;
-            skills(ui, index, plugin, act);
+            if !plugin.skills.is_empty() {
+                skills(ui, index, plugin, act);
+            }
+            if servers > 0 && ui.link("Есть сервер MCP, он включается в «Подключениях»").clicked() {
+                *act = Some(Act::Links);
+            }
         });
     }
 
@@ -179,7 +188,7 @@ impl App {
     fn link_field(&mut self, hub: &mut Hub, ui: &mut Ui) {
         heading(ui, "Свой плагин");
         ui.label(theme::weak(
-            "Подходят плагины для Claude и Codex с навыками SKILL.md. Вставьте ссылку на GitHub.",
+            "Подходят плагины для Claude и Codex с навыками SKILL.md и серверами MCP. Вставьте ссылку на GitHub.",
         ));
         ui.add_space(4.);
         let loading = hub.jobs.get(Kind::Plugin(None)).map(|job| job.label().to_owned());
@@ -217,7 +226,7 @@ impl App {
         }
         ui.add_space(6.);
         ui.label(theme::weak(
-            "В плагине чужие инструкции и скрипты, поэтому берите те, чьему автору доверяете. Перед запуском каждого скрипта приложение спросит вас, даже в режиме «Сам». MCP-серверы и хуки из плагинов пока не работают.",
+            "В плагине чужие инструкции и скрипты, поэтому берите те, чьему автору доверяете. Перед запуском каждого скрипта приложение спросит вас, даже в режиме «Сам». Сервер MCP из плагина не запустится, пока вы не включите его сами. Хуки из плагинов не работают.",
         ));
         if ui.link("Найти ещё на GitHub").clicked() {
             ui.ctx().open_url(egui::OpenUrl::new_tab(MORE));
@@ -246,7 +255,11 @@ impl App {
             Act::Save(index) => {
                 let result = hub.plugins[index].save(&root);
                 hub.report(|_| result);
-                hub.desk.skills = plugins::enabled(&hub.plugins);
+                hub.share_plugins();
+            }
+            Act::Links => {
+                self.open_settings(hub);
+                self.tab = super::Tab::Links;
             }
             Act::Try(name) => {
                 self.page = super::Page::Chat;

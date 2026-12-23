@@ -12,6 +12,7 @@ mod plugins;
 #[cfg(all(test, feature = "preview"))]
 mod preview;
 mod projects;
+mod servers;
 mod settings;
 mod sidebar;
 mod steps;
@@ -151,6 +152,7 @@ enum Tab {
     Skills,
     Voice,
     Phone,
+    Links,
     Plans,
     Program,
 }
@@ -183,6 +185,7 @@ struct Dialogs {
     disband: Option<String>,
     rename: Option<(String, String)>,
     project: Option<Project>,
+    server: Option<servers::Ask>,
 }
 
 impl Dialogs {
@@ -191,6 +194,7 @@ impl Dialogs {
             || self.disband.is_some()
             || self.rename.is_some()
             || self.project.is_some()
+            || self.server.is_some()
     }
 }
 
@@ -207,6 +211,8 @@ pub struct App {
     memory: String,
     wishes: String,
     link: String,
+    /// Вставленные настройки сервера MCP.
+    server: String,
     brand: Option<egui::TextureHandle>,
     cache: Cache,
     v_down: bool,
@@ -248,6 +254,7 @@ impl App {
             memory: hub.desk.store.read_memory(),
             wishes: settings.wishes.clone(),
             link: String::new(),
+            server: String::new(),
             brand: brand(ctx),
             cache: Cache::default(),
             v_down: false,

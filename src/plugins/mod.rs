@@ -1,11 +1,13 @@
 mod catalog;
 mod matter;
+mod servers;
 mod source;
 
 use crate::platform::write_atomic;
 use anyhow::{Context, Result, ensure};
 pub use catalog::{CATALOG, Offer};
 use serde::{Deserialize, Serialize};
+pub use servers::servers;
 pub use source::Order;
 use std::{
     fs::{self, File},

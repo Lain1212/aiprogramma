@@ -376,7 +376,13 @@ impl Hub {
 
     pub fn refresh_plugins(&mut self) {
         self.plugins = plugins::installed(&paths::plugins());
+        self.share_plugins();
+    }
+
+    /// Навыки и серверы включённых плагинов достаются помощнику.
+    pub fn share_plugins(&mut self) {
         self.desk.skills = plugins::enabled(&self.plugins);
+        self.desk.agent.servers.offered(plugins::servers(&self.plugins, &paths::plugins()));
     }
 
     pub fn choose_model(&mut self, path: &Path) {

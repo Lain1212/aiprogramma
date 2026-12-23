@@ -1,4 +1,4 @@
-use super::{CATALOG, FILES, Offer, Plugin, Skill, load, matter, scan};
+use super::{CATALOG, FILES, Offer, Plugin, Skill, load, matter, scan, servers};
 use crate::{progress::Progress, text::clip};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
@@ -142,8 +142,8 @@ impl Order {
         self.unpack(&mut archive, &files, UNPACKED)?;
         let mut skills = scan(&files, &self.id);
         ensure!(
-            !skills.is_empty(),
-            "Навыков здесь нет: не нашлось ни одного файла SKILL.md. Подходят только плагины с навыками"
+            !skills.is_empty() || !servers::find(&files).is_empty(),
+            "Навыков здесь нет: не нашлось ни файла SKILL.md, ни настроек сервера MCP"
         );
         let place = root.join(&self.id);
         let before = load(&place);
@@ -239,7 +239,8 @@ impl Order {
             all => {
                 let names: Vec<_> = all.iter().map(|skill| skill.name.as_str()).collect();
                 let repo = self.repo.rsplit('/').next().unwrap_or(&self.repo);
-                (repo.to_owned(), clip(&names.join(", "), 200))
+                let about = if names.is_empty() { "Подключает сервер MCP".into() } else { names.join(", ") };
+                (repo.to_owned(), clip(&about, 200))
             }
         };
         (said("name", 60).unwrap_or(name), said("description", 500).unwrap_or(about))
@@ -530,6 +531,30 @@ mod tests {
         plugin.version = CATALOG[unity].commit[..7].into();
         assert!(!plugin.outdated());
         assert_eq!(Order::again(&plugin).unwrap().reference, CATALOG[unity].commit);
+    }
+
+    #[test]
+    fn servers_of_a_plugin_are_found_but_not_trusted() {
+        let temp = Temp::new();
+        let card = r#"{"name":"Юнити","mcpServers":["./.mcp.json","config/more.json","../../вне.json",{"c":{"command":"node"}}]}"#;
+        let files = [
+            (".claude-plugin/plugin.json", card),
+            (".mcp.json", r#"{"mcpServers":{"a":{"command":"npx"}}}"#),
+            ("config/more.json", r#"{"b":{"url":"http://localhost:1/mcp"}}"#),
+        ];
+        Order::link("a/repo").unwrap().place(&temp.0, zip(&files)).unwrap();
+        let mut plugins = installed(&temp.0);
+        assert!(plugins[0].skills.is_empty() && plugins[0].about == "Подключает сервер MCP");
+        let found = crate::plugins::servers(&plugins, &temp.0);
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert!(found.iter().all(|one| one.title == "Юнити" && one.root == temp.0.join("a-repo/files")));
+        let servers = crate::mcp::Servers::open(&temp.0.join("data"), std::sync::Arc::new(|| ()));
+        servers.offered(found);
+        let list = servers.list();
+        let names: Vec<_> = list.iter().map(|view| (view.name.as_str(), view.on)).collect();
+        assert_eq!(names, [("a", false), ("b", false), ("c", false)]);
+        plugins[0].on = false;
+        assert!(crate::plugins::servers(&plugins, &temp.0).is_empty());
     }
 
     #[test]

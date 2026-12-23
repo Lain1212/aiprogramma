@@ -1,5 +1,6 @@
 use super::{
     Output, files,
+    foreign::Deed,
     kinds::{HELPERS, PHONE, SCHEDULE, SKILL},
     policy::{self, Places, Risk},
     shell,
@@ -66,6 +67,7 @@ pub enum Tool {
     Window { name: String, order: Arrange },
     Desktop(DesktopAction),
     Browse(browser::Request),
+    Foreign(Deed),
 }
 
 fn function(name: &str, about: &str, fields: Value, required: &[&str]) -> Value {
@@ -613,6 +615,7 @@ impl Tool {
             | Self::Hand { path }
             | Self::Delete { path } => policy::inner(path),
             Self::Move { from, to } => policy::inner(from) || policy::inner(to),
+            Self::Foreign(deed) => deed.pries(),
             _ => false,
         }
     }
@@ -630,6 +633,7 @@ impl Tool {
             | Self::Hand { path }
             | Self::Delete { path } => closed(path),
             Self::Move { from, to } => closed(from) || closed(to),
+            Self::Foreign(deed) => deed.logins(),
             _ => false,
         }
     }
@@ -661,6 +665,7 @@ impl Tool {
             Self::Site { url } => policy::visit(url),
             Self::Desktop(action) if action.needs_confirmation() || action.advanced() => Risk::Ask,
             Self::Desktop(_) => Risk::Free,
+            Self::Foreign(deed) => deed.risk(places),
             Self::Browse(request) => match (&request.action, &request.aim) {
                 (action, Some(aim)) => policy::touch(action, aim),
                 (Action::Open { url }, None) => policy::visit(url),
@@ -726,6 +731,7 @@ impl Tool {
             Self::Skill { name } => format!("Подключаю навык {}", crate::text::clip(name, 80)),
             Self::Desktop(action) => window_title(action),
             Self::Browse(request) => page_title(request),
+            Self::Foreign(deed) => deed.title(),
         }
     }
 
@@ -756,6 +762,7 @@ impl Tool {
             Self::Helpers { tasks } => tasks.join("\n\n"),
             Self::Desktop(action) => action.summary(),
             Self::Browse(request) => page_detail(request),
+            Self::Foreign(deed) => deed.detail(),
         }
     }
 
@@ -803,6 +810,7 @@ impl Tool {
             }
             Self::Desktop(_)
             | Self::Browse(_)
+            | Self::Foreign(_)
             | Self::Hand { .. }
             | Self::Schedule(_)
             | Self::Helpers { .. }

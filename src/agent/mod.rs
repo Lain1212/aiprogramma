@@ -2,6 +2,7 @@ mod act;
 pub mod context;
 mod crew;
 mod files;
+mod foreign;
 pub mod kinds;
 mod names;
 pub mod parcels;
@@ -17,6 +18,7 @@ use crate::{
     browser::{self, Browser},
     computer::{Computer, DesktopAction},
     host::{Host, Signal},
+    mcp::{Offer, Servers},
     plugins::Skill,
     pointer,
     runtime::Config,
@@ -29,6 +31,7 @@ use prompt::{Key, Setup};
 use serde_json::json;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -183,13 +186,15 @@ pub struct Agent {
     pub addition: Option<ChatMessage>,
     pub parcels: Parcels,
     pub agenda: Agenda,
+    pub servers: Servers,
+    offer: Arc<Offer>,
     pub stopped: bool,
     questions: u64,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Agent {
-    pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+    pub fn new(data: &Path, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
             host: Host::new(wake.clone()),
@@ -213,6 +218,8 @@ impl Agent {
             addition: None,
             parcels: Parcels::default(),
             agenda: Agenda::default(),
+            servers: Servers::open(data, wake.clone()),
+            offer: Arc::default(),
             stopped: false,
             questions: 0,
             wake,
@@ -245,9 +252,20 @@ impl Agent {
             started: Some(Instant::now()),
             ..Turn::default()
         };
+        self.survey();
         pointer::begin(env.settings.pointer && env.settings.mode != Mode::Chat);
         self.summon(chat, env);
         self.generate(chat, env);
+    }
+
+    /// Список чужих инструментов меняется только между задачами: иначе модель перечитывала бы разговор заново.
+    fn survey(&mut self) {
+        self.servers.tend();
+        let offer = self.servers.offer();
+        if !Arc::ptr_eq(&offer, &self.offer) {
+            self.offer = offer;
+            self.warmed = None;
+        }
     }
 
     fn summon(&mut self, chat: &mut ChatThread, env: &Env) {
@@ -370,6 +388,7 @@ impl Agent {
             self.visited(chat, env, event);
         }
         if self.idle() {
+            self.survey();
             self.warm(env);
             self.host.rest(env.settings.auto_stop_minutes);
         }

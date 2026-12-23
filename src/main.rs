@@ -16,6 +16,7 @@ mod hub;
 mod images;
 mod jobs;
 mod life;
+mod mcp;
 mod model;
 mod monitor;
 mod paths;

@@ -241,21 +241,38 @@ mod imp {
         line.push(QUOTE);
     }
 
-    pub fn app_path(exe: &str) -> Option<PathBuf> {
-        let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}");
-        [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|root| registered(root, &key))
+    /// Где искать программы. Их могли установить уже после запуска приложения, поэтому спрашиваем и реестр.
+    pub fn search_path() -> OsString {
+        let own = std::env::var_os("PATH").unwrap_or_default();
+        let machine = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+        let fresh = [(HKEY_LOCAL_MACHINE, machine), (HKEY_CURRENT_USER, "Environment")]
+            .into_iter()
+            .filter_map(|(root, key)| registered(root, key, "Path"))
+            .collect::<Vec<_>>();
+        let mut all: Vec<PathBuf> = std::env::split_paths(&own).collect();
+        for dir in fresh.iter().flat_map(std::env::split_paths) {
+            if !all.contains(&dir) {
+                all.push(dir);
+            }
+        }
+        std::env::join_paths(all).unwrap_or(own)
     }
 
-    fn registered(root: HKEY, key: &str) -> Option<PathBuf> {
-        let key = wide(key.as_ref());
-        let mut text = [0_u16; 1024];
-        let mut bytes = size_of_val(&text) as u32;
+    pub fn app_path(exe: &str) -> Option<PathBuf> {
+        let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}");
+        [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|root| registered(root, &key, ""))
+    }
+
+    fn registered(root: HKEY, key: &str, value: &str) -> Option<PathBuf> {
+        let (key, value) = (wide(key.as_ref()), wide(value.as_ref()));
+        let mut text = vec![0_u16; 32 * 1024];
+        let mut bytes = size_of_val(text.as_slice()) as u32;
         // SAFETY: размер буфера передан в байтах, строка в ответе завершена нулём.
         let code = unsafe {
             RegGetValueW(
                 root,
                 key.as_ptr(),
-                std::ptr::null(),
+                value.as_ptr(),
                 RRF_RT_REG_SZ,
                 std::ptr::null_mut(),
                 text.as_mut_ptr().cast(),
@@ -480,6 +497,10 @@ mod imp {
         pub fn ended(&self, _: Duration) -> bool {
             true
         }
+    }
+
+    pub fn search_path() -> OsString {
+        std::env::var_os("PATH").unwrap_or_default()
     }
 
     pub fn app_path(_: &str) -> Option<PathBuf> {

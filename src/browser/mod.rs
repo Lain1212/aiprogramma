@@ -10,6 +10,7 @@ mod tests;
 
 use anyhow::{Context, Result, anyhow, ensure};
 pub use keys::Press;
+pub use page::plain;
 use serde::Deserialize;
 use session::Session;
 use std::{

@@ -63,6 +63,7 @@ pub const SKILL: &str = "use_skill";
 pub const BROWSER: &str = "browser";
 pub const PHONE: &str = "send_to_phone";
 pub const SCHEDULE: &str = "schedule";
+const FOREIGN: &str = crate::mcp::USE;
 
 const fn kind(
     name: &'static str,
@@ -74,7 +75,7 @@ const fn kind(
     Kind { name, label, mark, nature, shape }
 }
 
-const ALL: [Kind; 27] = [
+const ALL: [Kind; 29] = [
     kind("run_command", "Команда", Terminal, Looks, Plain),
     kind("read_file", "Чтение файла", File, Looks, Plain),
     kind("write_file", "Запись файла", Create, Changes, Change),
@@ -102,10 +103,13 @@ const ALL: [Kind; 27] = [
     kind("press_key", "Нажатие клавиши", Keyboard, Inputs, Plain),
     kind("scroll", "Прокрутка", Pointer, Inputs, Plain),
     kind("drag", "Перетаскивание", Pointer, Inputs, Plain),
+    kind(crate::mcp::FIND, "Поиск инструмента", Search, Looks, Plain),
+    kind(FOREIGN, "Инструмент сервера", Other, Changes, Plain),
 ];
 
 const UNKNOWN: Kind = kind("", "Действие", Other, Changes, Plain);
 
 pub fn of(name: &str) -> &'static Kind {
+    let name = if super::foreign::named(name) { FOREIGN } else { name };
     ALL.iter().find(|kind| kind.name == name).unwrap_or(&UNKNOWN)
 }

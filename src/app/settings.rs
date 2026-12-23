@@ -93,6 +93,7 @@ impl App {
             (Tab::Skills, icon::ROBOT, "Возможности"),
             (Tab::Voice, icon::MICROPHONE, "Голос"),
             (Tab::Phone, icon::DEVICE_MOBILE, "Телефон"),
+            (Tab::Links, icon::PLUGS_CONNECTED, "Подключения"),
             (Tab::Plans, icon::CLOCK, "Расписание"),
             (Tab::Program, icon::GEAR, "Приложение"),
         ]
@@ -113,6 +114,7 @@ impl App {
             Tab::Skills => self.skills_tab(hub, ui),
             Tab::Voice => self.voice_tab(hub, ui),
             Tab::Phone => self.phone_tab(hub, ui),
+            Tab::Links => self.links_tab(hub, ui),
             Tab::Plans => self.plans_tab(hub, ui),
             Tab::Program => self.program_tab(hub, ui),
         }

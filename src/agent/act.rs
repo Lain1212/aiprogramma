@@ -1,5 +1,5 @@
 use super::{
-    Agent, Decision, Env, Output, Question, State, context,
+    Agent, Decision, Env, Output, Question, State, context, foreign,
     kinds::{self, Nature},
     policy::{self, Places, Risk},
     taught,
@@ -14,7 +14,10 @@ use crate::{
     storage::{ChatMessage, ChatThread, Mode, Outcome, Role, ToolResult},
 };
 use anyhow::{Result, ensure};
-use std::{sync::Arc, thread};
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    thread,
+};
 
 const FAILED: &str = "Не выполнялось: предыдущий шаг не удался.";
 pub(super) const PRIVATE: &str = "Это служебная папка приложения: переписка, настройки, журнал. Ответа на задачу там нет, а всё важное из разговора у тебя уже есть";
@@ -31,7 +34,9 @@ impl Agent {
         let vision = self.host.ready().is_some_and(|r| r.vision);
         let mode = env.settings.mode;
         while let Some(call) = self.turn.queue.front().cloned() {
-            let parsed = tools::parse(&call, &places.workspace, vision)
+            let parsed = foreign::parse(&call, &self.offer, &self.servers)
+                .map(|deed| deed.map(Tool::Foreign))
+                .unwrap_or_else(|| tools::parse(&call, &places.workspace, vision))
                 .and_then(|tool| permitted(&tool, env, chat).map(|()| tool));
             let tool = match parsed {
                 Ok(tool) => tool,
@@ -163,17 +168,25 @@ impl Agent {
         }
         self.state = State::Working(tool.title());
         let vision = self.host.ready().is_some_and(|r| r.vision);
+        if let Tool::Foreign(deed) = tool {
+            let servers = self.servers.clone();
+            return self.work(move |cancel| deed.run(&servers, vision, cancel));
+        }
         self.launch(env, tool, vision);
     }
 
     pub(super) fn launch(&mut self, env: &Env, tool: Tool, vision: bool) {
+        let memory = env.store.memory_path();
+        self.work(move |cancel| tool.run(&memory, vision, cancel));
+    }
+
+    fn work(&mut self, act: impl FnOnce(&AtomicBool) -> Result<Output> + Send + 'static) {
         self.job += 1;
         self.cancel = Arc::default();
         let (tx, job, cancel, wake) =
             (self.tx.clone(), self.job, self.cancel.clone(), self.wake.clone());
-        let memory = env.store.memory_path();
         thread::spawn(move || {
-            let work = std::panic::AssertUnwindSafe(|| tool.run(&memory, vision, &cancel));
+            let work = std::panic::AssertUnwindSafe(|| act(&cancel));
             let result = std::panic::catch_unwind(work)
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("Внутренняя ошибка инструмента")));
             let _ = tx.send((job, result));
@@ -378,7 +391,7 @@ impl Agent {
         let changed = match kinds::of(&call.name).nature {
             Nature::Looks | Nature::Checks => false,
             Nature::Inputs => self.turn.smooth,
-            Nature::Changes => true,
+            Nature::Changes => !foreign::reads(call, &self.offer, &self.servers),
         };
         let advice = self.turn.watch.step(call, said, changed);
         if advice == Advice::Go {
@@ -406,7 +419,8 @@ impl Agent {
         let Some(call) = self.turn.queue.pop_front() else { return };
         let mut message = ChatMessage::new(Role::Tool, out.text);
         let vision = self.host.ready().is_some_and(|r| r.vision);
-        if let Some(bytes) = out.image.filter(|_| vision)
+        // Снимок окна нужен модели, а картинку от сервера просил показать пользователь.
+        if let Some(bytes) = out.image.filter(|_| vision || foreign::named(&call.name))
             && let Ok(name) = env.store.save_image(&bytes)
         {
             message.images.push(name);
