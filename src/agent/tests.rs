@@ -1253,6 +1253,23 @@ fn a_foreign_tool_asks_first_and_its_answer_is_only_data() {
 }
 
 #[test]
+fn what_a_server_did_is_told_when_files_are_undone() {
+    let (mut b, _site) = connected(Mode::Auto, 0);
+    b.say("Запиши и отправь");
+    b.call("write_file", json!({"path":"a.txt","content":"1"}));
+    b.next_request();
+    b.call("fake__echo", json!({"text":"привет"}));
+    b.next_request();
+    b.reply("Готово");
+    b.say("Верни как было");
+    b.call("undo_changes", json!({}));
+    b.next_request();
+    let (outcome, said) = b.results().pop().unwrap();
+    assert!(outcome == Outcome::Ok && said.contains("отменить нельзя") && said.contains("- fake: echo"), "{said}");
+    assert!(!b.dir.join("work/a.txt").exists());
+}
+
+#[test]
 fn a_picture_from_a_server_is_shown_even_to_a_blind_model() {
     let (mut b, _site) = connected(Mode::Auto, 0);
     for vision in [true, false] {

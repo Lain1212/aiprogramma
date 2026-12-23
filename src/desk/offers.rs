@@ -83,7 +83,7 @@ impl Desk {
         let files = outlook.files.len();
         let mut note = Vec::new();
         if files > 0 && !lasting(own).is_empty() {
-            note.push("Команды и действия в окнах и на сайтах отменить нельзя".to_owned());
+            note.push("Команды и действия в окнах, на сайтах и через серверы отменить нельзя".to_owned());
         }
         if !outlook.lost.is_empty() {
             note.push(format!("Без запасной копии из-за размера: {}", outlook.lost.len()));

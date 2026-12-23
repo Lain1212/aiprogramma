@@ -1,6 +1,6 @@
 //! «Верни как было»: какую задачу вернуть и как об этом рассказать.
 use super::{
-    Agent, Env, Output, Turn,
+    Agent, Env, Output, Turn, foreign,
     kinds::{self, BROWSER, Nature, UNDO},
     tools::Tool,
 };
@@ -14,7 +14,7 @@ use serde_json::Value;
 use std::{path::Path, sync::atomic::AtomicBool, time::Instant};
 
 const NOTHING: &str = "Возвращать нечего. В этом чате помощник не менял файлы сам, или всё уже возвращено, \
-     или прежние файлы были слишком большими для запасной копии. Команды и действия в окнах отменить нельзя";
+     или прежние файлы были слишком большими для запасной копии. Команды и действия в окнах, на сайтах и через серверы отменить нельзя";
 
 /// С этого сообщения начинается новая задача. Дополнение её только продолжает.
 pub fn begins(message: &ChatMessage) -> bool {
@@ -53,6 +53,8 @@ fn acts(call: &ToolCall) -> bool {
     let text = |key: &str| arguments[key].as_str().unwrap_or_default();
     match kinds::of(&call.name).nature {
         _ if call.name == "run_command" => true,
+        // Что сервер на самом деле сделал, видно только ему.
+        _ if foreign::named(&call.name) => true,
         Nature::Inputs if call.name == BROWSER => ["click", "type", "key"].contains(&text("do")),
         Nature::Inputs => call.name != "scroll",
         _ => false,
@@ -106,7 +108,7 @@ fn told(about: &str, report: &Report, lasting: &[String]) -> String {
         text = "Файлы и так такие, какими были раньше.\n".into();
     }
     text += &list("Не вернул:", report.kept.iter().map(|(path, why)| format!("{}: {why}", path.display())));
-    let title = "Команды и действия в окнах и на сайтах отменить нельзя, их результат остался:";
+    let title = "Команды и действия в окнах, на сайтах и через серверы отменить нельзя, их результат остался:";
     text += &list(title, lasting.iter().cloned());
     text.trim_end().to_owned()
 }
