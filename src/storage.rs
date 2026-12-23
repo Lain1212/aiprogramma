@@ -224,6 +224,22 @@ pub enum Planned {
     Task,
     /// Проверка, которая повторяется, пока не случится то, чего ждут.
     Check,
+    /// Напоминание: его дописало само приложение.
+    Note,
+}
+
+/// Почему модель больше не видит это сообщение.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Aside {
+    /// Хотела закончить, хотя сделано не всё.
+    Early,
+    /// Путь, который не привёл к цели.
+    Failed,
+    /// Важное, что она выписала перед сжатием переписки. Сам текст лежит в `thinking`.
+    Notes,
+    /// Пришло, пока работа стояла, и к ней не относится.
+    Apart,
 }
 
 fn is_zero(seconds: &f32) -> bool {
@@ -255,6 +271,11 @@ pub struct ChatMessage {
     pub planned: Option<Planned>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+    /// Приписка приложения для модели, пользователю её не показывают.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aside: Option<Aside>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub took: f32,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -277,6 +298,8 @@ impl ChatMessage {
             quick: false,
             planned: None,
             notice: None,
+            hint: String::new(),
+            aside: None,
             took: 0.,
             speed: 0.,
             created_at: Utc::now(),
@@ -294,6 +317,22 @@ pub struct Window {
     pub start: usize,
     pub brief: usize,
     pub steps: usize,
+    /// Где лежит выписка, которую видит модель.
+    pub notes: usize,
+    /// Результаты до этого места не поместились и урезаны посередине.
+    pub cut: usize,
+}
+
+/// Как идёт задача чата.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Goal {
+    /// Начата и не закончена. Если помощник ею не занят, значит, её прервали.
+    pub open: bool,
+    /// Закончена, но не достигнута: об этом сказано в ответе.
+    pub missed: bool,
+    /// Сколько секунд помощник над ней работал.
+    pub spent: f32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -325,6 +364,8 @@ pub struct ChatThread {
     pub project: String,
     #[serde(default)]
     pub window: Window,
+    #[serde(default)]
+    pub goal: Goal,
 }
 
 impl ChatThread {
@@ -339,6 +380,7 @@ impl ChatThread {
             pinned: false,
             project: String::new(),
             window: Window::default(),
+            goal: Goal::default(),
         }
     }
 

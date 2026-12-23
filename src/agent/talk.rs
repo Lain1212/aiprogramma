@@ -1,6 +1,9 @@
 use super::{
-    Agent, Env, State, config, context, names,
+    Agent, Env, State, config, context,
+    goal::Stuck,
+    names,
     prompt::{Key, Setup, instructions},
+    recap,
     tools::{self, Access},
 };
 use crate::{
@@ -12,7 +15,6 @@ use crate::{
 use serde_json::{Value, json};
 use std::time::Instant;
 
-const MAX_STEPS: usize = 100;
 pub(super) const STEP_THOUGHTS: usize = 200;
 const DOUBT_THOUGHTS: usize = 500;
 const LEAST_THOUGHTS: usize = 150;
@@ -22,6 +24,7 @@ const SLOW_PACE: f32 = 8.;
 /// Разговор с моделью: что ей отправить и что делать с ответом.
 impl Agent {
     pub(super) fn append(&mut self, chat: &mut ChatThread, delta: Delta) {
+        let Some(delta) = self.overheard(delta) else { return };
         let State::Thinking { reading, tool } = &mut self.state else { return };
         let Some(last) = chat.messages.last_mut().filter(|m| m.role == Role::Assistant) else {
             return;
@@ -58,14 +61,19 @@ impl Agent {
             self.state = State::Waiting;
             return;
         };
-        self.turn.steps += 1;
-        if self.turn.steps > MAX_STEPS {
-            let note = format!("Сделано {MAX_STEPS} шагов. Напишите «продолжай», если нужно ещё.");
-            return self.finish(chat, Some(note));
-        }
         self.warm(env);
-        let body = self.request(chat, env, &ready);
-        chat.push(ChatMessage::new(Role::Assistant, ""));
+        if self.consult(chat, env, &ready) {
+            return;
+        }
+        self.turn.steps += 1;
+        let carries = self.carries(chat);
+        let mut body = self.request(chat, env, &ready);
+        if carries {
+            // Начатый ответ уходит последним, и сервер пишет его дальше.
+            body["chat_template_kwargs"] = json!({"enable_thinking": false});
+        } else {
+            chat.push(ChatMessage::new(Role::Assistant, ""));
+        }
         self.turn.thinking = None;
         self.state = State::Thinking { reading: None, tool: None };
         pointer::think(true);
@@ -151,15 +159,32 @@ impl Agent {
         system: String,
         tools: Vec<Value>,
     ) -> Value {
-        let fixed = system.chars().count() + context::measure(&json!(tools));
-        let reserve = (ready.ctx / 4).clamp(1024, 8192);
-        let room = ((ready.ctx - reserve) as f32 * self.ratio) as usize;
-        let limit = room.saturating_sub(fixed).max(1500);
+        let limit = self.room(ready, &system, &tools);
         let mut window = chat.window;
         window.fit(chat, limit);
         chat.window = window;
+        self.compose(chat, limit, env, ready, system, tools)
+    }
+
+    /// Сколько знаков переписки поместится вместе с инструкциями и ответом.
+    pub(super) fn room(&self, ready: &Ready, system: &str, tools: &[Value]) -> usize {
+        let room = ((ready.ctx - reserve(ready)) as f32 * self.ratio) as usize;
+        room.saturating_sub(fixed(system, tools)).max(1500)
+    }
+
+    /// Запрос с той частью переписки, что видна в окне.
+    pub(super) fn compose(
+        &mut self,
+        chat: &ChatThread,
+        limit: usize,
+        env: &Env,
+        ready: &Ready,
+        system: String,
+        tools: Vec<Value>,
+    ) -> Value {
+        let (fixed, reserve) = (fixed(&system, &tools), reserve(ready));
         let mut messages = vec![json!({"role":"system","content":system})];
-        messages.extend(window.render(chat, limit * 2 / 3, &mut |name| {
+        messages.extend(chat.window.render(chat, context::longest(limit), &mut |name| {
             let path = env.store.image_path(name).filter(|_| ready.vision)?;
             Some(crate::images::data_url(&std::fs::read(path).ok()?))
         }));
@@ -190,7 +215,7 @@ impl Agent {
         }
     }
 
-    fn system(&mut self, chat: &ChatThread, env: &Env, vision: bool) -> String {
+    pub(super) fn system(&mut self, chat: &ChatThread, env: &Env, vision: bool) -> String {
         let key = Key { chat: chat.id.clone(), vision, setup: Setup::of(env) };
         if let Some((_, text)) = self.system.as_ref().filter(|(k, _)| *k == key) {
             return text.clone();
@@ -201,14 +226,16 @@ impl Agent {
     }
 
     pub(super) fn answered(&mut self, chat: &mut ChatThread, env: &Env, result: Result<Reply, Failure>) {
-        if !matches!(self.state, State::Thinking { .. }) {
+        let State::Thinking { tool, .. } = &self.state else { return };
+        let tool = tool.clone().filter(|_| !self.turn.last);
+        if self.replied(chat, env, &result) {
             return;
         }
         let mut reply = match result {
             Ok(reply) => reply,
             Err(Failure::Overflow { prompt, .. }) if self.turn.overflow < 4 => {
                 self.turn.overflow += 1;
-                chat.messages.pop();
+                self.take_back(chat);
                 self.shrink(prompt);
                 return self.generate(chat, env);
             }
@@ -219,21 +246,26 @@ impl Agent {
             Err(Failure::Stopped) => return self.finish(chat, None),
             Err(Failure::Other(error)) => return self.finish(chat, Some(error)),
         };
+        self.turn.overflow = 0;
         self.learn(&reply);
         for call in &mut reply.calls {
             if let Some(fixed) = names::restore(&chat.messages, &call.arguments) {
                 call.arguments = fixed;
             }
         }
+        let worked = self.worked();
         let Some(last) = chat.messages.last_mut() else { return };
         if self.turn.last {
             reply.calls.clear();
             let end = last.content.find("<tool_call>").unwrap_or(last.content.len());
             last.content.truncate(end);
             if last.content.trim().is_empty() {
-                let note = "Помощник ходил по кругу и остановлен. Уточните задачу или выберите модель сильнее.";
+                let note = "Не получилось найти рабочий способ. Уточните задачу или выберите модель сильнее.";
                 return self.finish(chat, Some(note.into()));
             }
+        }
+        if reply.finish == Finish::Length {
+            return self.cut_off(chat, env, tool);
         }
         last.content.truncate(last.content.trim_end().len());
         if !reply.calls.is_empty() {
@@ -243,20 +275,30 @@ impl Agent {
             self.turn.skipped = false;
             return self.next(chat, env);
         }
-        last.took = self.turn.started.map_or(0., |start| start.elapsed().as_secs_f32());
-        last.speed = reply.tokens_per_second;
-        if reply.finish == Finish::Length {
-            let note = "Ответ не поместился целиком. Напишите «продолжай».";
-            return self.finish(chat, Some(note.into()));
-        }
+        (last.took, last.speed) = (worked, reply.tokens_per_second);
         if last.content.is_empty() {
             if !self.turn.blank {
                 self.turn.blank = true;
-                chat.messages.pop();
+                self.take_back(chat);
                 return self.generate(chat, env);
+            }
+            if recap::acts(&chat.messages) > 0 {
+                self.take_back(chat);
+                return self.turn_aside(chat, env, Stuck::Silence);
             }
             return self.finish(chat, Some("Модель вернула пустой ответ. Попробуйте ещё раз.".into()));
         }
+        if self.doubts(chat) {
+            return self.check_goal(chat, env);
+        }
         self.finish(chat, None);
     }
+}
+
+fn reserve(ready: &Ready) -> usize {
+    (ready.ctx / 4).clamp(1024, 8192)
+}
+
+fn fixed(system: &str, tools: &[Value]) -> usize {
+    system.chars().count() + context::measure(&json!(tools))
 }

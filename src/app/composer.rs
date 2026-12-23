@@ -33,6 +33,7 @@ impl App {
     }
 
     pub(super) fn compose(&mut self, hub: &mut Hub, ui: &mut Ui) {
+        self.goal(hub, ui);
         self.notices(hub, ui);
         self.commands(hub, ui);
         ui.spacing_mut().item_spacing.y = 4.;

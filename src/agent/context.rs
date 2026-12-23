@@ -1,4 +1,5 @@
-use crate::storage::{ChatMessage, ChatThread, Outcome, Planned, Role, Window};
+use super::recap::{line, recap, steps};
+use crate::storage::{Aside, ChatMessage, ChatThread, Planned, Role, Window};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -30,6 +31,7 @@ fn planned(planned: Planned) -> &'static str {
         Planned::Check => {
             "[Проверка по расписанию. Узнай, случилось ли это. Если да, вызови schedule с do=met и коротко скажи об этом. Если ещё нет, ответь одной короткой фразой: проверка повторится сама, ждать не нужно.]"
         }
+        Planned::Note => "",
     }
 }
 
@@ -43,63 +45,78 @@ fn recent(indexes: Vec<usize>, keep: usize) -> usize {
     indexes.get(cut).copied().unwrap_or(0)
 }
 
-pub fn goal(messages: &[ChatMessage]) -> String {
+/// О чём попросил пользователь, вместе с тем, что дописал потом.
+pub fn asks(messages: &[ChatMessage]) -> String {
     let asks: Vec<_> = messages[task(messages).min(messages.len())..]
         .iter()
         .filter(|m| m.role == Role::User && !m.content.trim().is_empty())
         .map(|m| line(&m.content, 300))
         .collect();
-    format!("«{}»", asks.join(" / "))
+    asks.join(" / ")
 }
 
-fn line(text: &str, longest: usize) -> String {
-    crate::text::clip(&text.split_whitespace().collect::<Vec<_>>().join(" "), longest)
+pub fn goal(messages: &[ChatMessage]) -> String {
+    format!("«{}»", asks(messages))
 }
 
 // llama.cpp не перечитывает неизменное начало запроса, поэтому переписка только дописывается.
 impl Window {
-    fn squeeze(&mut self, messages: &[ChatMessage]) -> bool {
-        let current = task(messages);
-        let results: Vec<_> = (self.start..messages.len())
-            .filter(|i| messages[*i].role == Role::Tool)
-            .collect();
-        let brief = results.len().checked_sub(2).map_or(0, |i| results[i]);
-        if brief > self.brief {
-            self.brief = brief;
-            return true;
-        }
-        if self.start < current {
-            self.start = (self.start + 1..=current)
-                .find(|i| messages[*i].role == Role::User)
-                .unwrap_or(current);
-            return true;
-        }
-        let steps: Vec<_> = (current + 1..messages.len())
-            .filter(|i| messages[*i].role == Role::Assistant && !messages[*i].calls.is_empty())
-            .collect();
-        let next = steps.iter().copied().find(|i| *i > self.steps.max(current + 1));
-        if let Some(next) = next
-            && steps.len() > 2
-            && next <= steps[steps.len() - 2]
-        {
-            self.steps = next;
-            return true;
-        }
-        false
-    }
-
+    /// Ужимает переписку сразу с запасом, чтобы не перечитывать её на каждом шаге.
     pub fn fit(&mut self, chat: &ChatThread, limit: usize) {
-        let count = chat.messages.len();
-        if self.start > count || self.brief > count || self.steps > count {
+        let all = &chat.messages;
+        let count = all.len();
+        let marks = [self.start, self.brief, self.steps, self.notes, self.cut];
+        if marks.iter().any(|mark| *mark > count) {
             *self = Self::default();
         }
-        if self.size(chat) > limit {
-            while self.size(chat) > limit * 3 / 5 && self.squeeze(&chat.messages) {}
+        if self.size(chat, limit) <= limit {
+            return;
+        }
+        let current = task(all);
+        let seen = |i: &usize| all[*i].aside.is_none();
+        let notes = (current..count).rev().find(|i| all[*i].aside == Some(Aside::Notes));
+        self.notes = notes.unwrap_or(0);
+        let results: Vec<_> =
+            (self.start..count).filter(seen).filter(|i| all[*i].role == Role::Tool).collect();
+        self.brief = self.brief.max(results.len().checked_sub(2).map_or(0, |i| results[i]));
+        let asks = (self.start + 1..=current).filter(|i| all[*i].role == Role::User).collect();
+        self.advance(chat, limit, asks, |window, at| window.start = at);
+        let mut steps: Vec<_> = (current + 1..count)
+            .filter(seen)
+            .filter(|i| all[*i].role == Role::Assistant && !all[*i].calls.is_empty())
+            .collect();
+        // Два последних шага модель видит целиком.
+        steps.truncate(if steps.len() > 2 { steps.len() - 1 } else { 0 });
+        let hidden = self.steps.max(current + 1);
+        steps.retain(|i| *i > hidden);
+        self.advance(chat, limit, steps, |window, at| window.steps = at);
+        if self.size(chat, limit) > limit {
+            self.cut = count;
         }
     }
 
-    fn size(&self, chat: &ChatThread) -> usize {
-        self.render(chat, usize::MAX, &mut |_| Some(String::new())).iter().map(measure).sum()
+    // Переписка бывает на тысячи сообщений, поэтому граница ищется делением пополам.
+    fn advance(
+        &mut self,
+        chat: &ChatThread,
+        limit: usize,
+        places: Vec<usize>,
+        set: impl Fn(&mut Self, usize),
+    ) {
+        let tight = |window: &Self| window.size(chat, limit) > limit * 3 / 5;
+        let Some(last) = places.last().filter(|_| tight(self)) else { return };
+        let moved = |at: usize| {
+            let mut window = *self;
+            set(&mut window, at);
+            window
+        };
+        let enough = places.partition_point(|at| tight(&moved(*at)));
+        *self = moved(*places.get(enough).unwrap_or(last));
+    }
+
+    pub fn size(&self, chat: &ChatThread, limit: usize) -> usize {
+        let load = &mut |_: &str| Some(String::new());
+        self.render(chat, longest(limit), load).iter().map(measure).sum()
     }
 
     pub fn render(
@@ -111,7 +128,8 @@ impl Window {
         let all = &chat.messages;
         let current = task(all);
         let of = |f: &dyn Fn(&ChatMessage) -> bool| {
-            (self.start..all.len()).filter(|i| f(&all[*i])).collect::<Vec<_>>()
+            let seen = |i: &usize| all[*i].aside.is_none() && f(&all[*i]);
+            (self.start..all.len()).filter(seen).collect::<Vec<_>>()
         };
         let fresh =
             recent(of(&|m| m.tool.as_ref().is_some_and(|t| t.observation)), FRESH);
@@ -126,7 +144,8 @@ impl Window {
         let mut known = HashSet::new();
         let mut date = String::new();
         for (i, m) in all.iter().enumerate().skip(self.start) {
-            if i > current && i < self.steps && m.role != Role::User {
+            let folded = i > current && i < self.steps && m.role != Role::User;
+            if folded || m.aside.is_some() {
                 continue;
             }
             match m.role {
@@ -148,9 +167,10 @@ impl Window {
                     if i == self.start && i > 0 {
                         text = format!("{}\n\n{text}", forgotten(&all[..i]));
                     }
-                    if i == current && self.steps > current {
-                        text.push_str(&done(&all[current..self.steps]));
+                    if i == current && self.steps.max(self.notes) > current {
+                        text.push_str(&recap(all, self, (longest / 3 * 2).max(2_000)));
                     }
+                    text.push_str(&m.hint);
                     let day = today(m);
                     if day != date {
                         text = format!("{day}\n\n{text}");
@@ -171,8 +191,11 @@ impl Window {
                 }
                 Role::Assistant if !m.is_blank() => {
                     close(&mut out, &mut open);
-                    let mut v = json!({"role":"assistant","content":m.content});
-                    if i > current && !m.thinking.is_empty() {
+                    // От слишком длинного ответа остаётся конец: его и продолжают.
+                    let said = crate::text::tail(&m.content, longest);
+                    let whole = said.len() == m.content.len();
+                    let mut v = json!({"role":"assistant","content":said});
+                    if i > current && whole && !m.thinking.is_empty() {
                         v["reasoning_content"] = json!(m.thinking);
                     }
                     if !m.calls.is_empty() {
@@ -196,13 +219,16 @@ impl Window {
                     }
                     open.retain(|id| *id != result.call_id);
                     let stale = result.observation && i < fresh;
-                    let text = if stale {
+                    let mut text = if stale {
                         "[старый снимок убран, при необходимости посмотри заново]".to_owned()
                     } else if i < self.brief {
                         crate::text::clip(&m.content, BRIEF)
+                    } else if i < self.cut {
+                        crate::text::clip_middle(&m.content, (longest / 4).max(BRIEF))
                     } else {
                         m.content.clone()
                     };
+                    text.push_str(&m.hint);
                     let image =
                         m.images.first().filter(|_| !stale && i >= self.brief).and_then(|n| load(n));
                     let content = match image {
@@ -220,6 +246,11 @@ impl Window {
         close(&mut out, &mut open);
         out
     }
+}
+
+/// Сколько места может занять одно сообщение.
+pub fn longest(limit: usize) -> usize {
+    limit * 2 / 3
 }
 
 // Шаблоны моделей ломаются от неправильного JSON даже в неудачных вызовах.
@@ -261,10 +292,10 @@ fn forgotten(messages: &[ChatMessage]) -> String {
             continue;
         }
         let part = &messages[*start..starts.get(n + 1).copied().unwrap_or(messages.len())];
-        for step in steps(part, 8, 140) {
+        for step in steps(part.iter(), 8, 140) {
             text.push_str(&format!("\n    {step}"));
         }
-        let answer = part.iter().rev().find(|m| m.role == Role::Assistant);
+        let answer = part.iter().rev().find(|m| m.role == Role::Assistant && m.aside.is_none());
         match answer.map(|m| (m.content.trim(), &m.notice)) {
             Some((said, _)) if !said.is_empty() => {
                 text.push_str(&format!("\n    Твой ответ: {}", line(said, 300)))
@@ -275,34 +306,6 @@ fn forgotten(messages: &[ChatMessage]) -> String {
     }
     text.push_str("\nВсё, что осталось от прошлого, перечислено здесь. Искать свою переписку в файлах не нужно.]");
     text
-}
-
-fn steps(messages: &[ChatMessage], keep: usize, longest: usize) -> Vec<String> {
-    let mut lines: Vec<_> = messages
-        .iter()
-        .filter_map(|m| m.tool.as_ref().map(|t| (m, t)))
-        .map(|(m, t)| {
-            let mark = match t.outcome {
-                Outcome::Ok => "готово",
-                Outcome::Failed => "ошибка",
-                Outcome::Denied => "отклонено",
-            };
-            let found = m.content.split_once('\n').map_or("", |(_, rest)| rest);
-            let found = if t.observation { String::new() } else { line(found, longest) };
-            let end = if found.is_empty() { String::new() } else { format!(": {found}") };
-            format!("- {} — {mark}{end}", line(&t.title, 140))
-        })
-        .collect();
-    let skip = lines.len().saturating_sub(keep);
-    if skip > 0 {
-        lines[skip - 1] = format!("- …и ещё действий до этого: {skip}");
-        lines.drain(..skip - 1);
-    }
-    lines
-}
-
-fn done(messages: &[ChatMessage]) -> String {
-    format!("\n\n[По этой задаче уже сделано:\n{}]", steps(messages, 24, 100).join("\n"))
 }
 
 pub fn measure(v: &Value) -> usize {
@@ -318,7 +321,7 @@ pub fn measure(v: &Value) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::{ToolCall, ToolResult};
+    use crate::storage::{Outcome, ToolCall, ToolResult};
 
     fn user(text: &str) -> ChatMessage {
         ChatMessage::new(Role::User, text)
@@ -412,7 +415,7 @@ mod tests {
         assert_eq!(w, Window::default());
         w.fit(&chat, 6_000);
         let text = serde_json::to_string(&show(&chat, w)).unwrap();
-        assert!(w.size(&chat) <= 6_000 && text.contains("Главная задача"));
+        assert!(w.size(&chat, 6_000) <= 6_000 && text.contains("Главная задача"));
         assert!(text.contains("Вопрос 3") && text.matches("Твой ответ").count() == 2);
         assert_paired(&show(&chat, w));
         let same = w;
@@ -474,7 +477,7 @@ mod tests {
         for part in ["- Привет", "- Собери корзину", "нашёл товар 10", "ещё действий до этого: 3", "Остановлено", "Покажи, что собрал"] {
             assert!(text.contains(part), "{part}: {text}");
         }
-        assert!(!text.contains("нашёл товар 2 ") && w.size(&chat) < 3_000);
+        assert!(!text.contains("нашёл товар 2 ") && w.size(&chat, 3_000) < 3_000);
         assert_eq!(goal(&chat.messages), "«Покажи, что собрал»");
         assert_eq!(goal(&[]), "«»");
     }

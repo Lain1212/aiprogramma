@@ -1,5 +1,372 @@
 //! Длинные задачи: помощник идёт к цели, пока она не достигнута.
 use super::*;
+use crate::{
+    chat::Finish,
+    storage::{Aside, ToolResult, Window},
+};
+
+impl Bench {
+    /// Делает шаг и возвращает следующий запрос. На просьбу выписать важное отвечает сама.
+    fn step(&mut self, name: &str, args: Value) -> Value {
+        self.call(name, args);
+        loop {
+            let body = self.next_request();
+            if !asks(&body, "notes") {
+                return body;
+            }
+            self.reply(&json!({"notes":["Код от архива 7431"]}).to_string());
+        }
+    }
+
+    fn write(&mut self, name: usize) -> Value {
+        self.step("write_file", json!({"path":format!("{name}.txt"),"content":"1"}))
+    }
+
+    /// Модель хочет закончить, а её спрашивают, всё ли сделано.
+    fn verdict(&mut self, said: &str, left: &str, verdict: &str) {
+        self.reply(said);
+        let body = (self.asked)().expect("вопрос о цели");
+        assert!(asks(&body, "verdict") && last(&body).contains(said), "{}", last(&body));
+        assert_eq!(body["tool_choice"], "none");
+        self.reply(&json!({"left":left,"verdict":verdict}).to_string());
+    }
+
+    /// Ответ модели обрывается: место кончилось.
+    fn cut(&mut self, text: &str) {
+        self.out.send(Event::Delta(Delta::Text(text.into())));
+        self.out.send(Event::Done(Ok(Reply { finish: Finish::Length, ..Reply::default() })));
+        self.tick();
+    }
+
+    fn quiet(&mut self) -> bool {
+        self.agent.idle() && (self.asked)().is_none()
+    }
+
+    fn notice(&self) -> &str {
+        self.chat.messages.last().unwrap().notice.as_deref().unwrap_or_default()
+    }
+}
+
+fn asks(body: &Value, field: &str) -> bool {
+    body["response_format"]["json_schema"]["schema"]["properties"].get(field).is_some()
+}
+
+fn last(body: &Value) -> String {
+    body["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn hundreds_of_steps_reach_the_end() {
+    let mut b = Bench::new(Mode::Auto);
+    b.say("Создай триста файлов");
+    let mut body = Value::Null;
+    for i in 0..300 {
+        body = b.write(i);
+        let size = context::measure(&body["messages"]) + context::measure(&body["tools"]);
+        assert!(size < 27_100, "шаг {i}: {size}");
+    }
+    let memos = b.chat.messages.iter().filter(|m| m.aside == Some(Aside::Notes)).count();
+    assert!((1..40).contains(&memos), "выписок {memos}");
+    let start = body["messages"][1]["content"].as_str().unwrap();
+    for part in ["Создай триста файлов", "7431", "ещё действий до этого"] {
+        assert!(start.contains(part), "{part}: {start}");
+    }
+    b.verdict("Готово", "", "done");
+    assert!(b.quiet() && b.notice().is_empty() && !b.chat.goal.open);
+    assert_eq!(b.chat.messages.last().unwrap().content, "Готово");
+    assert_eq!(std::fs::read_dir(b.dir.join("work")).unwrap().count(), 300);
+}
+
+#[test]
+fn a_short_task_gets_no_extra_questions() {
+    let mut b = Bench::new(Mode::Auto);
+    b.say("Создай файл");
+    b.write(1);
+    b.write(2);
+    b.reply("Готово");
+    assert!(b.quiet() && b.notice().is_empty() && !b.chat.goal.open);
+}
+
+#[test]
+fn a_repeated_step_leads_to_another_way() {
+    let mut b = Bench::new(Mode::Auto);
+    b.say("Найди отчёт");
+    for _ in 0..4 {
+        b.step("list_files", json!({"path":"."}));
+    }
+    assert!(b.results()[3].1.contains("уже давал тот же результат"));
+    let body = b.step("list_files", json!({"path":"."}));
+    assert!(last(&body).contains("Этот способ не ведёт к цели") && last(&body).contains("«Найди отчёт»"));
+    assert_eq!(body["tool_choice"], Value::Null);
+    // Первый осмотр был полезен, а повторов модель больше не видит.
+    assert_eq!(body["messages"].as_array().unwrap().len(), 4);
+    let told = |m: &ChatMessage| m.notice.as_ref().is_some_and(|n| n.contains("другой способ"));
+    assert!(b.chat.messages.iter().any(told));
+    assert!(!last(&b.write(1)).contains("не ведёт"));
+    b.verdict("Нашёл", "", "done");
+    assert!(b.quiet() && b.notice().is_empty());
+}
+
+#[test]
+fn a_command_repeated_after_every_change_is_honest_work() {
+    let mut b = Bench::new(Mode::Auto);
+    std::fs::write(b.dir.join("work/a.txt"), "0").unwrap();
+    b.say("Почини");
+    for i in 0..12 {
+        b.step("write_file", json!({"path":"b.txt","content":i.to_string()}));
+        b.step("read_file", json!({"path":"a.txt"}));
+    }
+    assert!(b.chat.messages.iter().all(|m| m.aside.is_none() && m.hint.is_empty()));
+}
+
+#[test]
+fn three_empty_turns_end_honestly() {
+    let mut b = Bench::new(Mode::Auto);
+    b.say("Прочитай");
+    let mut body = Value::Null;
+    let mut lines = 0;
+    for tries in [5, 3, 3, 3] {
+        for i in 1..=tries {
+            assert_eq!(body["tool_choice"], Value::Null, "попытка {lines}");
+            lines += 1;
+            body = b.step("read_file", json!({"path":"нет.txt","lines":lines}));
+            assert_eq!(last(&body).contains("Задача пользователя: «Прочитай»"), i == tries, "{lines}");
+        }
+    }
+    assert_eq!(body["tool_choice"], "none");
+    assert!(last(&body).contains("что нужно от него") && last(&body).contains("- Читаю нет.txt"));
+    b.reply("Файла нет. Где он лежит?");
+    assert!(b.quiet() && b.notice().is_empty() && !b.chat.goal.open);
+
+    // Удача прощает прошлые неудачи.
+    b.say("Ещё");
+    for i in 0..9 {
+        b.step("read_file", json!({"path":"нет.txt","lines":i + 1}));
+        let new: String = (0..20).map(|w| format!("слово{i}x{w} ")).collect();
+        std::fs::write(b.dir.join("work/есть.txt"), new).unwrap();
+        b.step("read_file", json!({"path":"есть.txt","lines":i + 1}));
+    }
+    assert!(!b.agent.idle() && b.chat.messages.iter().rev().take(36).all(|m| m.aside.is_none()));
+}
+
+#[test]
+fn wrong_calls_and_silence_end_honestly_too() {
+    let mut b = Bench::new(Mode::Auto);
+    b.say("Сделай");
+    let mut body = Value::Null;
+    for _ in 0..4 + 3 * 3 {
+        assert_eq!(body["tool_choice"], Value::Null);
+        body = b.step("нет_такого", json!({}));
+    }
+    assert_eq!(body["tool_choice"], "none");
+    b.reply("");
+    assert!(b.quiet() && b.notice().contains("рабочий способ"));
+
+    b.say("Ещё");
+    body = b.write(1);
+    for _ in 0..4 {
+        assert_eq!(body["tool_choice"], Value::Null);
+        b.reply("");
+        (b.asked)().expect("ещё одна попытка");
+        b.reply("");
+        body = (b.asked)().expect("другой способ");
+    }
+    assert_eq!(body["tool_choice"], "none");
+    b.reply("Не вышло");
+    assert!(b.quiet());
+}
+
+#[test]
+fn going_in_circles_is_noticed_and_explained() {
+    let mut b = Bench::new(Mode::Auto);
+    let list = "носки перчатки бритва шампунь салфетки кружка полотенце";
+    std::fs::write(b.dir.join("work/страница.txt"), list).unwrap();
+    b.say("Собери корзину");
+    let mut body = Value::Null;
+    for i in 1..=16 {
+        assert_eq!(body["tool_choice"], Value::Null, "шаг {i}");
+        body = b.step("read_file", json!({"path":"страница.txt","lines":i}));
+        let warned = [4, 7, 10, 13, 16].contains(&i);
+        assert_eq!(last(&body).contains("Задача пользователя: «Собери корзину»"), warned, "шаг {i}");
+        assert_eq!(body["chat_template_kwargs"]["enable_thinking"], warned && i < 16, "шаг {i}");
+    }
+    assert_eq!(body["tool_choice"], "none");
+    b.reply("Не вышло: на странице одно и то же. Открыть магазин в вашем браузере?");
+    assert!(b.quiet() && b.notice().is_empty());
+    assert_eq!(b.say("Открой")["tool_choice"], Value::Null);
+}
+
+#[test]
+fn work_reported_too_early_goes_on() {
+    let mut b = Bench::new(Mode::Auto);
+    b.say("Создай восемь файлов");
+    for i in 0..6 {
+        b.write(i);
+    }
+    b.verdict("Сделал шесть", "файлы 7 и 8", "more");
+    let body = (b.asked)().expect("продолжение");
+    assert!(last(&body).contains("Осталось: файлы 7 и 8") && body.get("response_format").is_none());
+    assert!(!body["messages"].to_string().contains("Сделал шесть"));
+    let early = b.chat.messages.iter().find(|m| m.aside == Some(Aside::Early)).unwrap();
+    assert!(early.content == "Сделал шесть" && early.notice.as_ref().unwrap().contains("файлы 7 и 8"));
+    b.write(6);
+    b.write(7);
+    b.verdict("Все восемь готовы", "", "done");
+    assert!(b.quiet() && b.notice().is_empty());
+
+    // Осталось то же, а модель больше ничего не делает: пользователь узнаёт правду.
+    b.say("Ещё десять");
+    for i in 10..16 {
+        b.write(i);
+    }
+    b.verdict("Готово", "четыре файла", "more");
+    (b.asked)().expect("продолжение");
+    b.verdict("Готово", "четыре файла", "more");
+    assert!(b.quiet() && b.notice() == "Осталось: четыре файла");
+}
+
+#[test]
+fn a_plan_is_written_down_and_checked() {
+    let mut b = Bench::new(Mode::Auto);
+    b.say("Разбери почту");
+    let body = b.step("plan", json!({"done":[],"left":["найти письма","ответить"]}));
+    assert_eq!(last(&body), "Записано.");
+    let plan = recap::plan(&b.chat.messages).unwrap();
+    assert_eq!((plan.left.len(), recap::acts(&b.chat.messages)), (2, 0));
+    b.write(1);
+    b.verdict("Нашёл письма", "ответить", "more");
+    (b.asked)().expect("продолжение");
+    b.write(2);
+    b.step("plan", json!({"done":["найти письма","ответить"],"left":[]}));
+    b.reply("Готово");
+    assert!(b.quiet(), "план выполнен, спрашивать не о чем");
+
+    // Одни планы без дела — это топтание на месте.
+    b.say("Ещё");
+    let told: Vec<_> = (0..10)
+        .map(|i| last(&b.step("plan", json!({"left":[format!("пункт {i}")]}))))
+        .map(|text| text.contains("не ведёт к цели") && text.contains("пункт 9"))
+        .collect();
+    assert_eq!(told.iter().position(|told| *told), Some(9));
+}
+
+#[test]
+fn stop_is_final_in_the_middle_of_anything() {
+    let mut b = Bench::new(Mode::Auto);
+    b.say("Создай файлы");
+    for i in 0..6 {
+        b.write(i);
+    }
+    b.reply("Готово");
+    assert!(asks(&(b.asked)().unwrap(), "verdict") && b.agent.musing().is_some());
+    b.with(|a, c, _| a.stop(c, "Остановлено"));
+    b.out.send(Event::Done(Err(Failure::Stopped)));
+    b.tick();
+    assert!(b.quiet() && b.notice() == "Остановлено" && b.chat.goal.open);
+    assert_eq!(b.chat.messages.last().unwrap().content, "Готово");
+    b.say("Дальше");
+    b.call("write_file", json!({"path":"x.txt","content":"1"}));
+    b.with(|a, c, _| a.stop(c, "Остановлено"));
+    thread::sleep(Duration::from_millis(50));
+    b.tick();
+    assert!(b.quiet() && b.agent.stopped);
+}
+
+#[test]
+fn a_long_answer_is_written_to_the_end() {
+    let mut b = Bench::new(Mode::Auto);
+    b.say("Напиши рассказ");
+    b.cut("Жили-были дед ");
+    let body = (b.asked)().expect("продолжение");
+    let said = body["messages"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!((&said["role"], &said["content"]), (&json!("assistant"), &json!("Жили-были дед ")));
+    assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
+    b.reply("и баба.");
+    assert!(b.quiet() && b.notice().is_empty());
+    let texts: Vec<_> = b.chat.messages.iter().map(|m| m.content.as_str()).collect();
+    assert_eq!(texts, ["Напиши рассказ", "Жили-были дед и баба."]);
+
+    b.say("Ещё");
+    b.cut(&"и снова одно и то же ".repeat(300));
+    assert!(b.quiet() && b.notice().contains("слишком длинным") && !b.chat.goal.open);
+
+    b.say("И ещё");
+    let mut parts = 0;
+    while !b.agent.idle() {
+        b.cut(&(0..40).map(|i| format!("слово{parts}x{i} ")).collect::<String>());
+        (b.asked)();
+        parts += 1;
+    }
+    assert!((3..10).contains(&parts) && b.notice().contains("слишком длинным"));
+
+    b.say("Запиши всё в файл");
+    b.out.send(Event::Delta(Delta::Tool("write_file".into())));
+    b.cut("");
+    assert!(last(&(b.asked)().unwrap()).contains("Вызов write_file оборвался"));
+}
+
+#[test]
+fn interrupted_work_goes_on_from_the_same_place() {
+    let mut b = Bench::new(Mode::Auto);
+    b.say("Создай файлы");
+    b.write(1);
+    b.plan(&[
+        ("write_file", json!({"path":"2.txt","content":"1"})),
+        ("write_file", json!({"path":"3.txt","content":"1"})),
+    ]);
+    // Программа упала: что успело сохраниться, то и осталось.
+    let mut chat = b.chat.clone();
+    b.with(|a, c, _| a.stop(c, "Остановлено"));
+    chat.push(ChatMessage::new(Role::Assistant, ""));
+    assert!(chat.goal.open);
+    b.chat = chat;
+    b.with(|a, c, e| a.begin(c, e));
+    let body = (b.asked)().unwrap();
+    assert_eq!(body["messages"].as_array().unwrap().len(), 7);
+    assert!(last(&body).contains("Неизвестно, выполнилось ли это") && last(&body).contains("Работа прерывалась"));
+    b.out.send(Event::Delta(Delta::Text("Готово, фай".into())));
+    b.tick();
+    b.with(|a, c, _| a.stop(c, "Остановлено"));
+    b.out.send(Event::Done(Err(Failure::Stopped)));
+    b.tick();
+    b.with(|a, c, e| a.begin(c, e));
+    assert_eq!(last(&(b.asked)().unwrap()), "Готово, фай");
+    b.reply("лы на месте");
+    assert!(b.quiet() && b.notice().is_empty() && !b.chat.goal.open);
+    assert_eq!(b.chat.messages.last().unwrap().content, "Готово, файлы на месте");
+}
+
+#[test]
+fn a_huge_chat_fits_quickly_and_keeps_what_matters() {
+    let mut chat = ChatThread::blank();
+    chat.push(ChatMessage::new(Role::User, "Перебери весь архив"));
+    for i in 0..1000 {
+        let mut asked = ChatMessage::new(Role::Assistant, "");
+        let arguments = json!({"command":format!("шаг {i}")}).to_string();
+        asked.calls.push(ToolCall { id: i.to_string(), name: "run_command".into(), arguments });
+        let mut done = ChatMessage::new(Role::Tool, format!("Готово, код 0\n{}", "вывод ".repeat(40)));
+        done.tool = Some(ToolResult {
+            call_id: i.to_string(),
+            title: format!("Шаг {i}"),
+            outcome: if i == 500 { Outcome::Failed } else { Outcome::Ok },
+            observation: false,
+        });
+        chat.messages.extend([asked, done]);
+    }
+    let mut added = ChatMessage::new(Role::User, "и подпиши папки");
+    added.added = true;
+    chat.messages.insert(401, added);
+    let limit = 12_000;
+    let mut window = Window::default();
+    let start = Instant::now();
+    window.fit(&chat, limit);
+    let took = start.elapsed();
+    assert!(window.size(&chat, limit) <= limit && took < Duration::from_secs(3), "{took:?}");
+    let text = json!(window.render(&chat, context::longest(limit), &mut |_| None)).to_string();
+    for part in ["Перебери весь архив", "и подпиши папки", "Шаг 500 — Готово", "ещё действий до этого"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+}
 
 const CHAIN: [&str; 20] = [
     "amber", "birch", "cobalt", "dune", "ember", "fjord", "grove", "harbor", "indigo", "jasper",

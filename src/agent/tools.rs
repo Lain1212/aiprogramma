@@ -1,9 +1,10 @@
 use super::{
     Output, files,
     foreign::Deed,
-    kinds::{HELPERS, LEARN, PHONE, RECALL, SCHEDULE, SKILL, UNDO},
+    kinds::{HELPERS, LEARN, PHONE, PLAN, RECALL, SCHEDULE, SKILL, UNDO},
     lesson::{self, Lesson},
     policy::{self, Places, Risk},
+    recap::Plan,
     shell,
 };
 use crate::{
@@ -74,6 +75,7 @@ pub enum Tool {
     Skill { name: String },
     /// Сохранить навык. Проверенные вызовы добавляет `lesson::compose`.
     Learn(Box<Lesson>),
+    Plan(Plan),
     Window { name: String, order: Arrange },
     Desktop(DesktopAction),
     Browse(browser::Request),
@@ -168,7 +170,17 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
     let element = "Номер из последнего показа окна";
     let front = "true, если обычный клик не сработал";
     let shell = if cfg!(windows) { "PowerShell" } else { "sh" };
+    let points = |about: &str| {
+        json!({"type":"array","items":{"type":"string"},"maxItems":20,"description":about})
+    };
     all.extend([
+        function(
+            PLAN,
+            "Записать план и отмечать в нём сделанное. Только для большой задачи, где больше пяти \
+             шагов. Присылай список целиком и сразу, в том же ответе, следующее действие",
+            json!({"done":points("Что уже сделано"),"left":points("Что осталось, по порядку")}),
+            &["left"],
+        ),
         function(
             "run_command",
             &format!("Выполнить команду {shell} и получить вывод. Не для окон и не для ожидания ввода"),
@@ -589,6 +601,7 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
             let recipe = Recipe { about: a.when, text: a.steps.0 };
             Tool::Learn(Box::new(Lesson { name: a.name, recipe, old: None }))
         }
+        PLAN => Tool::Plan(Plan::read(raw)?),
         "open_app" => match computer::known(&a.name) {
             Some([app, ..]) => Tool::Desktop(DesktopAction::Launch { app: (*app).into() }),
             _ => {
@@ -736,6 +749,7 @@ impl Tool {
             | Self::Search { .. }
             | Self::Play { .. }
             | Self::Helpers { .. }
+            | Self::Plan(_)
             | Self::Skill { .. } => Risk::Free,
             Self::Schedule(Step::Add(order)) if !order.remind || order.then.is_some() => Risk::Ask,
             Self::Schedule(_) => Risk::Free,
@@ -813,6 +827,7 @@ impl Tool {
             Self::Helpers { tasks } => Self::helpers_title(tasks.len()),
             Self::Learn(lesson) => format!("Запоминаю навык «{}»", lesson.name),
             Self::Skill { name } => format!("Подключаю навык {}", crate::text::clip(name, 80)),
+            Self::Plan(plan) => plan.title(),
             Self::Desktop(action) => window_title(action),
             Self::Browse(request) => page_title(request),
             Self::Foreign(deed) => deed.title(),
@@ -846,6 +861,7 @@ impl Tool {
             Self::Search { query } | Self::Play { query, .. } | Self::Recall { query, .. } => query.clone(),
             Self::Page { url, .. } | Self::Site { url } => url.clone(),
             Self::Helpers { tasks } => tasks.join("\n\n"),
+            Self::Plan(plan) => plan.told(),
             Self::Desktop(action) => action.summary(),
             Self::Browse(request) => page_detail(request),
             Self::Foreign(deed) => deed.detail(),
@@ -904,6 +920,7 @@ impl Tool {
             | Self::Hand { .. }
             | Self::Schedule(_)
             | Self::Helpers { .. }
+            | Self::Plan(_)
             | Self::Skill { .. } => {
                 anyhow::bail!("Это действие выполняет другой модуль")
             }

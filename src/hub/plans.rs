@@ -110,7 +110,8 @@ impl Hub {
         if !self.desk.agent.idle() {
             return;
         }
-        let answer = self.desk.chat(&chat).and_then(|chat| chat.messages.last());
+        let reached = self.desk.chat(&chat).filter(|chat| !chat.goal.missed);
+        let answer = reached.and_then(|chat| chat.messages.last());
         let how = how(&self.desk.agent, answer);
         let Some(End { plan, done, gave_up, then }) = self.desk.agent.agenda.finish(how) else { return };
         if gave_up {

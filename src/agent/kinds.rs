@@ -60,6 +60,7 @@ pub struct Kind {
 
 pub const HELPERS: &str = "ask_helpers";
 pub const SKILL: &str = "use_skill";
+pub const PLAN: &str = "plan";
 pub const BROWSER: &str = "browser";
 pub const PHONE: &str = "send_to_phone";
 pub const SCHEDULE: &str = "schedule";
@@ -98,6 +99,7 @@ const ALL: &[Kind] = &[
     kind(HELPERS, "Помощники", Helpers, Looks, Text),
     kind(SKILL, "Навык", Skill, Looks, Text),
     kind(LEARN, "Новый навык", Skill, Changes, Plain),
+    kind(PLAN, "План", Other, Looks, Plain),
     kind(BROWSER, "Действие на сайте", Globe, Inputs, Plain),
     kind("open_app", "Открытие программы", Window, Changes, Plain),
     kind("window", "Управление окном", Window, Changes, Plain),

@@ -1,5 +1,6 @@
 use super::{
     Agent, Decision, Env, Output, Question, State, context, foreign,
+    goal::Stuck,
     kinds::{self, Nature},
     lesson,
     policy::{self, Places, Risk},
@@ -13,7 +14,7 @@ use crate::{
     browser,
     computer::{self, Approval, Consent, DesktopAction, Observation},
     pointer,
-    storage::{ChatMessage, ChatThread, Mode, Outcome, Role, ToolResult},
+    storage::{ChatMessage, ChatThread, Mode, Outcome, Role, ToolCall, ToolResult},
 };
 use anyhow::{Result, ensure};
 use std::{
@@ -48,9 +49,8 @@ impl Agent {
                     self.turn.bad += 1;
                     let output = Output { failed: true, ..Output::text(format!("{e:#}")) };
                     self.record(chat, env, kinds::of(&call.name).label, output, false);
-                    if self.turn.bad >= 5 {
-                        let note = "Модель несколько раз ошиблась в вызове инструмента. Попробуйте сформулировать задачу иначе или выбрать модель сильнее.";
-                        return self.finish(chat, Some(note.into()));
+                    if self.turn.bad >= self.patience(&Stuck::Slips) {
+                        return self.turn_aside(chat, env, Stuck::Slips);
                     }
                     continue;
                 }
@@ -170,6 +170,11 @@ impl Agent {
             let output = kept.map(Output::done);
             let output = output.unwrap_or_else(|e| Output { failed: true, ..Output::text(format!("{e:#}")) });
             return self.completed(chat, env, output);
+        }
+        if let Tool::Plan(plan) = &tool {
+            self.state = State::Working(tool.title());
+            let said = if plan.left.is_empty() { "План выполнен." } else { "Записано." };
+            return self.completed(chat, env, Output::text(said.into()));
         }
         if let Tool::Hand { path } = &tool {
             self.state = State::Working(tool.title());
@@ -350,49 +355,50 @@ impl Agent {
             self.turn.smooth = false;
             let count = self.turn.errors.entry(said.clone()).or_default();
             *count += 1;
-            if *count >= 8 {
-                let error = crate::text::clip(&said, 200);
-                stuck = Some(format!("Мешает одна и та же ошибка: {error}"));
-            } else if *count >= 3 {
+            let (count, error) = (*count, Stuck::Error(said.clone()));
+            if count >= self.patience(&error) {
+                stuck = Some(error);
+            } else if count >= 3 {
                 output.text.push_str(
                     "\n[Эта ошибка повторяется. Такой способ сейчас не работает: сделай иначе или объясни пользователю, что мешает]",
                 );
             }
         } else {
+            self.turn.bad = 0;
             self.turn.errors.clear();
             self.turn.smooth |= output.settled && !self.turn.skipped;
         }
         self.reassure(&mut output);
-        if let Some(call) = self.turn.queue.front() {
-            let key = format!("{}\0{}\0{said}", call.name, call.arguments);
-            let count = self.turn.repeats.entry(key).or_default();
-            *count += 1;
-            match *count {
-                3 | 4 => output.text.push_str(
-                    "\n[Этот вызов уже давал тот же результат. Попробуй другой способ или спроси пользователя]",
-                ),
-                5.. => {
-                    self.record(chat, env, &title, output, false);
-                    self.skip_rest(chat, env, "Не выполнялось.");
-                    let note = "Модель повторяет одно и то же действие. Уточните задачу.";
-                    return self.finish(chat, Some(note.into()));
-                }
-                _ => (),
-            }
+        let Some(call) = self.turn.queue.front().cloned() else { return self.next(chat, env) };
+        let key = format!("{}\0{}\0{said}", call.name, call.arguments);
+        let count = self.turn.repeats.entry(key.clone()).or_default();
+        *count += 1;
+        let (count, repeat) = (*count, Stuck::Repeat(title.clone()));
+        if count >= self.patience(&repeat) {
+            stuck = stuck.or(Some(repeat));
+        } else if count >= 3 {
+            output.text.push_str(
+                "\n[Этот вызов уже давал тот же результат. Попробуй другой способ или спроси пользователя]",
+            );
         }
-        if !output.failed {
-            self.turn.bad = 0;
+        let acted = !output.failed && call.name != kinds::PLAN;
+        let changed = match kinds::of(&call.name).nature {
+            Nature::Looks | Nature::Checks => false,
+            Nature::Inputs => self.turn.smooth,
+            Nature::Changes => !foreign::reads(&call, &self.offer, &self.servers),
+        };
+        if acted && stuck.is_none() && self.advise(chat, &call, &said, changed, &mut output) {
+            stuck = Some(Stuck::Circle);
         }
-        self.advise(chat, &said, &mut output);
+        let useful = acted && (changed || !self.turn.watch.old());
         self.record(chat, env, &title, output, false);
-        if self.turn.last {
-            self.skip_rest(chat, env, "Не выполнялось.");
+        if self.weigh(chat, key, useful, changed) {
+            stuck = stuck.or(Some(Stuck::Circle));
         }
-        if stuck.is_some() {
-            self.skip_rest(chat, env, "Не выполнялось.");
-            return self.finish(chat, stuck);
+        match stuck {
+            Some(stuck) => self.turn_aside(chat, env, stuck),
+            None => self.next(chat, env),
         }
-        self.next(chat, env);
     }
 
     /// Осмотр сразу после подтверждённого действия — лишняя проверка, долго думать над ней незачем.
@@ -410,33 +416,29 @@ impl Agent {
         self.turn.proven = self.turn.smooth && !checks;
     }
 
-    fn advise(&mut self, chat: &ChatThread, said: &str, output: &mut Output) {
-        let Some(call) = self.turn.queue.front().filter(|_| !output.failed) else { return };
-        let changed = match kinds::of(&call.name).nature {
-            Nature::Looks | Nature::Checks => false,
-            Nature::Inputs => self.turn.smooth,
-            Nature::Changes => !foreign::reads(call, &self.offer, &self.servers),
-        };
-        let advice = self.turn.watch.step(call, said, changed);
-        if advice == Advice::Go {
-            return;
-        }
+    /// Сравнивает долгие поиски с задачей. `true` — этот путь исчерпан.
+    fn advise(
+        &mut self,
+        chat: &ChatThread,
+        call: &ToolCall,
+        said: &str,
+        changed: bool,
+        output: &mut Output,
+    ) -> bool {
         let goal = context::goal(&chat.messages);
-        self.turn.doubt = true;
-        output.text.push_str(&match advice {
+        output.text.push_str(&match self.turn.watch.step(call, said, changed) {
+            Advice::Go => return false,
+            Advice::Stop => return true,
+            Advice::Warn if self.turn.way.stuck() => return true,
             Advice::Check => format!(
                 "\n[Уже много шагов подряд ты только смотришь. Задача пользователя: {goal}. Если ответ уже есть, дай его. Если этот способ к нему не ведёт, выбери другой.]"
             ),
             Advice::Warn => format!(
                 "\n[Нового в результатах нет уже несколько шагов. Не повторяй этот способ с другими словами. Задача пользователя: {goal}. Реши, чего именно не хватает, и сделай иначе или скажи, что мешает.]"
             ),
-            _ => {
-                self.turn.last = true;
-                format!(
-                    "\n[Инструменты отключены: последние шаги не приближают к цели. Задача пользователя: {goal}. Напиши ему, что получилось, что нет и почему, и предложи, как продолжить. Не говори «готово», если это не так.]"
-                )
-            }
         });
+        self.turn.doubt = true;
+        false
     }
 
     pub(super) fn record(&mut self, chat: &mut ChatThread, env: &Env, title: &str, out: Output, denied: bool) {

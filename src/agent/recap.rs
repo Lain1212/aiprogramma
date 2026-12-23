@@ -1,0 +1,214 @@
+//! Что остаётся от задачи, когда подробности не помещаются: сделанное, неудачи, выписка и план.
+use super::{context::task, kinds};
+use crate::storage::{Aside, ChatMessage, Outcome, Role, Window};
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+
+const FAILURES: usize = 8;
+
+/// Пункты длинной задачи, как их записала сама модель.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    pub done: Vec<String>,
+    pub left: Vec<String>,
+}
+
+impl Plan {
+    pub fn read(arguments: &str) -> Result<Self> {
+        let fields: Value = serde_json::from_str(arguments).context("Ошибка в аргументах")?;
+        let list = |key: &str| -> Vec<String> {
+            let items = match &fields[key] {
+                Value::Array(items) => items.clone(),
+                Value::String(text) => match serde_json::from_str(text) {
+                    Ok(Value::Array(items)) => items,
+                    _ => text.lines().map(Value::from).collect(),
+                },
+                _ => Vec::new(),
+            };
+            let text = |item: &Value| item.as_str().map_or_else(|| item.to_string(), str::to_owned);
+            items.iter().map(|item| line(&text(item), 160)).filter(|item| !item.is_empty()).collect()
+        };
+        let plan = Self { done: list("done"), left: list("left") };
+        ensure!(plan.count() > 0, "План пустой. Напиши в left, что нужно сделать");
+        Ok(plan)
+    }
+
+    pub fn count(&self) -> usize {
+        self.done.len() + self.left.len()
+    }
+
+    pub fn title(&self) -> String {
+        format!("План: сделано {} из {}", self.done.len(), self.count())
+    }
+
+    /// Короткий пересказ для модели.
+    pub fn told(&self) -> String {
+        let list = |items: &[String], longest| crate::text::clip(&items.join("; "), longest);
+        let mut text = String::new();
+        if !self.done.is_empty() {
+            text.push_str(&format!(" По плану сделано: {}.", list(&self.done, 600)));
+        }
+        if !self.left.is_empty() {
+            text.push_str(&format!(" По плану осталось: {}.", list(&self.left, 900)));
+        }
+        text
+    }
+}
+
+pub fn line(text: &str, longest: usize) -> String {
+    crate::text::clip(&text.split_whitespace().collect::<Vec<_>>().join(" "), longest)
+}
+
+fn work(messages: &[ChatMessage]) -> &[ChatMessage] {
+    &messages[task(messages).min(messages.len())..]
+}
+
+fn last_plan(messages: &[ChatMessage]) -> Option<Plan> {
+    let calls = messages.iter().rev().flat_map(|m| m.calls.iter().rev());
+    calls.filter(|call| call.name == kinds::PLAN).find_map(|call| Plan::read(&call.arguments).ok())
+}
+
+/// Последний план текущей задачи.
+pub fn plan(messages: &[ChatMessage]) -> Option<Plan> {
+    last_plan(work(messages))
+}
+
+/// Сколько действий сделано по текущей задаче. План сам по себе не действие.
+pub fn acts(messages: &[ChatMessage]) -> usize {
+    let work = work(messages);
+    let plans = work.iter().flat_map(|m| &m.calls).filter(|call| call.name == kinds::PLAN).count();
+    work.iter().filter(|m| m.role == Role::Tool).count().saturating_sub(plans)
+}
+
+pub fn steps<'a>(
+    messages: impl Iterator<Item = &'a ChatMessage>,
+    keep: usize,
+    longest: usize,
+) -> Vec<String> {
+    let mut lines: Vec<_> = messages
+        .filter(|m| m.aside.is_none())
+        .filter_map(|m| m.tool.as_ref().map(|t| (m, t)))
+        .map(|(m, t)| {
+            let mark = match t.outcome {
+                Outcome::Ok => "готово",
+                Outcome::Failed => "ошибка",
+                Outcome::Denied => "отклонено",
+            };
+            let found = m.content.split_once('\n').map_or("", |(_, rest)| rest);
+            let found = if t.observation { String::new() } else { line(found, longest) };
+            let end = if found.is_empty() { String::new() } else { format!(": {found}") };
+            format!("- {} — {mark}{end}", line(&t.title, 140))
+        })
+        .collect();
+    let skip = lines.len().saturating_sub(keep);
+    if skip > 0 {
+        lines[skip - 1] = format!("- …и ещё действий до этого: {skip}");
+        lines.drain(..skip - 1);
+    }
+    lines
+}
+
+/// Что пробовали и почему не вышло. Одинаковые попытки сходятся в одну строку.
+pub fn failures(messages: &[ChatMessage], keep: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for message in messages {
+        let Some(result) = &message.tool else { continue };
+        let fine = result.outcome == Outcome::Ok;
+        // Пропущенные вслед за неудачей шаги никто не пробовал.
+        if fine && message.aside.is_none() || message.content.starts_with("Не выполнялось") {
+            continue;
+        }
+        let said = message.content.split("\n[").next().unwrap_or_default();
+        let why = if fine { "ничего нового не дало".into() } else { line(said, 160) };
+        let line = format!("- {} — {why}", line(&result.title, 120));
+        lines.retain(|known| *known != line);
+        lines.push(line);
+    }
+    lines.drain(..lines.len().saturating_sub(keep));
+    lines
+}
+
+/// Итог той части задачи, которую модель уже не видит. Меняется только вместе с окном: иначе
+/// модель перечитывала бы всю переписку.
+pub fn recap(messages: &[ChatMessage], window: &Window, room: usize) -> String {
+    let current = task(messages);
+    let hidden = &messages[current..window.steps.clamp(current, messages.len())];
+    let mut text = String::new();
+    let mut add = |title: &str, lines: String| {
+        if !lines.is_empty() {
+            text.push_str(&format!("\n\n[{title}:\n{lines}]"));
+        }
+    };
+    let plans = |m: &&ChatMessage| m.tool.as_ref().is_some_and(|t| t.title.starts_with("План: "));
+    let fine = |m: &&ChatMessage| m.tool.as_ref().is_some_and(|t| t.outcome == Outcome::Ok);
+    let done = hidden.iter().filter(fine).filter(|m| !plans(m));
+    add("По этой задаче уже сделано", steps(done, (room / 150).clamp(12, 24), 100).join("\n"));
+    add("Пробовал, не вышло", failures(hidden, FAILURES).join("\n"));
+    let notes = messages.get(window.notes).filter(|_| window.notes > current);
+    let notes = notes.filter(|m| m.aside == Some(Aside::Notes));
+    add("Важное, что ты уже узнал", notes.map(|m| m.thinking.clone()).unwrap_or_default());
+    if let Some(plan) = last_plan(hidden) {
+        text.push_str(&format!("\n\n[{}]", plan.told().trim_start()));
+    }
+    crate::text::clip_middle(&text, room)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::{ToolCall, ToolResult};
+    use serde_json::json;
+
+    fn act(title: &str, outcome: Outcome, text: &str) -> ChatMessage {
+        let mut message = ChatMessage::new(Role::Tool, text);
+        let call_id = title.to_owned();
+        message.tool = Some(ToolResult { call_id, title: title.into(), outcome, observation: false });
+        message
+    }
+
+    #[test]
+    fn a_plan_comes_in_any_shape() {
+        let read = |v: Value| Plan::read(&v.to_string()).unwrap();
+        let plan = read(json!({"done":["а"],"left":["б", " ", "в"]}));
+        assert_eq!((plan.title().as_str(), plan.left.len()), ("План: сделано 1 из 3", 2));
+        assert_eq!(read(json!({"left":"б\nв"})).left, ["б", "в"]);
+        assert_eq!(read(json!({"left":"[\"б\"]"})).left, ["б"]);
+        assert!(Plan::read("{}").is_err() && Plan::read("{\"left\":").is_err());
+    }
+
+    #[test]
+    fn failures_are_told_once_and_with_a_reason() {
+        let mut empty = act("Смотрю папку a", Outcome::Ok, "a\nb");
+        empty.aside = Some(Aside::Failed);
+        let messages = [
+            act("Читаю a.txt", Outcome::Ok, "текст"),
+            act("Читаю b.txt", Outcome::Failed, "Файла нет\n[Эта ошибка повторяется]"),
+            act("Читаю b.txt", Outcome::Failed, "Файла нет"),
+            act("Клик", Outcome::Denied, "Не выполнялось: предыдущий шаг не удался."),
+            empty,
+        ];
+        assert_eq!(
+            failures(&messages, 8),
+            ["- Читаю b.txt — Файла нет", "- Смотрю папку a — ничего нового не дало"]
+        );
+        assert_eq!(failures(&messages, 1).len(), 1);
+    }
+
+    #[test]
+    fn the_last_plan_of_this_task_counts() {
+        let plan_call = |left: &str| {
+            let mut message = ChatMessage::new(Role::Assistant, "");
+            let arguments = json!({"left":[left]}).to_string();
+            message.calls.push(ToolCall { id: left.into(), name: kinds::PLAN.into(), arguments });
+            message
+        };
+        let user = || ChatMessage::new(Role::User, "Сделай");
+        let mut messages = vec![user(), plan_call("старое"), user()];
+        assert_eq!(plan(&messages), None);
+        messages.extend([plan_call("первое"), act("План: сделано 0 из 1", Outcome::Ok, "")]);
+        messages.extend([plan_call("второе"), act("План: сделано 0 из 1", Outcome::Ok, "")]);
+        messages.push(act("Читаю", Outcome::Ok, ""));
+        assert_eq!(plan(&messages).unwrap().left, ["второе"]);
+        assert_eq!(acts(&messages), 1);
+    }
+}

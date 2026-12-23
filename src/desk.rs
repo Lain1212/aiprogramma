@@ -11,7 +11,7 @@ use crate::{
     paths,
     plugins::{Plugin, Skill, own},
     projector,
-    storage::{AppSettings, AppStore, ChatMessage, ChatThread, Project, Role},
+    storage::{AppSettings, AppStore, ChatMessage, ChatThread, Planned, Project, Role},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -193,7 +193,9 @@ impl Desk {
             return Ok(());
         }
         self.reshaped = true;
-        self.change(id, |chat| chat.push(ChatMessage::new(Role::Assistant, text)))
+        let mut message = ChatMessage::new(Role::Assistant, text);
+        message.planned = Some(Planned::Note);
+        self.change(id, |chat| chat.push(message))
     }
 
     /// Отправляет сообщение. Если помощник занят этим же чатом, дополняет задачу.
@@ -239,6 +241,18 @@ impl Desk {
         let chat = self.chat_mut(id)?;
         let last = chat.messages.iter().rposition(|m| m.role == Role::User);
         self.cut(id, last.context("Повторять нечего")? + 1)?;
+        self.begin(id)
+    }
+
+    /// Задача начата, не закончена, и сейчас ею никто не занят.
+    pub fn interrupted(&self, id: &str) -> bool {
+        !self.working_on(id) && self.chat(id).is_some_and(|chat| chat.goal.open)
+    }
+
+    /// Продолжает прерванную задачу с того места, где она остановилась.
+    pub fn resume(&mut self, id: &str) -> Result<()> {
+        self.free()?;
+        ensure!(self.interrupted(id), "Продолжать нечего");
         self.begin(id)
     }
 

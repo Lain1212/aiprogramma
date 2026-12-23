@@ -1,5 +1,6 @@
 mod composer;
 mod diff;
+mod goal;
 mod header;
 mod lessons;
 mod line;

@@ -1,6 +1,6 @@
 use super::{bench::Bench, *};
 use crate::{
-    chat::{Delta, Reply},
+    chat::{Delta, Failure, Reply},
     plugins,
     runtime::Event,
     storage::{Mode, ToolCall},
@@ -242,4 +242,38 @@ fn a_model_shown_once_stays_in_the_list() {
     b.desk.forget_model(&name);
     assert!(!b.desk.models.contains(&own) && own.is_file());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn interrupted_work_can_be_continued() {
+    let mut b = Bench::new();
+    let id = b.desk.start("", user("покажи папку")).unwrap();
+    assert!(story::goal(&b.desk, b.desk.chat(&id).unwrap()).is_none(), "действий ещё не было");
+    let call = ToolCall {
+        id: "1".into(),
+        name: "plan".into(),
+        arguments: json!({"done":["начать"],"left":["посмотреть"]}).to_string(),
+    };
+    b.out.send(Event::Done(Ok(Reply { calls: vec![call], ..Reply::default() })));
+    b.desk.tick().unwrap();
+    let goal = story::goal(&b.desk, b.desk.chat(&id).unwrap()).unwrap();
+    assert_eq!((goal.text.as_str(), goal.paused), ("покажи папку", false));
+    assert_eq!(goal.points, [("начать".to_owned(), true), ("посмотреть".to_owned(), false)]);
+    assert!(goal.progress().starts_with("1 из 2"));
+    assert!(!b.desk.interrupted(&id) && b.desk.resume(&id).is_err());
+
+    b.desk.stop("Остановлено");
+    b.out.send(Event::Done(Err(Failure::Stopped)));
+    b.desk.tick().unwrap();
+    assert!(b.desk.interrupted(&id));
+    assert!(story::goal(&b.desk, b.desk.chat(&id).unwrap()).unwrap().paused);
+    let saved = b.desk.store.load_chats().0;
+    assert!(saved.iter().any(|chat| chat.id == id && chat.goal.open), "после перезапуска тоже видно");
+
+    b.desk.resume(&id).unwrap();
+    assert!(b.desk.working_on(&id) && b.heard().contains("Записано"));
+    b.reply("Папка пустая");
+    b.reply("{\"left\":\"\",\"verdict\":\"done\"}");
+    assert!(b.desk.agent.idle() && !b.desk.interrupted(&id) && b.desk.resume(&id).is_err());
+    assert!(story::goal(&b.desk, b.desk.chat(&id).unwrap()).is_none());
 }

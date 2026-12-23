@@ -1,10 +1,10 @@
 //! Как рассказать о работе помощника. Окно и телефон показывают одно и то же.
 use super::Desk;
 use crate::{
-    agent::State,
+    agent::{State, context, recap},
     diff::Diff,
     host::Status,
-    storage::{ChatMessage, Role, ToolCall},
+    storage::{ChatMessage, ChatThread, Role, ToolCall},
 };
 use std::ops::Range;
 
@@ -57,6 +57,48 @@ pub fn thoughts(message: &ChatMessage, busy: bool) -> String {
     }
 }
 
+/// Задача, к которой идёт помощник.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Goal {
+    pub text: String,
+    /// Пункты плана. `true` — сделано.
+    pub points: Vec<(String, bool)>,
+    pub steps: usize,
+    pub seconds: f32,
+    /// Работа прервалась, продолжить её может `Desk::resume`.
+    pub paused: bool,
+}
+
+impl Goal {
+    pub fn progress(&self) -> String {
+        let done = self.points.iter().filter(|(_, done)| *done).count();
+        let plan = (!self.points.is_empty()).then(|| format!("{done} из {}", self.points.len()));
+        let steps = (self.steps > 0).then(|| format!("Шагов: {}", self.steps));
+        let time = (self.seconds > 0.).then(|| duration(self.seconds));
+        plan.into_iter().chain(steps).chain(time).collect::<Vec<_>>().join(" · ")
+    }
+}
+
+/// Цель чата, пока она не достигнута. У простого разговора её нет.
+pub fn goal(desk: &Desk, chat: &ChatThread) -> Option<Goal> {
+    let paused = desk.interrupted(&chat.id);
+    let plan = recap::plan(&chat.messages);
+    let steps = recap::acts(&chat.messages);
+    let busy = desk.working_on(&chat.id) && (steps > 0 || plan.is_some());
+    if !paused && !busy {
+        return None;
+    }
+    let plan = plan.unwrap_or_default();
+    let done = plan.done.into_iter().map(|point| (point, true));
+    Some(Goal {
+        text: context::asks(&chat.messages),
+        points: done.chain(plan.left.into_iter().map(|point| (point, false))).collect(),
+        steps,
+        seconds: if paused { chat.goal.spent } else { desk.agent.worked() },
+        paused,
+    })
+}
+
 /// Чем помощник занят прямо сейчас. Пока печатается ответ, говорить нечего.
 pub fn activity(desk: &Desk) -> Option<String> {
     let agent = &desk.agent;
@@ -72,6 +114,7 @@ pub fn activity(desk: &Desk) -> Option<String> {
             Status::Loading(label, None) => label.clone(),
             _ => "Запускаю модель".into(),
         },
+        State::Thinking { .. } if agent.musing().is_some() => agent.musing()?.into(),
         State::Thinking { tool: Some(_), .. } => "Готовлю действие".into(),
         State::Thinking { reading: Some(part), .. } if *part < 0.98 => {
             format!("Читаю · {}", percent(*part))
@@ -117,7 +160,8 @@ pub fn pretty(arguments: &str) -> String {
 pub fn duration(seconds: f32) -> String {
     match seconds.round().max(1.) as u32 {
         s @ 0..60 => format!("{s} с"),
-        s => format!("{} мин {} с", s / 60, s % 60),
+        s @ 60..3600 => format!("{} мин {} с", s / 60, s % 60),
+        s => format!("{} ч {} мин", s / 3600, s / 60 % 60),
     }
 }
 
@@ -136,6 +180,7 @@ mod tests {
         assert_eq!(duration(0.2), "1 с");
         assert_eq!(duration(59.4), "59 с");
         assert_eq!(duration(72.), "1 мин 12 с");
+        assert_eq!(duration(7_390.), "2 ч 3 мин");
         assert_eq!(pace(8.2, 41.6), "8 с · 42 ток/с");
         assert_eq!(pace(8., 0.), "8 с");
         assert_eq!(pace(0., 41.6), "42 ток/с");

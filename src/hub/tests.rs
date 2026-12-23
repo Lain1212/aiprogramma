@@ -207,6 +207,26 @@ fn a_met_check_ends_and_leaves_a_minute_to_change_your_mind() {
 }
 
 #[test]
+fn a_task_that_did_not_work_out_does_not_turn_the_computer_off() {
+    let mut room = Room::new();
+    let now = chrono::Local::now();
+    let when = When::Once((now - chrono::Duration::seconds(1)).into());
+    let order = Order { what: "скачать отчёт".into(), remind: false, when, then: Some(Power::Off) };
+    room.hub.desk.agent.agenda.add(order, "", true, now).unwrap();
+    room.hub.turn();
+    let chat = room.hub.desk.agent.chat_id.clone();
+    for _ in 0..13 {
+        let call = ToolCall { id: uuid::Uuid::new_v4().to_string(), name: "нет_такого".into(), arguments: "{}".into() };
+        room.out.send(Event::Done(Ok(Reply { calls: vec![call], ..Reply::default() })));
+        room.hub.turn();
+    }
+    reply(&room.out, "Не вышло");
+    room.hub.turn();
+    assert!(room.hub.desk.agent.idle() && room.hub.desk.agent.agenda.running().is_none());
+    assert!(room.hub.desk.chat(&chat).unwrap().goal.missed && room.hub.plans.leaving.is_none());
+}
+
+#[test]
 fn settings_wait_until_the_slider_is_released() {
     let mut room = Room::new();
     room.hub.desk.settings.stay = false;

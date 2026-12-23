@@ -1,4 +1,5 @@
 use crate::storage::ToolCall;
+use serde_json::Value;
 use std::{
     collections::HashSet,
     hash::{DefaultHasher, Hash, Hasher},
@@ -21,9 +22,11 @@ pub enum Advice {
 #[derive(Default)]
 pub struct Watch {
     seen: HashSet<u64>,
+    places: HashSet<String>,
     last: String,
     stale: usize,
     looks: usize,
+    old: bool,
 }
 
 impl Watch {
@@ -35,14 +38,20 @@ impl Watch {
         let new = words.iter().filter(|w| !self.seen.contains(w)).count() as f32
             / words.len().max(1) as f32;
         self.seen.extend(&words);
+        self.old = false;
         if changed {
             self.looks = 0;
             self.stale = self.stale.saturating_sub(2);
             return Advice::Go;
         }
         self.looks += 1;
-        if words.len() >= FEW {
-            if new < 0.1 || near && new < 0.35 {
+        let long = self.looks > LIMIT;
+        // Похожие отзывы или счета состоят из одних и тех же слов, но читать их всё равно нужно.
+        if place(call).is_some_and(|at| self.places.insert(at) && (!long || call.name == "read_file")) {
+            self.stale = self.stale.saturating_sub(1);
+        } else if words.len() >= FEW || long {
+            self.old = new < 0.1 || (near || long) && new < 0.35;
+            if self.old {
                 self.stale += 1;
                 if self.stale == WARN {
                     return Advice::Warn;
@@ -51,7 +60,7 @@ impl Watch {
                 self.stale = self.stale.saturating_sub(1);
             }
         }
-        if self.stale >= STOP || self.looks >= LIMIT {
+        if self.stale >= STOP {
             Advice::Stop
         } else if self.looks.is_multiple_of(CHECK) {
             Advice::Check
@@ -59,6 +68,30 @@ impl Watch {
             Advice::Go
         }
     }
+
+    /// Последний шаг ничего нового не показал.
+    pub fn old(&self) -> bool {
+        self.old
+    }
+
+    /// Начинает счёт заново. Что уже видели, помнит.
+    pub fn restart(&mut self) {
+        (self.stale, self.looks) = (0, 0);
+        self.last.clear();
+    }
+}
+
+/// Куда смотрит вызов, если это видно из него самого.
+fn place(call: &ToolCall) -> Option<String> {
+    let key = match call.name.as_str() {
+        "read_file" | "list_files" => "path",
+        "open_page" => "url",
+        _ => return None,
+    };
+    let fields: Value = serde_json::from_str(&call.arguments).ok()?;
+    let filled = |key: &str| fields[key].as_str().is_some_and(|text| !text.is_empty());
+    let searches = call.name == "list_files" && (filled("find") || filled("text"));
+    fields[key].as_str().filter(|_| !searches).map(|at| at.replace('\\', "/").to_lowercase())
 }
 
 fn words(text: &str) -> impl Iterator<Item = u64> {
@@ -133,16 +166,27 @@ mod tests {
     }
 
     #[test]
+    fn similar_files_are_worth_reading_but_only_once() {
+        let mut watch = Watch::default();
+        let mut read = |i: usize| {
+            let call = call("read_file", format!("{{\"path\":\"отзыв{i}.txt\"}}"));
+            watch.step(&call, "отзыв покупателя: всё хорошо, доставка быстрая, спасибо магазину", false)
+        };
+        assert!((0..100).all(|i| matches!(read(i), Advice::Go | Advice::Check)));
+        assert!((0..100).any(|_| read(5) == Advice::Stop));
+    }
+
+    #[test]
     fn long_looking_around_is_compared_with_the_task() {
         let mut watch = Watch::default();
-        let advice: Vec<_> = (0..LIMIT)
-            .map(|i| {
-                let text: String = (0..9).map(|w| format!("новое{i}x{w} ")).collect();
-                watch.step(&call("run_command", format!("{i}{i}{i} совсем другое {i}")), &text, false)
-            })
-            .collect();
+        let mut look = |i: usize, new: usize| {
+            let text: String = (0..9).map(|w| format!("новое{}x{w} ", if w < new { i } else { 0 })).collect();
+            watch.step(&call("run_command", format!("{i}{i}{i} совсем другое {i}")), &text, false)
+        };
+        let advice: Vec<_> = (0..LIMIT * 2).map(|i| look(i, 9)).collect();
         assert_eq!((advice[CHECK - 1], advice[CHECK * 2 - 1]), (Advice::Check, Advice::Check));
-        assert_eq!(advice[LIMIT - 1], Advice::Stop);
-        assert_eq!(advice.iter().filter(|a| **a == Advice::Go).count(), LIMIT - 3);
+        assert!(!advice.contains(&Advice::Stop), "новое находится, мешать нечему");
+        // Долго смотреть можно, только пока это даёт много нового.
+        assert!((100..100 + STOP).any(|i| look(i, 2) == Advice::Stop));
     }
 }

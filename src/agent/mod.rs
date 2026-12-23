@@ -4,6 +4,7 @@ pub mod context;
 mod crew;
 mod files;
 mod foreign;
+mod goal;
 pub mod kinds;
 pub mod lesson;
 mod names;
@@ -11,6 +12,7 @@ pub mod parcels;
 pub mod policy;
 mod prompt;
 mod recall;
+pub mod recap;
 mod shell;
 mod talk;
 pub mod tools;
@@ -173,6 +175,7 @@ struct Turn {
     window: Option<u64>,
     halt: Option<&'static str>,
     watch: watch::Watch,
+    way: goal::Way,
     last: bool,
     doubt: bool,
     smooth: bool,
@@ -271,6 +274,7 @@ impl Agent {
         self.warmed = None;
     }
 
+    /// Берётся за последнее сообщение чата или продолжает работу, которую прервали.
     pub fn begin(&mut self, chat: &mut ChatThread, env: &Env) {
         self.chat_id = chat.id.clone();
         self.stopped = false;
@@ -282,7 +286,11 @@ impl Agent {
         };
         self.survey();
         pointer::begin(env.settings.pointer && env.settings.mode != Mode::Chat);
-        self.summon(chat, env);
+        if self.aim(chat) {
+            self.summon(chat, env);
+        } else {
+            self.pick_up(chat);
+        }
         self.generate(chat, env);
     }
 
@@ -357,10 +365,11 @@ impl Agent {
         self.skip_rest(chat, env, "Не выполнялось: пользователь дополнил задачу.");
         message.added = true;
         chat.push(message);
-        let Turn { id, granted, sites, started, snapshot, target, window, trail, .. } =
+        let Turn { id, granted, sites, started, snapshot, target, window, trail, way, .. } =
             std::mem::take(&mut self.turn);
+        let way = way.afresh();
         self.turn =
-            Turn { id, granted, sites, started, snapshot, target, window, trail, ..Turn::default() };
+            Turn { id, granted, sites, started, snapshot, target, window, trail, way, ..Turn::default() };
         self.generate(chat, env);
         true
     }
@@ -450,6 +459,7 @@ impl Agent {
     }
 
     fn finish(&mut self, chat: &mut ChatThread, notice: Option<String>) {
+        self.close(chat, notice.is_none());
         self.state = State::Idle;
         self.turn = Turn::default();
         self.crew = None;
