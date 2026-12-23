@@ -122,7 +122,10 @@ find("Папка создана", 20)
 shot("7-back")
 tap("Чаты")
 find("На связи")
+time.sleep(1)
 shot("8-chats")
+if "mInputShown=true" in shell("dumpsys input_method"):
+    sys.exit("Список чатов открылся вместе с клавиатурой")
 done("всё вместе работает")
 
 crash = shell("logcat -d -b crash", check=False)

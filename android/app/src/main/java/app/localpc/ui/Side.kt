@@ -5,6 +5,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -87,9 +88,8 @@ fun Side(session: Session, view: View, close: () -> Unit) {
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(horizontal = 10.dp),
     ) {
-        Row(Modifier.padding(start = 12.dp, top = 12.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("LocalPC Agent", style = Type.title)
-        }
+        // Открытая панель забирает фокус. Без заголовка он достался бы поиску, и выезжала бы клавиатура.
+        Text("LocalPC Agent", Modifier.padding(start = 12.dp, top = 12.dp, bottom = 10.dp).focusable(), style = Type.title)
         Search(search)
         Spacer(Modifier.height(6.dp))
         Entry("Новый чат", icon = Icons.NotePencil, onClick = {

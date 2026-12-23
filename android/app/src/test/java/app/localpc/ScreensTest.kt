@@ -1,9 +1,12 @@
 package app.localpc
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -197,7 +200,10 @@ class ScreensTest {
     )
 
     @Test
-    fun chats() = shot("09-chats", view(*talk)) { tap("Чаты") }
+    fun chats() = shot("09-chats", view(*talk)) {
+        tap("Чаты")
+        compose.onAllNodes(isFocused() and hasSetTextAction()).assertCountEquals(0)
+    }
 
     @Test
     fun powers() = shot("10-powers", view(*talk)) {
