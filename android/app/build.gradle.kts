@@ -1,3 +1,4 @@
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -59,7 +60,10 @@ android {
 
     testOptions.unitTests {
         isIncludeAndroidResources = true
-        all { it.maxHeapSize = "3g" }
+        all {
+            it.maxHeapSize = "3g"
+            it.testLogging.exceptionFormat = TestExceptionFormat.FULL
+        }
     }
 
     packaging.resources.excludes += "/META-INF/{AL2.0,LGPL2.1,LICENSE*,NOTICE*}"
@@ -84,6 +88,7 @@ dependencies {
     implementation(libs.serialization)
     implementation(libs.coroutines)
     implementation(libs.bundles.commonmark)
+    debugImplementation(libs.compose.test.manifest)
     testImplementation(platform(libs.compose.bom))
     testImplementation(libs.bundles.testing)
 }

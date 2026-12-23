@@ -44,7 +44,7 @@ roborazzi-compose = { module = "io.github.takahirom.roborazzi:roborazzi-compose"
 [bundles]
 camera = ["camera-camera2", "camera-lifecycle", "camera-view"]
 commonmark = ["commonmark", "commonmark-tables", "commonmark-strikethrough", "commonmark-autolink"]
-testing = ["junit", "robolectric", "roborazzi", "roborazzi-compose", "compose-test", "compose-test-manifest"]
+testing = ["junit", "robolectric", "roborazzi", "roborazzi-compose", "compose-test"]
 
 [plugins]
 android = { id = "com.android.application", version.ref = "agp" }
