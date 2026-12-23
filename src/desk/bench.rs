@@ -37,6 +37,11 @@ impl Bench {
         self.desk.tick().unwrap();
     }
 
+    /// О чём сейчас спрашивают модель.
+    pub fn request(&self) -> Option<Value> {
+        (self.asked)()
+    }
+
     /// Модель слышала это сообщение последним.
     pub fn heard(&self) -> String {
         let bodies = std::iter::from_fn(|| (self.asked)());

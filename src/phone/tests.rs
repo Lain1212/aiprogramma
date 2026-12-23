@@ -252,3 +252,55 @@ fn pictures_voice_and_settings_travel_too() {
     room.phone.turn(false).unwrap();
     assert!(remote.http.get(&remote.url).send().is_err());
 }
+
+/// Компьютер с подставной моделью. К нему подключается настоящий телефон из .github/phone.py.
+#[test]
+#[ignore = "Ждёт телефон. Нужен PHONE_LINK: куда записать ссылку из QR-кода"]
+fn a_computer_waits_for_a_real_phone() {
+    let place = std::env::var("PHONE_LINK").expect("PHONE_LINK");
+    let mut room = Room::new();
+    let link = |room: &Room| {
+        // Так эмулятор видит компьютер, на котором запущен.
+        let [port, print, code] = ["p", "f", "c"].map(|key| &room.link[key]);
+        format!("localpc://pair?h=10.0.2.2&p={port}&f={print}&c={code}")
+    };
+    std::fs::write(&place, link(&room)).unwrap();
+    let since = Instant::now();
+    let mut says: std::collections::VecDeque<Event> = Default::default();
+    let mut said = Instant::now();
+    while since.elapsed() < Duration::from_secs(900) && Path::new(&place).exists() {
+        room.phone.serve(&mut room.bench.desk);
+        room.bench.desk.tick().unwrap();
+        room.phone.show(&room.bench.desk, &Hearing::Ready);
+        if let Some(body) = room.bench.request() {
+            let last = body["messages"].as_array().unwrap().last().unwrap().clone();
+            println!("ТЕЛЕФОН → {last}");
+            says = answer(&last).into();
+        }
+        if said.elapsed() > Duration::from_millis(120)
+            && let Some(event) = says.pop_front()
+        {
+            room.bench.out.send(event);
+            said = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(8));
+    }
+}
+
+fn answer(last: &Value) -> Vec<Event> {
+    let heard = last["content"].to_string();
+    if last["role"] == "user" && heard.contains("papka") {
+        let call = ToolCall {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "run_command".into(),
+            arguments: json!({"command":"mkdir -p sofa"}).to_string(),
+        };
+        return vec![Event::Done(Ok(Reply { calls: vec![call], ..Reply::default() }))];
+    }
+    let text = match last["role"].as_str() {
+        Some("tool") => "Папка создана, **всё готово**.",
+        _ => "Привет с компьютера! Вот что умею:\n\n1. Искать в интернете\n2. Управлять окнами\n\n```\necho ok\n```\n\nЧто сделать?",
+    };
+    let words = text.split_inclusive(' ').map(|word| Event::Delta(Delta::Text(word.into())));
+    words.chain([Event::Done(Ok(Reply::default()))]).collect()
+}

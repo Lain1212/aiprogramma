@@ -14,7 +14,9 @@ val (major, minor, patch) = Regex("(?m)^version = \"(\\d+)\\.(\\d+)\\.(\\d+)\"")
 
 android {
     namespace = "app.localpc"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "app.localpc"
