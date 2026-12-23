@@ -1,6 +1,6 @@
 use super::{App, Kind, settings::section, theme};
 use crate::{
-    phone::{Hearing, Phone},
+    phone::{Ears, Hearing, Phone},
     platform,
 };
 use egui::{Color32, CornerRadius, Rect, RichText, Sense, Ui, emath::GuiRounding, vec2};
@@ -30,11 +30,12 @@ impl App {
 
     pub(super) fn show_phone(&mut self, ctx: &egui::Context) {
         let loading = self.job.as_ref().filter(|job| job.kind == Kind::Voice);
-        let hearing = match loading {
-            Some(job) => Hearing::Loading(job.part.unwrap_or(0.)),
-            None if self.talk.installed => Hearing::Ready,
-            None => Hearing::Missing,
+        let state = match loading {
+            Some(_) => Ears::Loading,
+            None if self.talk.installed => Ears::Ready,
+            None => Ears::Missing,
         };
+        let hearing = Hearing { state, part: loading.map(|job| job.part.unwrap_or(0.)) };
         let again = self.phone.as_mut().and_then(|phone| phone.show(&self.desk, &hearing));
         if let Some(wait) = again {
             ctx.request_repaint_after(wait);

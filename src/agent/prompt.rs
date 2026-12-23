@@ -58,7 +58,7 @@ fn skills(list: &[(String, String)]) -> String {
 }
 
 pub(super) fn instructions(setup: &Setup, vision: bool, memory: &str) -> String {
-    let Access { mode, web, windows, browser, helpers } = setup.access;
+    let Access { mode, web, windows, browser, helpers, .. } = setup.access;
     let places = Places::new(&setup.workspace, &setup.pictures);
     let mut text = String::from(
         "Ты помощник, который живёт на компьютере пользователя. Отвечай на языке пользователя, \

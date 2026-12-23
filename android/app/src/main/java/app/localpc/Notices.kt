@@ -14,6 +14,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import app.localpc.data.Ask
 import app.localpc.data.Verdict
+import app.localpc.data.words
 import app.localpc.ui.plain
 
 /** Уведомления: работа идёт, нужен ответ, готово. */

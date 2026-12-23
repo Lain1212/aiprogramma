@@ -1,7 +1,7 @@
 use {Mark::*, Nature::*, Shape::*};
 
 /// Чем занят инструмент. По этому окно и телефон выбирают значок.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mark {
     Terminal,
@@ -20,6 +20,8 @@ pub enum Mark {
     Window,
     Helpers,
     Skill,
+    Phone,
+    #[default]
     Other,
 }
 
@@ -58,6 +60,7 @@ pub struct Kind {
 pub const HELPERS: &str = "ask_helpers";
 pub const SKILL: &str = "use_skill";
 pub const BROWSER: &str = "browser";
+pub const PHONE: &str = "send_to_phone";
 
 const fn kind(
     name: &'static str,
@@ -69,7 +72,7 @@ const fn kind(
     Kind { name, label, mark, nature, shape }
 }
 
-const ALL: [Kind; 25] = [
+const ALL: [Kind; 26] = [
     kind("run_command", "Команда", Terminal, Looks, Plain),
     kind("read_file", "Чтение файла", File, Looks, Plain),
     kind("write_file", "Запись файла", Create, Changes, Change),
@@ -77,6 +80,7 @@ const ALL: [Kind; 25] = [
     kind("list_files", "Поиск файлов", Search, Looks, Plain),
     kind("move_path", "Перемещение", Folder, Changes, Plain),
     kind("delete_path", "Удаление в корзину", Trash, Changes, Plain),
+    kind(PHONE, "Отправка на телефон", Phone, Changes, Plain),
     kind("remember", "Запись в память", Memory, Changes, Plain),
     kind("web_search", "Поиск в интернете", Globe, Looks, Text),
     kind("open_page", "Чтение сайта", Globe, Looks, Text),

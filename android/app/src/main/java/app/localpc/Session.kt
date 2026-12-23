@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.util.LruCache
-import app.localpc.data.Answer
 import app.localpc.data.Ask
 import app.localpc.data.Computer
 import app.localpc.data.Done
@@ -14,6 +13,8 @@ import app.localpc.data.Head
 import app.localpc.data.Home
 import app.localpc.data.Invite
 import app.localpc.data.Item
+import app.localpc.data.Item.Answer
+import app.localpc.data.Item.Work
 import app.localpc.data.Line
 import app.localpc.data.Look
 import app.localpc.data.Mode
@@ -23,7 +24,7 @@ import app.localpc.data.Refused
 import app.localpc.data.Store
 import app.localpc.data.Stranger
 import app.localpc.data.Verdict
-import app.localpc.data.Work
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,7 +38,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.IOException
 
 data class Thread(val head: Head, val items: List<List<Item>>)
 
@@ -299,10 +299,10 @@ class Session(context: Context) {
 
     fun delete(chat: String) = order(Order.Delete(chat)) { if (state.value.chat == chat) fresh() }
 
-    fun choose(model: String) = order(Order.Choose(model))
+    fun choose(model: String) = order(Order.Model(model))
 
     fun tune(mode: Mode? = null, think: Boolean? = null, web: Boolean? = null) =
-        order(Order.Tune(mode, think, web))
+        order(Order.Set(mode, think, web))
 
     fun fetchVoice() = order(Order.Voice)
 

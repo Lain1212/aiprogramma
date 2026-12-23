@@ -11,7 +11,6 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
-import app.localpc.data.Answer
 import app.localpc.data.Ask
 import app.localpc.data.ChatRow
 import app.localpc.data.Computer
@@ -20,14 +19,17 @@ import app.localpc.data.Doing
 import app.localpc.data.Head
 import app.localpc.data.Home
 import app.localpc.data.Item
+import app.localpc.data.Item.Answer
+import app.localpc.data.Item.Step
+import app.localpc.data.Item.Thoughts
+import app.localpc.data.Item.User
+import app.localpc.data.Item.Work
 import app.localpc.data.Look
+import app.localpc.data.Mark
 import app.localpc.data.Model
+import app.localpc.data.Outcome
 import app.localpc.data.Project
 import app.localpc.data.Side
-import app.localpc.data.Step
-import app.localpc.data.Thoughts
-import app.localpc.data.User
-import app.localpc.data.Work
 import app.localpc.ui.Dressed
 import app.localpc.ui.Root
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
@@ -156,9 +158,9 @@ class ScreensTest {
                 Work(
                     "Работал 41 с · 2 шага",
                     listOf(
-                        Step("folder", "Смотрю папку проекта", result = "backup.ps1"),
+                        Step(Mark.Folder, "Смотрю папку проекта", result = "backup.ps1"),
                         Step(
-                            "edit",
+                            Mark.Edit,
                             "Правлю backup.ps1",
                             change = listOf(
                                 DiffLine(Side.Same, "\$from = 'D:\\work'"),
@@ -171,7 +173,7 @@ class ScreensTest {
                     ),
                 ),
             ),
-            listOf(Step("terminal", "powershell -File backup.ps1", outcome = "failed", result = "Нет диска E:")),
+            listOf(Step(Mark.Terminal, "powershell -File backup.ps1", outcome = Outcome.Failed, result = "Нет диска E:")),
             doing = Doing(busy = true, text = "Готовлю действие", waiting = "Диск на самом деле F"),
             look = Look.Dark,
         ),

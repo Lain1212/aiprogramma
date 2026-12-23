@@ -200,7 +200,7 @@ impl App {
         let gentle = settings.gentle;
         let talk = voice::Talk::new(ctx, gentle);
         let name = sysinfo::System::host_name().unwrap_or_else(|| "Компьютер".into());
-        let phone = Phone::new(&data, name, talk.ears(), computer::screen, wake).ok();
+        let phone = Phone::new(&data, paths::downloads(), name, talk.ears(), computer::screen, wake).ok();
         let mut monitor = ResourceMonitor::new();
         let usage = monitor.sample();
         let mut app = Self {

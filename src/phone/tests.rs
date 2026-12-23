@@ -35,7 +35,26 @@ impl Remote {
     }
 
     fn live(&self, chat: &str) -> Live {
-        Live(BufReader::new(self.send("GET", &format!("/live?chat={chat}"), "")))
+        Live(BufReader::new(self.send("GET", &format!("/live?chat={chat}&open=1"), "")))
+    }
+
+    fn listen_from_a_pocket(&self) -> Live {
+        Live(BufReader::new(self.send("GET", "/live", "")))
+    }
+}
+
+/// Всё, что сказал компьютер, есть в описании протокола.
+fn described(said: &Value, known: &Value) -> bool {
+    match (said, known) {
+        (Value::Object(said), Value::Object(known)) => said
+            .iter()
+            .all(|(key, value)| known.get(key).is_some_and(|known| described(value, known))),
+        (Value::Array(said), Value::Array(known)) => {
+            said.len() == known.len() && said.iter().zip(known).all(|(a, b)| described(a, b))
+        }
+        // Дробные числа после чтения отличаются последним знаком.
+        (Value::Number(_), Value::Number(_)) => true,
+        _ => said == known,
     }
 }
 
@@ -45,7 +64,13 @@ impl Live {
     fn line(&mut self) -> Option<Value> {
         let mut line = String::new();
         self.0.read_line(&mut line).unwrap();
-        (!line.is_empty()).then(|| serde_json::from_str(&line).unwrap())
+        if line.is_empty() {
+            return None;
+        }
+        let said: Value = serde_json::from_str(&line).unwrap();
+        let news: wire::News = serde_json::from_str(&line).unwrap();
+        assert!(described(&said, &serde_json::to_value(news).unwrap()), "нет в протоколе: {line}");
+        Some(said)
     }
 
     /// Ждёт строку, которая подходит.
@@ -66,6 +91,7 @@ struct Room {
     bench: Bench,
     phone: Phone,
     link: HashMap<String, String>,
+    downloads: PathBuf,
 }
 
 impl Room {
@@ -74,13 +100,16 @@ impl Room {
         std::fs::create_dir(&dir).unwrap();
         let ears = |samples: &[i16]| Ok(format!("услышано {}", samples.len()));
         let screen = || Ok(b"\xff\xd8picture".to_vec());
-        let mut phone = Phone::new(&dir, "Домашний".into(), ears, screen, Arc::new(|| ())).unwrap();
+        let downloads = dir.join("Загрузки");
+        let wake = Arc::new(|| ());
+        let mut phone =
+            Phone::new(&dir, downloads.clone(), "Домашний".into(), ears, screen, wake).unwrap();
         assert!(phone.invite().is_none());
         phone.turn(true).unwrap();
         let link = reqwest::Url::parse(&phone.invite().unwrap()).unwrap();
         assert_eq!((link.scheme(), link.host_str()), ("localpc", Some("pair")));
         let link = link.query_pairs().into_owned().collect();
-        Self { bench: Bench::new(), phone, link }
+        Self { bench: Bench::new(), phone, link, downloads }
     }
 
     fn stranger(&self) -> Remote {
@@ -108,7 +137,7 @@ impl Room {
         thread_scope(|| {
             self.phone.serve(&mut self.bench.desk);
             self.bench.desk.tick().unwrap();
-            self.phone.show(&self.bench.desk, &Hearing::Ready);
+            self.phone.show(&self.bench.desk, &Hearing::default());
         }, work)
     }
 }
@@ -136,7 +165,7 @@ fn only_a_phone_that_saw_the_code_gets_in() {
         URL_SAFE_NO_PAD.encode(Sha256::digest(seen.peer_certificate().unwrap()))
     };
     assert_eq!((answer.status().as_u16(), &print), (401, &room.link["f"]));
-    for path in ["/order", "/image", "/hear", "/screen"] {
+    for path in ["/order", "/image", "/hear", "/screen", "/file", "/away"] {
         assert_eq!(stranger.send("POST", path, "{}").status(), 401);
     }
     assert_eq!(stranger.post("/pair", &json!({"code":"угадал","name":"x"})).0, 400);
@@ -253,6 +282,68 @@ fn pictures_voice_and_settings_travel_too() {
     assert!(remote.http.get(&remote.url).send().is_err());
 }
 
+#[test]
+fn files_travel_only_while_the_phone_is_open() {
+    let (mut room, remote) = Room::paired();
+    let downloads = room.downloads.clone();
+    let big = vec![7u8; 3_000_000];
+    room.during(|| {
+        let send = |name: &str, bytes: Vec<u8>| {
+            let answer = remote.send("POST", &format!("/file?name={name}"), bytes);
+            answer.json::<Value>().unwrap()["name"].as_str().unwrap().to_owned()
+        };
+        let (kept, unwanted) = (send("a%2Fб.bin", big.clone()), send("b.txt", b"b".to_vec()));
+        remote.order(json!({"do":"discard","files":[unwanted]}));
+        let gone = json!({"do":"send","text":"вот","files":[unwanted]});
+        assert_eq!(remote.post("/order", &gone).0, 400);
+        remote.order(json!({"do":"send","text":"посмотри","files":[kept]}));
+    });
+    let file = downloads.join("a_б.bin");
+    assert_eq!(std::fs::read(&file).unwrap(), big);
+    assert_eq!(std::fs::read_dir(&downloads).unwrap().count(), 1);
+    let text = room.bench.desk.all().find_map(|chat| chat.messages.first()).unwrap().content.clone();
+    assert_eq!(text, format!("посмотри\n\"{}\"", file.display()));
+
+    let pocket = room.during(|| remote.listen_from_a_pocket());
+    room.during(|| ());
+    assert!(room.bench.desk.agent.parcels.offer(&file).is_err(), "телефон в кармане");
+    let mut live = room.during(|| {
+        let mut live = remote.live("");
+        live.until(|line| line.get("home").is_some());
+        live
+    });
+    room.bench.desk.agent.parcels.offer(&file).unwrap();
+    room.during(|| {
+        let line = live.until(|line| line["home"]["parcels"][0]["name"] == "a_б.bin");
+        let parcel = &line["home"]["parcels"][0];
+        assert_eq!(parcel["bytes"], 3_000_000);
+        let id = parcel["id"].as_str().unwrap();
+        assert_eq!(remote.send("GET", &format!("/parcel/{id}"), "").bytes().unwrap(), big);
+        remote.order(json!({"do":"parcel","id":id}));
+        live.until(|line| line["home"]["parcels"].as_array().is_some_and(Vec::is_empty));
+        assert_eq!(remote.send("GET", &format!("/parcel/{id}"), "").status(), 400);
+    });
+    drop((pocket, live));
+}
+
+#[test]
+fn the_model_is_started_and_stopped_from_the_phone() {
+    let (mut room, remote) = Room::paired();
+    room.during(|| {
+        let mut live = remote.live("");
+        live.until(|line| line["home"]["engine"]["state"] == "ready");
+        remote.order(json!({"do":"engine","on":false}));
+        live.until(|line| line["home"]["engine"]["state"] == "off");
+    });
+    room.bench.desk.settings.model_path.clear();
+    room.during(|| {
+        assert_eq!(remote.post("/order", &json!({"do":"engine","on":true})).0, 400);
+        let (status, answer) = remote.post("/order", &json!({"do":"dance"}));
+        assert_eq!(status, 400);
+        assert!(answer["error"].as_str().unwrap().contains("Обновите"));
+    });
+}
+
 /// Компьютер с подставной моделью. К нему подключается настоящий телефон из .github/phone.py.
 #[test]
 #[ignore = "Ждёт телефон. Нужен PHONE_LINK: куда записать ссылку из QR-кода"]
@@ -271,7 +362,7 @@ fn a_computer_waits_for_a_real_phone() {
     while since.elapsed() < Duration::from_secs(900) && Path::new(&place).exists() {
         room.phone.serve(&mut room.bench.desk);
         room.bench.desk.tick().unwrap();
-        room.phone.show(&room.bench.desk, &Hearing::Ready);
+        room.phone.show(&room.bench.desk, &Hearing::default());
         if let Some(body) = room.bench.request() {
             let last = body["messages"].as_array().unwrap().last().unwrap().clone();
             println!("ТЕЛЕФОН → {last}");

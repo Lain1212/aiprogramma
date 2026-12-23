@@ -121,6 +121,7 @@ fn picture(mark: Mark) -> &'static str {
         Mark::Window => icon::APP_WINDOW,
         Mark::Helpers => icon::USERS_THREE,
         Mark::Skill => icon::PUZZLE_PIECE,
+        Mark::Phone => icon::DEVICE_MOBILE,
         Mark::Other => icon::CHECK,
     }
 }

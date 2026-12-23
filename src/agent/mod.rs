@@ -4,6 +4,7 @@ mod crew;
 mod files;
 pub mod kinds;
 mod names;
+pub mod parcels;
 pub mod policy;
 mod prompt;
 mod shell;
@@ -22,6 +23,7 @@ use crate::{
 };
 use act::{LOGINS, PRIVATE, given};
 pub use crew::{Helper, Stage};
+use parcels::Parcels;
 use prompt::{Key, Setup};
 use serde_json::json;
 use std::{
@@ -178,6 +180,7 @@ pub struct Agent {
     pending_action: Option<DesktopAction>,
     visit: Option<browser::Request>,
     pub addition: Option<ChatMessage>,
+    pub parcels: Parcels,
     pub stopped: bool,
     questions: u64,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -206,6 +209,7 @@ impl Agent {
             pending_action: None,
             visit: None,
             addition: None,
+            parcels: Parcels::default(),
             stopped: false,
             questions: 0,
             wake,

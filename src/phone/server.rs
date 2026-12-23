@@ -2,13 +2,16 @@
 use super::{
     Call, Shared,
     http::{self, Request, Stream},
-    orders::{Done, Order},
+    lock,
     view::Thread,
+    wire::{Away, Heard, Kept, Knock, Trouble, Welcome},
 };
 use anyhow::{Context, Result, bail, ensure};
 use rustls::{ServerConnection, StreamOwned};
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 use std::{
+    fs::File,
     io::{Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
     sync::{
@@ -20,11 +23,12 @@ use std::{
     time::Duration,
 };
 
+pub const OLD: &str = "Этого компьютер пока не умеет. Обновите приложение на компьютере";
 const PATIENCE: Duration = Duration::from_secs(20);
 const PULSE: Duration = Duration::from_secs(4);
 const GUESTS: usize = 32;
-const SMALL: usize = 512 * 1024;
-const LARGE: usize = 32 * 1024 * 1024;
+const SMALL: u64 = 512 * 1024;
+const LARGE: u64 = 32 * 1024 * 1024;
 
 pub struct Server {
     pub port: u16,
@@ -82,37 +86,47 @@ fn welcome(stream: TcpStream, shared: &Shared, stop: &AtomicBool) -> Result<()> 
     let session = ServerConnection::new(shared.identity.config.clone())?;
     let mut stream = StreamOwned::new(session, stream);
     let mut rest = Vec::new();
-    let limit = |path: &str| if ["/image", "/hear"].contains(&path) { LARGE } else { SMALL };
     loop {
-        let Some(request) = http::read(&mut stream, &mut rest, limit)? else { return Ok(()) };
+        let Some(request) = http::read(&mut stream, &mut rest)? else { return Ok(()) };
         // Пока ждали просьбу, доступ могли выключить.
         if stop.load(Ordering::Acquire) {
             return Ok(());
         }
-        if request.method == "POST" && request.path == "/pair" {
-            let answer = pair(shared, &request);
-            reply(&mut stream, answer)?;
+        let known = shared.keys().known(&request.key).is_some();
+        let (method, path) = (request.method.as_str(), request.path.as_str());
+        if known && (method, path) == ("POST", "/file") {
+            let kept = take(&mut stream, &mut rest, shared, &request);
+            let whole = kept.is_ok();
+            reply(&mut stream, kept)?;
+            if !whole {
+                // Остаток файла мог застрять в соединении.
+                return Ok(());
+            }
             continue;
         }
-        if shared.keys().known(&request.key).is_none() {
-            let why = json!({"error":"Телефон не привязан к этому компьютеру"}).to_string();
-            http::write(&mut stream, 401, "application/json", why.as_bytes())?;
+        let limit = if known && ["/image", "/hear"].contains(&path) { LARGE } else { SMALL };
+        let body = http::body(&mut stream, &mut rest, request.size, limit)?;
+        if (method, path) == ("POST", "/pair") {
+            reply(&mut stream, pair(shared, &body))?;
             continue;
         }
-        match (request.method.as_str(), request.path.as_str()) {
-            ("GET", "/live") => live(&mut stream, shared, stop, &request)?,
-            ("GET", "/screen") => match (shared.screen)() {
-                Ok(bytes) => http::write(&mut stream, 200, "image/jpeg", &bytes)?,
-                Err(e) => reply(&mut stream, Err(e))?,
-            },
-            ("GET", path) if path.starts_with("/image/") => {
-                match picture(shared, &path["/image/".len()..]) {
-                    Ok(bytes) => http::write(&mut stream, 200, kind(&bytes), &bytes)?,
-                    Err(e) => reply(&mut stream, Err(e))?,
+        if !known {
+            let why = Trouble { error: "Телефон не привязан к этому компьютеру".into() };
+            http::write(&mut stream, 401, "application/json", &serde_json::to_vec(&why)?)?;
+            continue;
+        }
+        if method == "GET" {
+            if path == "/live" {
+                live(&mut stream, shared, stop, &request)?;
+            } else {
+                match thing(shared, path) {
+                    Ok((kind, size, mut body)) => http::send(&mut stream, 200, kind, size, &mut body)?,
+                    Err(e) => reply::<()>(&mut stream, Err(e))?,
                 }
             }
-            _ => reply(&mut stream, answer(shared, request))?,
+            continue;
         }
+        reply(&mut stream, answer(shared, &request, &body))?;
     }
 }
 
@@ -120,62 +134,104 @@ fn kind(bytes: &[u8]) -> &'static str {
     if bytes.starts_with(b"\x89PNG") { "image/png" } else { "image/jpeg" }
 }
 
-fn reply(stream: &mut impl Write, answer: Result<Value>) -> Result<()> {
+fn reply<T: Serialize>(stream: &mut impl Write, answer: Result<T>) -> Result<()> {
     let (status, body) = match answer {
-        Ok(body) => (200, body),
-        Err(e) => (400, json!({"error":format!("{e:#}")})),
+        Ok(body) => (200, serde_json::to_vec(&body)?),
+        Err(e) => (400, serde_json::to_vec(&Trouble { error: format!("{e:#}") })?),
     };
-    http::write(stream, status, "application/json", body.to_string().as_bytes())
+    http::write(stream, status, "application/json", &body)
 }
 
-fn pair(shared: &Shared, request: &Request) -> Result<Value> {
-    let asked: Value = serde_json::from_slice(&request.body)?;
-    let text = |key: &str| asked[key].as_str().unwrap_or_default();
-    let key = shared.keys().pair(text("code"), text("name"))?;
+fn pair(shared: &Shared, body: &[u8]) -> Result<Welcome> {
+    let knock: Knock = serde_json::from_slice(body)?;
+    let key = shared.keys().pair(&knock.code, &knock.name)?;
     (shared.wake)();
-    Ok(json!({"key":key,"pc":shared.name}))
+    Ok(Welcome { key, pc: shared.name.clone() })
 }
 
-fn answer(shared: &Shared, request: Request) -> Result<Value> {
-    match (request.method.as_str(), request.path.as_str()) {
+/// Принимает файл сразу на диск: в памяти ему не место.
+fn take<S: Read + Write>(
+    stream: &mut S,
+    rest: &mut Vec<u8>,
+    shared: &Shared,
+    request: &Request,
+) -> Result<Kept> {
+    let name = request.query.get("name").map_or("", String::as_str);
+    let mut coming = lock(&shared.inbox).expect(name, request.size)?;
+    if request.polite {
+        http::go_on(stream)?;
+    }
+    http::pour(stream, rest, request.size, &mut coming.file)?;
+    coming.file.sync_all().context("Не удалось записать файл")?;
+    Ok(Kept { name: lock(&shared.inbox).keep(coming) })
+}
+
+type Body = Box<dyn Read>;
+
+/// То, что телефон забирает целиком: картинка, снимок экрана или предложенный файл.
+fn thing(shared: &Shared, path: &str) -> Result<(&'static str, u64, Body)> {
+    if let Some(id) = path.strip_prefix("/parcel/") {
+        let path = shared.ask(|back| Call::Parcel(id.to_owned(), back))?;
+        let file = File::open(path).context("Этого файла на компьютере больше нет")?;
+        return Ok(("application/octet-stream", file.metadata()?.len(), Box::new(file)));
+    }
+    let bytes = if let Some(name) = path.strip_prefix("/image/") {
+        let path = shared.ask(|back| Call::Picture(name.to_owned(), back))?;
+        std::fs::read(path).context("Картинка не найдена")?
+    } else if path == "/screen" {
+        (shared.screen)()?
+    } else {
+        bail!(OLD)
+    };
+    Ok((kind(&bytes), bytes.len() as u64, Box::new(std::io::Cursor::new(bytes))))
+}
+
+fn answer(shared: &Shared, request: &Request, body: &[u8]) -> Result<Value> {
+    let done = match (request.method.as_str(), request.path.as_str()) {
         ("POST", "/order") => {
-            let order: Order = serde_json::from_slice(&request.body).context("Непонятная просьба")?;
-            let done = shared.ask(|back| Call::Order(order, back))?;
-            Ok(serde_json::to_value::<Done>(done)?)
+            let order = serde_json::from_slice(body).context("Непонятная просьба")?;
+            serde_json::to_value(shared.ask(|back| Call::Order(order, back))?)
         }
         ("POST", "/image") => {
-            let bytes = crate::images::shrink(&request.body)?;
-            Ok(json!({"name":shared.ask(|back| Call::Keep(bytes, back))?}))
+            let bytes = crate::images::shrink(body)?;
+            serde_json::to_value(Kept { name: shared.ask(|back| Call::Keep(bytes, back))? })
         }
         ("POST", "/hear") => {
-            ensure!(request.body.len() >= 2, "Ничего не слышно");
-            let (pairs, _) = request.body.as_chunks::<2>();
+            ensure!(body.len() >= 2, "Ничего не слышно");
+            let (pairs, _) = body.as_chunks::<2>();
             let samples: Vec<_> = pairs.iter().map(|pair| i16::from_le_bytes(*pair)).collect();
-            Ok(json!({"text":(shared.ears)(&samples)?}))
+            serde_json::to_value(Heard { text: (shared.ears)(&samples)? })
         }
-        _ => bail!("Этого компьютер пока не умеет. Обновите приложение на компьютере"),
-    }
-}
-
-fn picture(shared: &Shared, name: &str) -> Result<Vec<u8>> {
-    let path = shared.ask(|back| Call::Picture(name.to_owned(), back))?;
-    std::fs::read(path).context("Картинка не найдена")
+        ("POST", "/away") => {
+            let away: Away = serde_json::from_slice(body)?;
+            shared.keys().introduce(&request.key, &away.id)?;
+            serde_json::to_value(away)
+        }
+        _ => bail!(OLD),
+    };
+    Ok(done?)
 }
 
 /// Пока жив, окно готовит для телефона этот чат.
-struct Watch<'a>(&'a Shared, String);
+struct Watch<'a> {
+    shared: &'a Shared,
+    chat: String,
+    /// Приложение на экране, а не слушает из кармана.
+    open: bool,
+}
 
 impl<'a> Watch<'a> {
-    fn new(shared: &'a Shared, chat: &str) -> Self {
-        shared.board().watch(chat);
+    fn new(shared: &'a Shared, chat: String, open: bool) -> Self {
+        shared.board().watch(&chat, open);
         (shared.wake)();
-        Self(shared, chat.to_owned())
+        Self { shared, chat, open }
     }
 }
 
 impl Drop for Watch<'_> {
     fn drop(&mut self) {
-        self.0.board().leave(&self.1);
+        self.shared.board().leave(&self.chat, self.open);
+        (self.shared.wake)();
     }
 }
 
@@ -186,7 +242,8 @@ fn live<S: Read + Write>(
     request: &Request,
 ) -> Result<()> {
     let chat = request.query.get("chat").cloned().unwrap_or_default();
-    let watch = Watch::new(shared, &chat);
+    let open = request.query.get("open").is_some_and(|open| open == "1");
+    let watch = Watch::new(shared, chat.clone(), open);
     let mut out = Stream::open(stream)?;
     let (mut seen, mut home, mut thread) = (0, "".into(), Thread::default());
     let mut told = false;

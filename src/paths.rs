@@ -1,3 +1,4 @@
+use crate::platform::{self, Folder};
 use anyhow::Result;
 use std::{
     fs,
@@ -30,13 +31,17 @@ pub fn home() -> PathBuf {
 }
 
 pub fn desktop() -> PathBuf {
-    let cloud = std::env::var_os("OneDrive").map(PathBuf::from);
-    cloud
-        .into_iter()
-        .chain([home()])
-        .flat_map(|p| [p.join("Desktop"), p.join("Рабочий стол")])
-        .find(|p| p.is_dir())
-        .unwrap_or_else(home)
+    folder(Folder::Desktop, "Desktop")
+}
+
+pub fn downloads() -> PathBuf {
+    folder(Folder::Downloads, "Downloads")
+}
+
+/// Папку могли перенести на другой диск или в OneDrive, поэтому о ней спрашивают систему.
+fn folder(folder: Folder, usual: &str) -> PathBuf {
+    let found = platform::folder(folder).or_else(|| Some(home().join(usual)));
+    found.filter(|path| path.is_dir()).unwrap_or_else(home)
 }
 
 fn local_app_data() -> Option<PathBuf> {

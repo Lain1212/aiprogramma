@@ -79,6 +79,8 @@ pub struct AppSettings {
     pub flash: bool,
     pub summon: bool,
     pub phone: bool,
+    /// Пускать привязанный телефон и через интернет.
+    pub away: bool,
     pub voice: VoiceSettings,
 }
 
@@ -114,6 +116,7 @@ impl Default for AppSettings {
             flash: true,
             summon: false,
             phone: false,
+            away: false,
             voice: VoiceSettings::default(),
         }
     }
@@ -186,9 +189,10 @@ pub struct ToolCall {
     pub arguments: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Outcome {
+    #[default]
     Ok,
     Failed,
     Denied,

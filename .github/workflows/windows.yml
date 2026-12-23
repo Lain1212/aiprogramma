@@ -2,7 +2,8 @@ name: Real windows
 
 on:
   push:
-    branches-ignore: [main]
+    # Части большой работы проверяют настоящий Windows по кнопке, иначе не хватит машин.
+    branches-ignore: [main, 'part/**']
     paths:
       - src/agent/**
       - src/browser/**
@@ -13,6 +14,10 @@ on:
       - src/update.rs
       - .github/workflows/windows.yml
   workflow_dispatch:
+    inputs:
+      only:
+        description: 'Какие задания нужны, например: browser model. Пусто — все'
+        default: ''
 
 permissions:
   contents: read
@@ -73,6 +78,7 @@ jobs:
 
   notepad:
     needs: build
+    if: ${{ !inputs.only || contains(inputs.only, 'notepad') }}
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -104,6 +110,7 @@ jobs:
 
   update:
     needs: build
+    if: ${{ !inputs.only || contains(inputs.only, 'update') }}
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -124,6 +131,7 @@ jobs:
 
   browser:
     needs: build
+    if: ${{ !inputs.only || contains(inputs.only, 'browser') }}
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -150,6 +158,7 @@ jobs:
 
   voice:
     needs: build
+    if: ${{ !inputs.only || contains(inputs.only, 'voice') }}
     runs-on: windows-latest
     timeout-minutes: 12
     steps:
@@ -188,6 +197,7 @@ jobs:
 
   model:
     needs: build
+    if: ${{ !inputs.only || contains(inputs.only, 'model') }}
     strategy:
       fail-fast: false
       matrix:

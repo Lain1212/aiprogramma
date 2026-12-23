@@ -138,6 +138,12 @@ impl Agent {
             self.state = State::Working(tool.title());
             return self.completed(chat, env, taught(env.skills, name));
         }
+        if let Tool::Hand { path } = &tool {
+            self.state = State::Working(tool.title());
+            let offered = self.parcels.offer(path);
+            let output = offered.unwrap_or_else(|e| Output { failed: true, ..Output::text(format!("{e:#}")) });
+            return self.completed(chat, env, output);
+        }
         if matches!(tool, Tool::Open { .. }) {
             self.turn.window = None;
             self.turn.halt = Some("Не выполнялось. Программа открывается, вызови look.");
@@ -438,6 +444,8 @@ fn permitted(tool: &Tool, env: &Env, chat: &ChatThread) -> Result<()> {
     ensure!(settings.windows || !window, "Управление окнами выключено в настройках");
     let page = matches!(tool, Tool::Browse(_));
     ensure!(settings.browser || !page, "Браузер выключен в настройках");
+    let phone = matches!(tool, Tool::Hand { .. });
+    ensure!(settings.phone || !phone, "Доступ с телефона выключен в настройках");
     let helpers = matches!(tool, Tool::Helpers { .. });
     ensure!(settings.helpers > 0 || !helpers, "Помощники выключены в настройках");
     ensure!(!tool.pries() || policy::invited(&chat.messages), PRIVATE);

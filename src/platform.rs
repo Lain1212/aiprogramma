@@ -16,6 +16,12 @@ pub struct Drive {
     pub free: u64,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum Folder {
+    Desktop,
+    Downloads,
+}
+
 pub struct Process {
     pub child: Child,
     #[cfg(windows)]
@@ -52,7 +58,7 @@ mod imp {
     use super::*;
     use base64::{Engine, engine::general_purpose::STANDARD};
     use std::os::windows::{
-        ffi::OsStrExt,
+        ffi::{OsStrExt, OsStringExt},
         fs::{MetadataExt, OpenOptionsExt},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
@@ -65,11 +71,13 @@ mod imp {
             MoveFileExW, SetFileAttributesW,
         },
         System::{
+            Com::CoTaskMemFree,
             JobObjects::*,
             Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW},
             SystemInformation::{GetLogicalProcessorInformationEx, RelationProcessorCore},
             Threading::*,
         },
+        UI::Shell::{FOLDERID_Desktop, FOLDERID_Downloads, SHGetKnownFolderPath},
     };
 
     impl Process {
@@ -288,6 +296,24 @@ mod imp {
         Ok(())
     }
 
+    pub fn folder(folder: Folder) -> Option<PathBuf> {
+        let id = match folder {
+            Folder::Desktop => FOLDERID_Desktop,
+            Folder::Downloads => FOLDERID_Downloads,
+        };
+        let mut text = std::ptr::null_mut();
+        // SAFETY: Windows сама выделяет строку, завершённую нулём, и просит освободить её при любом ответе.
+        unsafe {
+            let code = SHGetKnownFolderPath(&id, 0, std::ptr::null_mut(), &mut text);
+            let path = (code == 0).then(|| {
+                let length = (0..).take_while(|at| *text.add(*at) != 0).count();
+                OsString::from_wide(std::slice::from_raw_parts(text, length)).into()
+            });
+            CoTaskMemFree(text.cast());
+            path
+        }
+    }
+
     pub fn is_link(meta: &Metadata) -> bool {
         meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
     }
@@ -435,6 +461,10 @@ mod imp {
     }
 
     pub fn app_path(_: &str) -> Option<PathBuf> {
+        None
+    }
+
+    pub fn folder(_: Folder) -> Option<PathBuf> {
         None
     }
 

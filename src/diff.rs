@@ -2,9 +2,10 @@ const AROUND: usize = 2;
 const SHOWN: usize = 400;
 const CELLS: usize = 160_000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
+    #[default]
     Same,
     Gone,
     New,

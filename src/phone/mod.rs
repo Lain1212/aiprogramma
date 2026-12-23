@@ -1,20 +1,24 @@
 //! Телефон в домашней сети управляет тем же столом, что и окно на компьютере.
 mod beacon;
 mod http;
+mod inbox;
 mod keys;
+#[cfg(test)]
+mod kotlin;
 mod orders;
 mod server;
 #[cfg(test)]
 mod tests;
 mod view;
+mod wire;
 
 pub use keys::Device;
-pub use view::Hearing;
+pub use wire::{Ears, Hearing};
 
 use crate::desk::Desk;
 use anyhow::{Context, Result};
+use inbox::Inbox;
 use keys::{Identity, Keys};
-use orders::{Done, Order};
 use server::{Back, Server};
 use std::{
     collections::HashMap,
@@ -25,19 +29,21 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use view::{Home, Thread};
+use view::Thread;
+use wire::{Done, Door, Home, Order};
 
 const PORT: u16 = 47821;
 const OFTEN: Duration = Duration::from_millis(90);
 const ANSWERS: Duration = Duration::from_secs(20);
 
-type Ears = Box<dyn Fn(&[i16]) -> Result<String> + Send + Sync>;
+type Hear = Box<dyn Fn(&[i16]) -> Result<String> + Send + Sync>;
 type Screen = fn() -> Result<Vec<u8>>;
 
 enum Call {
     Order(Order, Back<Done>),
     Keep(Vec<u8>, Back<String>),
     Picture(String, Back<PathBuf>),
+    Parcel(String, Back<PathBuf>),
 }
 
 #[derive(Default)]
@@ -47,6 +53,8 @@ struct Board {
     /// `None` — такого чата нет.
     threads: HashMap<String, Option<Thread>>,
     watched: HashMap<String, usize>,
+    /// На скольких телефонах приложение сейчас на экране.
+    open: usize,
 }
 
 struct News {
@@ -57,11 +65,13 @@ struct News {
 }
 
 impl Board {
-    fn watch(&mut self, chat: &str) {
+    fn watch(&mut self, chat: &str, open: bool) {
         *self.watched.entry(chat.to_owned()).or_default() += 1;
+        self.open += usize::from(open);
     }
 
-    fn leave(&mut self, chat: &str) {
+    fn leave(&mut self, chat: &str, open: bool) {
+        self.open -= usize::from(open);
         if let Some(count) = self.watched.get_mut(chat) {
             *count -= 1;
             if *count == 0 {
@@ -77,9 +87,11 @@ struct Shared {
     name: String,
     keys: Mutex<Keys>,
     board: Mutex<Board>,
+    inbox: Mutex<Inbox>,
+    door: Mutex<Option<Door>>,
     changed: Condvar,
     calls: Sender<Call>,
-    ears: Ears,
+    ears: Hear,
     screen: Screen,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
@@ -140,6 +152,7 @@ pub struct Phone {
 impl Phone {
     pub fn new(
         dir: &Path,
+        downloads: PathBuf,
         name: String,
         ears: impl Fn(&[i16]) -> Result<String> + Send + Sync + 'static,
         screen: Screen,
@@ -151,6 +164,8 @@ impl Phone {
             name,
             keys: Mutex::new(Keys::open(dir)),
             board: Mutex::default(),
+            inbox: Mutex::new(Inbox::new(downloads)),
+            door: Mutex::default(),
             changed: Condvar::new(),
             calls: tx,
             ears: Box::new(ears),
@@ -208,17 +223,26 @@ impl Phone {
     /// Выполняет просьбы телефона. `true` — он просит скачать голос.
     pub fn serve(&mut self, desk: &mut Desk) -> bool {
         let mut voice = false;
+        desk.agent.parcels.open = self.shared.board().open > 0;
         while let Ok(call) = self.calls.try_recv() {
             match call {
                 Call::Order(Order::Voice, back) => {
                     voice = true;
                     let _ = back.send(Ok(Done::default()));
                 }
-                Call::Order(order, back) => _ = back.send(orders::carry_out(desk, order)),
+                Call::Order(order, back) => {
+                    let done = orders::carry_out(desk, &mut lock(&self.shared.inbox), order);
+                    let _ = back.send(done);
+                }
                 Call::Keep(bytes, back) => _ = back.send(desk.store.save_image(&bytes)),
                 Call::Picture(name, back) => {
                     let path = desk.store.image_path(&name).context("Картинка не найдена");
                     _ = back.send(path)
+                }
+                Call::Parcel(id, back) => {
+                    let parcel = desk.agent.parcels.waiting().find(|parcel| parcel.id == id);
+                    let path = parcel.map(|parcel| parcel.path.clone());
+                    _ = back.send(path.context("Этот файл больше не предлагают"))
                 }
             }
             self.told = None;
@@ -240,7 +264,8 @@ impl Phone {
         }
         self.told = Some(Instant::now());
         let mut changed = false;
-        let home = serde_json::to_string(&Home::of(desk, &self.shared.name, voice));
+        let door = lock(&self.shared.door).clone();
+        let home = serde_json::to_string(&Home::of(desk, &self.shared.name, voice, door));
         if let Ok(home) = home
             && *home != *board.home
         {

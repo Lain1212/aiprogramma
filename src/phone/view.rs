@@ -1,14 +1,17 @@
-//! Что видит телефон. Ключи JSON должны совпадать с android/app/src/main/java/app/localpc/data/Wire.kt.
+//! Что видит телефон.
+use super::wire::{
+    Ask, ChatRow, DiffLine, Doing, Door, Engine, Head, Hearing, Helper, Home, Item, Model, Parcel,
+    Power, Project, Skill,
+};
 use crate::{
-    agent::{Stage, State, kinds},
+    agent::{State, kinds},
     catalog,
     desk::{Desk, models, story},
     diff::{Diff, Side},
     host::Status,
-    storage::{ChatMessage, ChatThread, Mode, Outcome, Role},
+    storage::{ChatMessage, ChatThread, Outcome, Role},
     text::clip,
 };
-use serde::Serialize;
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     path::Path,
@@ -17,75 +20,14 @@ use std::{
 
 const LONGEST: usize = 6000;
 
-#[derive(Serialize)]
-pub struct Home {
-    pc: String,
-    version: &'static str,
-    chats: Vec<Row>,
-    projects: Vec<Project>,
-    models: Vec<Model>,
-    engine: Engine,
-    mode: Mode,
-    think: bool,
-    web: bool,
-    voice: Hearing,
-    skills: Vec<Skill>,
-}
-
-/// Готов ли компьютер разбирать речь с телефона.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase", tag = "state", content = "part")]
-pub enum Hearing {
-    #[default]
-    Missing,
-    Loading(f32),
-    Ready,
-}
-
-#[derive(Serialize)]
-struct Row {
-    id: String,
-    title: String,
-    at: i64,
-    pinned: bool,
-    project: String,
-    busy: bool,
-}
-
-#[derive(Serialize)]
-struct Project {
-    id: String,
-    name: String,
-}
-
-#[derive(Serialize)]
-struct Model {
-    id: String,
-    name: String,
-    about: String,
-    chosen: bool,
-}
-
-#[derive(Serialize)]
-struct Engine {
-    state: &'static str,
-    text: String,
-}
-
-#[derive(Serialize)]
-struct Skill {
-    name: String,
-    about: String,
-}
-
 impl Home {
-    pub fn of(desk: &Desk, pc: &str, voice: &Hearing) -> Self {
+    pub fn of(desk: &Desk, pc: &str, voice: &Hearing, door: Option<Door>) -> Self {
         let mut chats: Vec<_> = desk.all().filter(|chat| !chat.messages.is_empty()).collect();
         chats.sort_by_key(|chat| std::cmp::Reverse((chat.pinned, chat.updated_at)));
         let settings = &desk.settings;
         Self {
             pc: pc.to_owned(),
-            version: env!("CARGO_PKG_VERSION"),
+            version: env!("CARGO_PKG_VERSION").to_owned(),
             chats: chats.into_iter().map(|chat| row(desk, chat)).collect(),
             projects: desk
                 .projects
@@ -103,12 +45,23 @@ impl Home {
                 .iter()
                 .map(|skill| Skill { name: skill.name.clone(), about: clip(&skill.about, 120) })
                 .collect(),
+            parcels: desk
+                .agent
+                .parcels
+                .waiting()
+                .map(|parcel| Parcel {
+                    id: parcel.id.clone(),
+                    name: parcel.name.clone(),
+                    bytes: parcel.bytes,
+                })
+                .collect(),
+            door,
         }
     }
 }
 
-fn row(desk: &Desk, chat: &ChatThread) -> Row {
-    Row {
+fn row(desk: &Desk, chat: &ChatThread) -> ChatRow {
+    ChatRow {
         id: chat.id.clone(),
         title: chat.title.clone(),
         at: chat.updated_at.timestamp_millis(),
@@ -130,95 +83,32 @@ fn model(path: &Path, chosen: &str) -> Model {
 
 fn engine(status: &Status) -> Engine {
     let (state, text) = match status {
-        Status::Off => ("off", String::new()),
-        Status::Loading(label, Some(part)) => ("loading", format!("{label} · {:.0}%", part * 100.)),
-        Status::Loading(label, None) => ("loading", label.clone()),
-        Status::Ready(_) => ("ready", String::new()),
-        Status::Failed(why) => ("failed", why.clone()),
+        Status::Off => (Power::Off, String::new()),
+        Status::Loading(label, Some(part)) => {
+            (Power::Loading, format!("{label} · {:.0}%", part * 100.))
+        }
+        Status::Loading(label, None) => (Power::Loading, label.clone()),
+        Status::Ready(_) => (Power::Ready, String::new()),
+        Status::Failed(why) => (Power::Failed, why.clone()),
     };
     Engine { state, text }
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "lowercase", tag = "kind")]
-enum Item {
-    User { index: usize, text: String, images: Vec<String> },
-    Thoughts { title: String, text: String, busy: bool },
-    Answer { text: String, info: String, last: bool },
-    Step(Step),
-    Work { title: String, items: Vec<Item> },
-    Note { text: String },
-}
-
-#[derive(Debug, Serialize)]
-struct Step {
-    mark: kinds::Mark,
-    title: String,
-    outcome: Outcome,
-    request: String,
-    result: String,
-    markdown: bool,
-    images: Vec<String>,
-    change: Vec<Line>,
-    added: usize,
-    removed: usize,
-}
-
-/// Строка правки. Без `side` — пропуск.
-#[derive(Debug, Serialize)]
-struct Line {
-    side: Option<Side>,
-    text: String,
-}
-
-fn lines(diff: &Diff) -> Vec<Line> {
+fn lines(diff: &Diff) -> Vec<DiffLine> {
     let line = |row: Option<(Side, &str)>| match row {
-        Some((side, text)) => Line { side: Some(side), text: clip(text, 400) },
-        None => Line { side: None, text: String::new() },
+        Some((side, text)) => DiffLine { side: Some(side), text: clip(text, 400) },
+        None => DiffLine { side: None, text: String::new() },
     };
     diff.rows().into_iter().map(line).collect()
 }
 
-/// Что происходит в чате прямо сейчас.
-#[derive(Serialize)]
-struct Doing {
-    busy: bool,
-    text: Option<String>,
-    helpers: Vec<Helper>,
-    ask: Option<Ask>,
-    waiting: Option<String>,
-}
-
-#[derive(Serialize)]
-struct Helper {
-    task: String,
-    stage: &'static str,
-    note: String,
-}
-
-#[derive(Serialize)]
-struct Ask {
-    id: u64,
-    title: String,
-    detail: String,
-    danger: Option<&'static str>,
-    more: Option<&'static str>,
-    place: String,
-    change: Vec<Line>,
-}
-
 fn doing(desk: &Desk, chat: &ChatThread) -> Doing {
     if !desk.working_on(&chat.id) {
-        return Doing { busy: false, text: None, helpers: Vec::new(), ask: None, waiting: None };
+        return Doing::default();
     }
     let helpers = desk.agent.helpers().iter().map(|helper| Helper {
         task: helper.task.split_whitespace().collect::<Vec<_>>().join(" "),
-        stage: match helper.stage {
-            Stage::Waiting => "waiting",
-            Stage::Working => "working",
-            Stage::Done => "done",
-            Stage::Failed => "failed",
-        },
+        stage: helper.stage,
         note: helper.note.clone(),
     });
     let ask = desk.asking().map(|question| {
@@ -232,11 +122,11 @@ fn doing(desk: &Desk, chat: &ChatThread) -> Doing {
             id: question.id,
             title: question.title.clone(),
             detail,
-            danger: question.danger,
+            danger: question.danger.map(str::to_owned),
             more: match question.danger {
                 Some(_) => None,
-                None if question.window => Some(question.place()),
-                None => Some("До конца задачи"),
+                None if question.window => Some(question.place().into()),
+                None => Some("До конца задачи".into()),
             },
             place: change.as_ref().map(|(place, ..)| place.clone()).unwrap_or_default(),
             change: change.map(|(_, old, new)| lines(&Diff::new(old, new))).unwrap_or_default(),
@@ -262,17 +152,14 @@ impl Thread {
     pub fn of(desk: &Desk, id: &str, before: &Self) -> Option<Self> {
         let chat = desk.chat(id)?;
         let live = desk.working_on(id);
-        let mut next = Self {
-            head: serde_json::json!({
-                "id": chat.id,
-                "title": chat.title,
-                "project": chat.project,
-                "pinned": chat.pinned,
-                "doing": doing(desk, chat),
-            })
-            .to_string(),
-            ..Self::default()
+        let head = Head {
+            id: chat.id.clone(),
+            title: chat.title.clone(),
+            project: chat.project.clone(),
+            pinned: chat.pinned,
+            doing: doing(desk, chat),
         };
+        let mut next = Self { head: serde_json::to_string(&head).ok()?, ..Self::default() };
         let messages = &chat.messages;
         let mut works = story::works(messages, live).into_iter().peekable();
         let mut index = 0;
@@ -338,7 +225,7 @@ fn show(desk: &Desk, chat: &ChatThread, index: usize, live: bool, items: &mut Ve
             text: message.content.clone(),
             images: message.images.clone(),
         }),
-        Role::Tool => items.extend(step(chat, index).map(Item::Step)),
+        Role::Tool => items.extend(step(chat, index)),
         Role::Assistant => {
             let acting = story::acting(message, live, &desk.agent.state);
             let aside = acting && message.content.chars().count() < story::ASIDE;
@@ -366,7 +253,7 @@ fn show(desk: &Desk, chat: &ChatThread, index: usize, live: bool, items: &mut Ve
     }
 }
 
-fn step(chat: &ChatThread, index: usize) -> Option<Step> {
+fn step(chat: &ChatThread, index: usize) -> Option<Item> {
     let message = &chat.messages[index];
     let result = message.tool.as_ref()?;
     let call = story::call_of(&chat.messages, index);
@@ -376,7 +263,7 @@ fn step(chat: &ChatThread, index: usize) -> Option<Step> {
     let markdown = fine && kind.shape == kinds::Shape::Text;
     let request = if diff.is_some() || markdown { None } else { call };
     let quiet = diff.is_some() && fine;
-    Some(Step {
+    Some(Item::Step {
         mark: kind.mark,
         title: result.title.clone(),
         outcome: result.outcome,

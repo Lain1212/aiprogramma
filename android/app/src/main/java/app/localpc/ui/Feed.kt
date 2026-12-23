@@ -65,19 +65,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.localpc.Session
 import app.localpc.Thread
-import app.localpc.data.Answer
 import app.localpc.data.Ask
 import app.localpc.data.DiffLine
 import app.localpc.data.Doing
 import app.localpc.data.Item
-import app.localpc.data.Note
+import app.localpc.data.Item.Answer
+import app.localpc.data.Item.Note
+import app.localpc.data.Item.Step
+import app.localpc.data.Item.Thoughts
+import app.localpc.data.Item.Unknown
+import app.localpc.data.Item.User
+import app.localpc.data.Item.Work
+import app.localpc.data.Mark
+import app.localpc.data.Outcome
 import app.localpc.data.Side
-import app.localpc.data.Step
-import app.localpc.data.Thoughts
-import app.localpc.data.Unknown
-import app.localpc.data.User
+import app.localpc.data.Stage
 import app.localpc.data.Verdict
-import app.localpc.data.Work
+import app.localpc.data.words
 import kotlinx.coroutines.launch
 
 /** Что нажимают внутри чата. */
@@ -288,24 +292,25 @@ private fun Worked(item: Work, hands: Hands) {
     }
 }
 
-private fun icon(mark: String): ImageVector = when (mark) {
-    "terminal" -> Icons.TerminalWindow
-    "file" -> Icons.FileText
-    "create" -> Icons.FilePlus
-    "edit" -> Icons.PencilSimple
-    "search" -> Icons.MagnifyingGlass
-    "folder" -> Icons.Folder
-    "trash" -> Icons.Trash
-    "memory" -> Icons.Brain
-    "globe" -> Icons.Globe
-    "play" -> Icons.PlayCircle
-    "eye" -> Icons.Eye
-    "pointer" -> Icons.CursorClick
-    "keyboard" -> Icons.Keyboard
-    "window" -> Icons.AppWindow
-    "helpers" -> Icons.UsersThree
-    "skill" -> Icons.PuzzlePiece
-    else -> Icons.Wrench
+private fun icon(mark: Mark): ImageVector = when (mark) {
+    Mark.Terminal -> Icons.TerminalWindow
+    Mark.File -> Icons.FileText
+    Mark.Create -> Icons.FilePlus
+    Mark.Edit -> Icons.PencilSimple
+    Mark.Search -> Icons.MagnifyingGlass
+    Mark.Folder -> Icons.Folder
+    Mark.Trash -> Icons.Trash
+    Mark.Memory -> Icons.Brain
+    Mark.Globe -> Icons.Globe
+    Mark.Play -> Icons.PlayCircle
+    Mark.Eye -> Icons.Eye
+    Mark.Pointer -> Icons.CursorClick
+    Mark.Keyboard -> Icons.Keyboard
+    Mark.Window -> Icons.AppWindow
+    Mark.Helpers -> Icons.UsersThree
+    Mark.Skill -> Icons.PuzzlePiece
+    Mark.Phone -> Icons.DeviceMobile
+    Mark.Other -> Icons.Wrench
 }
 
 @Composable
@@ -323,7 +328,7 @@ private fun Stepped(step: Step, hands: Hands) {
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Glyph(icon(step.mark), 18.dp, if (step.outcome == "ok") shades.weak else shades.bad)
+            Glyph(icon(step.mark), 18.dp, if (step.outcome == Outcome.Ok) shades.weak else shades.bad)
             Text(
                 step.title,
                 Modifier.weight(1f, fill = false),
@@ -333,8 +338,8 @@ private fun Stepped(step: Step, hands: Hands) {
                 overflow = TextOverflow.Ellipsis,
             )
             when (step.outcome) {
-                "denied" -> Text("отказано", style = Type.small, color = shades.bad)
-                "failed" -> Text("не вышло", style = Type.small, color = shades.bad)
+                Outcome.Denied -> Text("отказано", style = Type.small, color = shades.bad)
+                Outcome.Failed -> Text("не вышло", style = Type.small, color = shades.bad)
                 else -> Counts(step.added, step.removed)
             }
             if (more) Caret(open)
@@ -439,9 +444,9 @@ private fun Now(doing: Doing, session: Session) {
         for (helper in doing.helpers) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 when (helper.stage) {
-                    "done" -> Glyph(Icons.Check, 18.dp, shades.good)
-                    "failed" -> Glyph(Icons.X, 18.dp, shades.bad)
-                    "working" -> Singularity(18.dp)
+                    Stage.Done -> Glyph(Icons.Check, 18.dp, shades.good)
+                    Stage.Failed -> Glyph(Icons.X, 18.dp, shades.bad)
+                    Stage.Working -> Singularity(18.dp)
                     else -> Singularity(18.dp, turning = false)
                 }
                 Column {

@@ -1,57 +1,20 @@
-//! О чём телефон может попросить.
+//! Выполняет то, о чём попросил телефон.
+use super::{
+    inbox::Inbox,
+    server::OLD,
+    wire::{Done, Order, Verdict},
+};
 use crate::{
     agent::Decision,
     desk::Desk,
-    storage::{ChatMessage, Mode, Role},
+    storage::{ChatMessage, Role},
 };
 use anyhow::{Context, Result, bail, ensure};
-use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 const LONGEST: usize = 100_000;
 const PICTURES: usize = 6;
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "lowercase", tag = "do")]
-pub enum Order {
-    Send {
-        #[serde(default)]
-        chat: String,
-        #[serde(default)]
-        project: String,
-        #[serde(default)]
-        text: String,
-        #[serde(default)]
-        images: Vec<String>,
-    },
-    Edit { chat: String, index: usize, text: String },
-    Retry { chat: String },
-    Stop { chat: String },
-    Decide { question: u64, answer: Answer },
-    Rename { chat: String, title: String },
-    Pin { chat: String, on: bool },
-    Move { chat: String, project: String },
-    Delete { chat: String },
-    Model { id: String },
-    Set { mode: Option<Mode>, think: Option<bool>, web: Option<bool> },
-    /// Скачать на компьютер модель, которая разбирает речь.
-    Voice,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Answer {
-    Once,
-    More,
-    Deny,
-}
-
-#[derive(Debug, Default, PartialEq, Serialize)]
-pub struct Done {
-    /// В каком чате продолжать.
-    pub chat: String,
-    /// Что вернуть в поле ввода.
-    pub text: String,
-}
+const FILES: usize = 20;
 
 fn message(text: String, images: Vec<String>) -> Result<ChatMessage> {
     ensure!(text.chars().count() <= LONGEST, "Слишком длинное сообщение");
@@ -61,21 +24,30 @@ fn message(text: String, images: Vec<String>) -> Result<ChatMessage> {
     Ok(message)
 }
 
-pub fn carry_out(desk: &mut Desk, order: Order) -> Result<Done> {
+/// Файлы уже лежат на компьютере, помощнику нужны только пути к ним.
+fn mention(text: &str, files: &[PathBuf]) -> String {
+    let paths = files.iter().map(|path| format!("\"{}\"", path.display()));
+    let text = Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+    text.into_iter().chain(paths).collect::<Vec<_>>().join("\n")
+}
+
+pub fn carry_out(desk: &mut Desk, inbox: &mut Inbox, order: Order) -> Result<Done> {
     let mut done = Done::default();
     match order {
-        Order::Send { chat, project, text, images } => {
+        Order::Send { chat, project, text, images, files } => {
+            ensure!(files.len() <= FILES, "Не больше {FILES} файлов в сообщении");
             for name in &images {
                 let path = desk.store.image_path(name);
                 ensure!(path.is_some_and(|path| path.is_file()), "Картинка не дошла, отправьте ещё раз");
             }
-            let message = message(text, images)?;
+            let message = message(mention(&text, &inbox.land(&files)?), images)?;
             done.chat = if chat.is_empty() {
                 desk.start(&project, message)?
             } else {
                 desk.send(&chat, message)?;
                 chat
             };
+            inbox.forget(&files);
         }
         Order::Edit { chat, index, text } => {
             ensure!(!text.trim().is_empty(), "Пустое сообщение");
@@ -96,13 +68,13 @@ pub fn carry_out(desk: &mut Desk, order: Order) -> Result<Done> {
             let asked = desk.asking().context("Помощник уже ни о чём не спрашивает")?;
             ensure!(asked.id == question, "Это уже другой вопрос, посмотрите ещё раз");
             ensure!(
-                asked.danger.is_none() || !matches!(answer, Answer::More),
+                asked.danger.is_none() || !matches!(answer, Verdict::More),
                 "Опасное действие разрешается только один раз"
             );
             desk.decide(match answer {
-                Answer::Once => Decision::Once,
-                Answer::More => Decision::More,
-                Answer::Deny => Decision::Deny,
+                Verdict::Once => Decision::Once,
+                Verdict::More => Decision::More,
+                Verdict::Deny => Decision::Deny,
             });
         }
         Order::Rename { chat, title } => {
@@ -123,6 +95,11 @@ pub fn carry_out(desk: &mut Desk, order: Order) -> Result<Done> {
             let path = path.context("Этой модели на компьютере уже нет")?.clone();
             desk.choose_model(&path);
         }
+        Order::Engine { on: true } => {
+            ensure!(!desk.settings.model_path.is_empty(), "Сначала выберите модель");
+            desk.start_model();
+        }
+        Order::Engine { on: false } => desk.stop_model("Модель остановили с телефона"),
         Order::Set { mode, think, web } => {
             let settings = &mut desk.settings;
             settings.mode = mode.unwrap_or(settings.mode);
@@ -130,6 +107,9 @@ pub fn carry_out(desk: &mut Desk, order: Order) -> Result<Done> {
             settings.web = web.unwrap_or(settings.web);
         }
         Order::Voice => bail!("Голос скачивает приложение"),
+        Order::Parcel { id } => desk.agent.parcels.settle(&id),
+        Order::Discard { files } => inbox.forget(&files),
+        Order::Unknown => bail!(OLD),
     }
     Ok(done)
 }

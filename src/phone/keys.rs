@@ -28,6 +28,9 @@ pub struct Device {
     pub seen: Option<DateTime<Utc>>,
     /// Хранится только отпечаток: по файлу ключ телефона не восстановить.
     key: String,
+    /// Чем телефон называет себя, когда приходит не из дома. Это открытый ключ, секрет остался на телефоне.
+    #[serde(default)]
+    pub away: Option<String>,
 }
 
 pub struct Keys {
@@ -89,6 +92,7 @@ impl Keys {
             since: Utc::now(),
             seen: Some(Utc::now()),
             key: print(key.as_bytes()),
+            away: None,
         });
         if self.devices.len() > MOST {
             self.devices.remove(0);
@@ -108,6 +112,18 @@ impl Keys {
             let _ = self.save();
         }
         Some(id)
+    }
+
+    /// Телефон, который уже дома, договаривается, как его узнать снаружи. Пустое имя отменяет договор.
+    pub fn introduce(&mut self, key: &str, away: &str) -> Result<()> {
+        let key = print(key.as_bytes());
+        let device = self.devices.iter_mut().find(|device| device.key == key);
+        device.context("Телефон не привязан")?.away = Some(away.to_owned()).filter(|id| !id.is_empty());
+        self.save()
+    }
+
+    pub fn welcome_from_away(&self, id: &str) -> bool {
+        self.devices.iter().any(|device| device.away.as_deref() == Some(id))
     }
 
     pub fn forget(&mut self, id: &str) -> Result<()> {
@@ -179,9 +195,13 @@ mod tests {
         let mut again = Keys::open(&dir);
         assert_eq!((again.devices.len(), again.devices[0].name.as_str()), (1, "Pixel9"));
         assert!(!fs::read_to_string(dir.join("phones.json")).unwrap().contains(&key));
+        assert!(!again.welcome_from_away("") && again.introduce("чужой", "a").is_err());
+        again.introduce(&key, "дорога").unwrap();
+        assert!(Keys::open(&dir).welcome_from_away("дорога"));
         let id = again.known(&key).unwrap();
         again.forget(&id).unwrap();
-        assert!(again.known(&key).is_none() && Keys::open(&dir).devices.is_empty());
+        assert!(again.known(&key).is_none() && !again.welcome_from_away("дорога"));
+        assert!(Keys::open(&dir).devices.is_empty());
     }
 
     #[test]

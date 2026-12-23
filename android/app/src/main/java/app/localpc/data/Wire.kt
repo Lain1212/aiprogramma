@@ -1,54 +1,15 @@
+// Создано из src/phone/wire.rs, руками не менять.
+// Если проверка нашла разницу, свежий файл лежит в снимках задания Check.
 package app.localpc.data
 
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonClassDiscriminator
-import kotlinx.serialization.modules.SerializersModule
-
-// Всё, о чём говорят телефон и компьютер. Имена полей должны совпадать
-// с src/phone/view.rs и src/phone/orders.rs.
-
-@OptIn(ExperimentalSerializationApi::class)
-val wire = Json {
-    ignoreUnknownKeys = true
-    coerceInputValues = true
-    explicitNulls = false
-    classDiscriminator = "kind"
-    // Компьютер новее телефона может прислать то, чего здесь ещё не знают.
-    serializersModule = SerializersModule {
-        polymorphicDefaultDeserializer(Item::class) { Unknown.serializer() }
-    }
-}
-
-@Serializable
-data class News(
-    val home: Home? = null,
-    val chat: Head? = null,
-    val from: Int = 0,
-    val items: List<List<Item>> = emptyList(),
-    val gone: Boolean = false,
-)
-
-@Serializable
-data class Home(
-    val pc: String = "",
-    val version: String = "",
-    val chats: List<ChatRow> = emptyList(),
-    val projects: List<Project> = emptyList(),
-    val models: List<Model> = emptyList(),
-    val engine: Engine = Engine(),
-    val mode: Mode = Mode.Ask,
-    val think: Boolean = false,
-    val web: Boolean = true,
-    val voice: Hearing = Hearing(),
-    val skills: List<Skill> = emptyList(),
-)
 
 @Serializable
 data class ChatRow(
-    val id: String,
+    val id: String = "",
     val title: String = "",
     val at: Long = 0,
     val pinned: Boolean = false,
@@ -57,24 +18,39 @@ data class ChatRow(
 )
 
 @Serializable
-data class Project(val id: String, val name: String = "")
+data class Project(
+    val id: String = "",
+    val name: String = "",
+)
 
 @Serializable
 data class Model(
-    val id: String,
+    val id: String = "",
     val name: String = "",
     val about: String = "",
     val chosen: Boolean = false,
 )
 
 @Serializable
-data class Engine(val state: String = "off", val text: String = "")
+enum class Power {
+    @SerialName("off")
+    Off,
+
+    @SerialName("loading")
+    Loading,
+
+    @SerialName("ready")
+    Ready,
+
+    @SerialName("failed")
+    Failed,
+}
 
 @Serializable
-data class Skill(val name: String, val about: String = "")
-
-@Serializable
-data class Hearing(val state: String = "missing", val part: Float? = null)
+data class Engine(
+    val state: Power = Power.Off,
+    val text: String = "",
+)
 
 @Serializable
 enum class Mode {
@@ -89,43 +65,84 @@ enum class Mode {
 }
 
 @Serializable
-data class Head(
-    val id: String,
-    val title: String = "",
-    val project: String? = null,
-    val pinned: Boolean = false,
-    val doing: Doing = Doing(),
-)
+enum class Ears {
+    @SerialName("missing")
+    Missing,
 
-@Serializable
-data class Doing(
-    val busy: Boolean = false,
-    val text: String? = null,
-    val helpers: List<Helper> = emptyList(),
-    val ask: Ask? = null,
-    val waiting: String? = null,
-)
+    @SerialName("loading")
+    Loading,
 
-@Serializable
-data class Helper(val task: String = "", val stage: String = "", val note: String = "")
-
-@Serializable
-data class Ask(
-    val id: Long,
-    val title: String = "",
-    val detail: String = "",
-    val danger: String? = null,
-    val more: String? = null,
-    val place: String = "",
-    val change: List<DiffLine> = emptyList(),
-) {
-    /** Что произойдёт, словами. Пусто, если это та же команда, что и в [detail]. */
-    val words get() = if (detail.startsWith(title)) "" else title
+    @SerialName("ready")
+    Ready,
 }
 
-/** Строка правки. Без стороны — пропуск. */
+/** Готов ли компьютер разбирать речь с телефона. */
 @Serializable
-data class DiffLine(val side: Side? = null, val text: String = "")
+data class Hearing(
+    val state: Ears = Ears.Missing,
+    /** Какая часть уже скачана. */
+    val part: Float? = null,
+)
+
+@Serializable
+data class Skill(
+    val name: String = "",
+    val about: String = "",
+)
+
+@Serializable
+data class Parcel(
+    val id: String = "",
+    val name: String = "",
+    val bytes: Long = 0,
+)
+
+@Serializable
+data class Door(
+    val id: String = "",
+    val relay: String = "",
+)
+
+@Serializable
+data class Home(
+    val pc: String = "",
+    val version: String = "",
+    val chats: List<ChatRow> = emptyList(),
+    val projects: List<Project> = emptyList(),
+    val models: List<Model> = emptyList(),
+    val engine: Engine = Engine(),
+    val mode: Mode = Mode.Ask,
+    val think: Boolean = false,
+    val web: Boolean = false,
+    val voice: Hearing = Hearing(),
+    val skills: List<Skill> = emptyList(),
+    /** Файлы, которые помощник предлагает сохранить на телефоне. */
+    val parcels: List<Parcel> = emptyList(),
+    /** Как найти компьютер не из дома. Пусто, если это выключено или ещё не готово. */
+    val door: Door? = null,
+)
+
+@Serializable
+enum class Stage {
+    @SerialName("waiting")
+    Waiting,
+
+    @SerialName("working")
+    Working,
+
+    @SerialName("done")
+    Done,
+
+    @SerialName("failed")
+    Failed,
+}
+
+@Serializable
+data class Helper(
+    val task: String = "",
+    val stage: Stage = Stage.Waiting,
+    val note: String = "",
+)
 
 @Serializable
 enum class Side {
@@ -139,139 +156,350 @@ enum class Side {
     New,
 }
 
+/** Строка правки. Без стороны — пропуск. */
 @Serializable
-sealed interface Item
-
-@Serializable
-@SerialName("user")
-data class User(
-    val index: Int,
+data class DiffLine(
+    val side: Side? = null,
     val text: String = "",
-    val images: List<String> = emptyList(),
-) : Item
+)
 
 @Serializable
-@SerialName("thoughts")
-data class Thoughts(val title: String = "", val text: String = "", val busy: Boolean = false) : Item
-
-@Serializable
-@SerialName("answer")
-data class Answer(val text: String = "", val info: String = "", val last: Boolean = false) : Item
-
-@Serializable
-@SerialName("step")
-data class Step(
-    val mark: String = "",
+data class Ask(
+    val id: Long = 0,
     val title: String = "",
-    val outcome: String = "ok",
-    val request: String = "",
-    val result: String = "",
-    val markdown: Boolean = false,
-    val images: List<String> = emptyList(),
+    val detail: String = "",
+    /** Чем опасно. Такое разрешают только один раз. */
+    val danger: String? = null,
+    /** Что ещё можно разрешить заодно. */
+    val more: String? = null,
+    val place: String = "",
     val change: List<DiffLine> = emptyList(),
-    val added: Int = 0,
-    val removed: Int = 0,
-) : Item
+)
+
+/** Что происходит в чате прямо сейчас. */
+@Serializable
+data class Doing(
+    val busy: Boolean = false,
+    val text: String? = null,
+    val helpers: List<Helper> = emptyList(),
+    val ask: Ask? = null,
+    /** Дополнение, которое помощник ещё не прочитал. */
+    val waiting: String? = null,
+)
 
 @Serializable
-@SerialName("work")
-data class Work(val title: String = "", val items: List<Item> = emptyList()) : Item
+data class Head(
+    val id: String = "",
+    val title: String = "",
+    val project: String = "",
+    val pinned: Boolean = false,
+    val doing: Doing = Doing(),
+)
 
 @Serializable
-@SerialName("note")
-data class Note(val text: String = "") : Item
+enum class Mark {
+    @SerialName("terminal")
+    Terminal,
 
-@Serializable
-data object Unknown : Item
+    @SerialName("file")
+    File,
 
-@OptIn(ExperimentalSerializationApi::class)
-@Serializable
-@JsonClassDiscriminator("do")
-sealed interface Order {
-    @Serializable
-    @SerialName("send")
-    data class Send(
-        val chat: String,
-        val project: String,
-        val text: String,
-        val images: List<String>,
-    ) : Order
+    @SerialName("create")
+    Create,
 
-    @Serializable
     @SerialName("edit")
-    data class Edit(val chat: String, val index: Int, val text: String) : Order
+    Edit,
 
-    @Serializable
-    @SerialName("retry")
-    data class Retry(val chat: String) : Order
+    @SerialName("search")
+    Search,
 
-    @Serializable
-    @SerialName("stop")
-    data class Stop(val chat: String) : Order
+    @SerialName("folder")
+    Folder,
 
-    @Serializable
-    @SerialName("decide")
-    data class Decide(val question: Long, val answer: Verdict) : Order
+    @SerialName("trash")
+    Trash,
 
-    @Serializable
-    @SerialName("rename")
-    data class Rename(val chat: String, val title: String) : Order
+    @SerialName("memory")
+    Memory,
 
-    @Serializable
-    @SerialName("pin")
-    data class Pin(val chat: String, val on: Boolean) : Order
+    @SerialName("globe")
+    Globe,
 
-    @Serializable
-    @SerialName("move")
-    data class Move(val chat: String, val project: String) : Order
+    @SerialName("play")
+    Play,
 
-    @Serializable
-    @SerialName("delete")
-    data class Delete(val chat: String) : Order
+    @SerialName("eye")
+    Eye,
 
-    @Serializable
-    @SerialName("model")
-    data class Choose(val id: String) : Order
+    @SerialName("pointer")
+    Pointer,
 
-    @Serializable
-    @SerialName("set")
-    data class Tune(
-        val mode: Mode? = null,
-        val think: Boolean? = null,
-        val web: Boolean? = null,
-    ) : Order
+    @SerialName("keyboard")
+    Keyboard,
 
-    @Serializable
-    @SerialName("voice")
-    data object Voice : Order
+    @SerialName("window")
+    Window,
+
+    @SerialName("helpers")
+    Helpers,
+
+    @SerialName("skill")
+    Skill,
+
+    @SerialName("phone")
+    Phone,
+
+    @SerialName("other")
+    Other,
 }
 
 @Serializable
+enum class Outcome {
+    @SerialName("ok")
+    Ok,
+
+    @SerialName("failed")
+    Failed,
+
+    @SerialName("denied")
+    Denied,
+}
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@JsonClassDiscriminator("kind")
+sealed interface Item {
+    @SerialName("user")
+    @Serializable
+    data class User(
+        val index: Int = 0,
+        val text: String = "",
+        val images: List<String> = emptyList(),
+    ) : Item
+
+    @SerialName("thoughts")
+    @Serializable
+    data class Thoughts(
+        val title: String = "",
+        val text: String = "",
+        val busy: Boolean = false,
+    ) : Item
+
+    @SerialName("answer")
+    @Serializable
+    data class Answer(
+        val text: String = "",
+        val info: String = "",
+        val last: Boolean = false,
+    ) : Item
+
+    @SerialName("step")
+    @Serializable
+    data class Step(
+        val mark: Mark = Mark.Other,
+        val title: String = "",
+        val outcome: Outcome = Outcome.Ok,
+        val request: String = "",
+        val result: String = "",
+        val markdown: Boolean = false,
+        val images: List<String> = emptyList(),
+        val change: List<DiffLine> = emptyList(),
+        val added: Int = 0,
+        val removed: Int = 0,
+    ) : Item
+
+    @SerialName("work")
+    @Serializable
+    data class Work(
+        val title: String = "",
+        val items: List<Item> = emptyList(),
+    ) : Item
+
+    @SerialName("note")
+    @Serializable
+    data class Note(
+        val text: String = "",
+    ) : Item
+
+    @Serializable
+    data object Unknown : Item
+}
+
+/** Строка из `/live`: что изменилось с прошлой строки. Пустая значит, что связь жива. */
+@Serializable
+data class News(
+    val home: Home? = null,
+    val chat: Head? = null,
+    /** С какого куска заменить переписку. */
+    val from: Int = 0,
+    val items: List<List<Item>> = emptyList(),
+    /** Открытого чата больше нет. */
+    val gone: Boolean = false,
+)
+
+@Serializable
 enum class Verdict {
+    @SerialName("deny")
+    Deny,
+
     @SerialName("once")
     Once,
 
     @SerialName("more")
     More,
+}
 
-    @SerialName("deny")
-    Deny,
+/** О чём телефон просит компьютер. */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@JsonClassDiscriminator("do")
+sealed interface Order {
+    /** Без чата — начать новый. `files` называет то, что уже отправлено через `/file`. */
+    @SerialName("send")
+    @Serializable
+    data class Send(
+        val chat: String = "",
+        val project: String = "",
+        val text: String = "",
+        val images: List<String> = emptyList(),
+        val files: List<String> = emptyList(),
+    ) : Order
+
+    @SerialName("edit")
+    @Serializable
+    data class Edit(
+        val chat: String = "",
+        val index: Int = 0,
+        val text: String = "",
+    ) : Order
+
+    @SerialName("retry")
+    @Serializable
+    data class Retry(
+        val chat: String = "",
+    ) : Order
+
+    @SerialName("stop")
+    @Serializable
+    data class Stop(
+        val chat: String = "",
+    ) : Order
+
+    @SerialName("decide")
+    @Serializable
+    data class Decide(
+        val question: Long = 0,
+        val answer: Verdict = Verdict.Deny,
+    ) : Order
+
+    @SerialName("rename")
+    @Serializable
+    data class Rename(
+        val chat: String = "",
+        val title: String = "",
+    ) : Order
+
+    @SerialName("pin")
+    @Serializable
+    data class Pin(
+        val chat: String = "",
+        val on: Boolean = false,
+    ) : Order
+
+    @SerialName("move")
+    @Serializable
+    data class Move(
+        val chat: String = "",
+        val project: String = "",
+    ) : Order
+
+    @SerialName("delete")
+    @Serializable
+    data class Delete(
+        val chat: String = "",
+    ) : Order
+
+    @SerialName("model")
+    @Serializable
+    data class Model(
+        val id: String = "",
+    ) : Order
+
+    /** Запустить или остановить модель. */
+    @SerialName("engine")
+    @Serializable
+    data class Engine(
+        val on: Boolean = false,
+    ) : Order
+
+    @SerialName("set")
+    @Serializable
+    data class Set(
+        val mode: Mode? = null,
+        val think: Boolean? = null,
+        val web: Boolean? = null,
+    ) : Order
+
+    /** Скачать на компьютер модель, которая разбирает речь. */
+    @SerialName("voice")
+    @Serializable
+    data object Voice : Order
+
+    /** Файл сохранён на телефоне или не нужен. */
+    @SerialName("parcel")
+    @Serializable
+    data class Parcel(
+        val id: String = "",
+    ) : Order
+
+    /** Отправленные файлы передумали прикладывать. */
+    @SerialName("discard")
+    @Serializable
+    data class Discard(
+        val files: List<String> = emptyList(),
+    ) : Order
+
+    @Serializable
+    data object Unknown : Order
 }
 
 @Serializable
-data class Done(val chat: String = "", val text: String = "")
+data class Done(
+    /** В каком чате продолжать. */
+    val chat: String = "",
+    /** Что вернуть в поле ввода. */
+    val text: String = "",
+)
 
 @Serializable
-internal data class Knock(val code: String, val name: String)
+data class Knock(
+    val code: String = "",
+    val name: String = "",
+)
 
 @Serializable
-internal data class Welcome(val key: String, val pc: String = "")
+data class Welcome(
+    val key: String = "",
+    val pc: String = "",
+)
+
+/** Чем телефон назовётся, когда придёт не из дома. Пустое имя запрещает ему это. */
+@Serializable
+data class Away(
+    val id: String = "",
+)
 
 @Serializable
-internal data class Kept(val name: String)
+data class Kept(
+    val name: String = "",
+)
 
 @Serializable
-internal data class Heard(val text: String = "")
+data class Heard(
+    val text: String = "",
+)
 
 @Serializable
-internal data class Trouble(val error: String = "")
+data class Trouble(
+    val error: String = "",
+)

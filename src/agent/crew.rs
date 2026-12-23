@@ -24,8 +24,10 @@ const TOOLS: [&str; 4] = ["web_search", "open_page", "read_file", "list_files"];
 const WRAP_UP: &str =
     "\n[Больше искать нельзя. Напиши вывод по тому, что уже есть, и скажи, чего не хватило.]";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Stage {
+    #[default]
     Waiting,
     Working,
     Done,
@@ -152,7 +154,7 @@ impl Agent {
         {
             found.content.push_str(WRAP_UP);
         }
-        let access = Access { windows: false, browser: false, helpers: 0, ..Access::of(env.settings) };
+        let access = Access { windows: false, browser: false, phone: false, helpers: 0, ..Access::of(env.settings) };
         let mut tools = tools::schemas(&access, &[]);
         tools.retain(|t| TOOLS.iter().any(|name| t["function"]["name"] == *name));
         let place = Ready { ctx: ready.ctx.min(CONTEXT), vision: false, ..ready };

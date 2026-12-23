@@ -70,7 +70,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import app.localpc.Session
 import app.localpc.View
+import app.localpc.data.Ears
 import app.localpc.data.Mode
+import app.localpc.data.Power
 import kotlinx.coroutines.launch
 
 /** Сообщение, которое ещё не отправлено. */
@@ -166,7 +168,7 @@ fun Composer(session: Session, view: View, draft: Draft, focus: FocusRequester, 
     fun speak() {
         val voice = view.home?.voice
         when {
-            voice?.state != "ready" -> sheet = "voice"
+            voice?.state != Ears.Ready -> sheet = "voice"
             allowed(Manifest.permission.RECORD_AUDIO) -> record()
             else -> ears.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -388,7 +390,7 @@ private fun Powers(session: Session, view: View) {
             ) { if (model.chosen) Glyph(Icons.Check, 19.dp, shades.accent, "Выбрана") }
         }
         if (home.engine.text.isNotEmpty()) {
-            val failed = home.engine.state == "failed"
+            val failed = home.engine.state == Power.Failed
             Text(home.engine.text, Modifier.padding(12.dp), style = Type.small, color = if (failed) shades.bad else shades.weak)
         }
         Text("Что можно без спроса", Modifier.padding(start = 12.dp, top = 14.dp, bottom = 4.dp), style = Type.title)
@@ -414,8 +416,8 @@ private fun VoiceNeeded(session: Session, view: View, close: () -> Unit) {
     Column(Modifier.padding(horizontal = 28.dp).widthIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Чтобы понимать речь", style = Type.title)
         when (voice?.state) {
-            "ready" -> LaunchedEffect(Unit) { close() }
-            "loading" -> {
+            Ears.Ready -> LaunchedEffect(Unit) { close() }
+            Ears.Loading -> {
                 val part = ((voice.part ?: 0f) * 100).toInt()
                 Text("Компьютер скачивает модель речи: $part%. Чат пока работает как обычно.", style = Type.body)
             }

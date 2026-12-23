@@ -1,6 +1,6 @@
 use super::{
     Output, files,
-    kinds::{HELPERS, SKILL},
+    kinds::{HELPERS, PHONE, SKILL},
     policy::{self, Places, Risk},
     shell,
 };
@@ -25,6 +25,7 @@ pub struct Access {
     pub web: bool,
     pub windows: bool,
     pub browser: bool,
+    pub phone: bool,
     pub helpers: usize,
 }
 
@@ -35,6 +36,7 @@ impl Access {
             web: settings.web,
             windows: settings.windows,
             browser: settings.browser,
+            phone: settings.phone,
             helpers: settings.helpers,
         }
     }
@@ -49,6 +51,8 @@ pub enum Tool {
     List { path: PathBuf, find: String, text: String },
     Move { from: PathBuf, to: PathBuf },
     Delete { path: PathBuf },
+    /// Предложить файл телефону.
+    Hand { path: PathBuf },
     Remember { note: String },
     Open { name: String },
     Site { url: String },
@@ -68,7 +72,7 @@ fn function(name: &str, about: &str, fields: Value, required: &[&str]) -> Value 
 }
 
 pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
-    let Access { mode, web, windows, browser, helpers } = *access;
+    let Access { mode, web, windows, browser, phone, helpers } = *access;
     let s = |about: &str| json!({"type":"string","description":about});
     let n = |about: &str| json!({"type":"integer","description":about});
     let b = |about: &str| json!({"type":"boolean","description":about});
@@ -169,6 +173,14 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
             &["path"],
         ),
     ]);
+    if phone {
+        all.push(function(
+            PHONE,
+            "Отправить файл с этого компьютера на телефон пользователя. Телефон сам спросит, сохранять ли его",
+            json!({"path":s("Путь к файлу")}),
+            &["path"],
+        ));
+    }
     if browser {
         all.push(function(
             "browser",
@@ -430,6 +442,7 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
         },
         "move_path" => Tool::Move { from: path(&a.from)?, to: path(&a.to)? },
         "delete_path" => Tool::Delete { path: path(&a.path)? },
+        PHONE => Tool::Hand { path: path(&a.path)? },
         "remember" => Tool::Remember { note: a.note },
         "web_search" => {
             anyhow::ensure!(!a.query.trim().is_empty(), "Не хватает поля query");
@@ -546,6 +559,7 @@ impl Tool {
             | Self::Write { path, .. }
             | Self::Edit { path, .. }
             | Self::List { path, .. }
+            | Self::Hand { path }
             | Self::Delete { path } => policy::inner(path),
             Self::Move { from, to } => policy::inner(from) || policy::inner(to),
             _ => false,
@@ -562,6 +576,7 @@ impl Tool {
             | Self::Write { path, .. }
             | Self::Edit { path, .. }
             | Self::List { path, .. }
+            | Self::Hand { path }
             | Self::Delete { path } => closed(path),
             Self::Move { from, to } => closed(from) || closed(to),
             _ => false,
@@ -574,7 +589,7 @@ impl Tool {
                 Risk::Danger("Запускает код из плагина")
             }
             Self::Command { command, .. } => policy::command(command),
-            Self::Read { path, .. } | Self::List { path, .. } => places.read(path),
+            Self::Read { path, .. } | Self::List { path, .. } | Self::Hand { path } => places.read(path),
             Self::Write { path, .. } | Self::Edit { path, .. } | Self::Delete { path } => {
                 places.write(path)
             }
@@ -621,6 +636,7 @@ impl Tool {
             },
             Self::Move { from, to } => format!("Перемещаю {} → {}", short(from), short(to)),
             Self::Delete { path } => format!("Удаляю в корзину {}", short(path)),
+            Self::Hand { path } => format!("Отправляю на телефон {}", short(path)),
             Self::Remember { note } => format!("Запоминаю: {}", crate::text::clip(note, 80)),
             Self::Open { name } => format!("Открываю {name}"),
             Self::Site { url } => format!("Открываю сайт {}", web::site(url)),
@@ -661,9 +677,10 @@ impl Tool {
             Self::Edit { path, old, new, .. } => {
                 format!("{}\n\nБыло:\n{old}\n\nСтанет:\n{new}", path.display())
             }
-            Self::Read { path, .. } | Self::List { path, .. } | Self::Delete { path } => {
-                path.display().to_string()
-            }
+            Self::Read { path, .. }
+            | Self::List { path, .. }
+            | Self::Hand { path }
+            | Self::Delete { path } => path.display().to_string(),
             Self::Move { from, to } => format!("{}\n→ {}", from.display(), to.display()),
             Self::Remember { note } => note.clone(),
             Self::Open { name } | Self::Skill { name } | Self::Window { name, .. } => name.clone(),
@@ -717,7 +734,11 @@ impl Tool {
                     video.url
                 )))
             }
-            Self::Desktop(_) | Self::Browse(_) | Self::Helpers { .. } | Self::Skill { .. } => {
+            Self::Desktop(_)
+            | Self::Browse(_)
+            | Self::Hand { .. }
+            | Self::Helpers { .. }
+            | Self::Skill { .. } => {
                 anyhow::bail!("Это действие выполняет другой модуль")
             }
         }
@@ -830,7 +851,7 @@ mod tests {
     }
 
     fn access(mode: Mode, web: bool) -> Access {
-        Access { mode, web, windows: true, browser: true, helpers: 3 }
+        Access { mode, web, windows: true, browser: true, phone: true, helpers: 3 }
     }
 
     #[test]
@@ -866,6 +887,7 @@ mod tests {
         assert_eq!(count(Access { helpers: 0, ..whole }) + 1, count(whole));
         assert!(count(Access { windows: false, ..whole }) < count(whole) - 5);
         assert_eq!(count(Access { browser: false, ..whole }) + 1, count(whole));
+        assert_eq!(count(Access { phone: false, ..whole }) + 1, count(whole));
     }
 
     #[test]
@@ -919,7 +941,7 @@ mod tests {
         assert_eq!(last.risk(&Places::new("", "")), Risk::Free);
         assert!(play(json!({"query":""})).is_err());
         let offered = |web, windows, browser| {
-            let access = Access { mode: Mode::Ask, web, windows, browser, helpers: 0 };
+            let access = Access { mode: Mode::Ask, web, windows, browser, phone: false, helpers: 0 };
             schemas(&access, &[]).iter().any(|tool| tool["function"]["name"] == "play_video")
         };
         assert!(offered(true, true, false) && offered(true, false, true));

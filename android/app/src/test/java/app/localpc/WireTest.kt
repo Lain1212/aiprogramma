@@ -1,15 +1,16 @@
 package app.localpc
 
-import app.localpc.data.Answer
+import app.localpc.data.Ears
 import app.localpc.data.Invite
+import app.localpc.data.Item.Answer
+import app.localpc.data.Item.Step
+import app.localpc.data.Item.Unknown
+import app.localpc.data.Item.User
+import app.localpc.data.Item.Work
 import app.localpc.data.Mode
 import app.localpc.data.News
 import app.localpc.data.Order
-import app.localpc.data.Step
-import app.localpc.data.Unknown
-import app.localpc.data.User
 import app.localpc.data.Verdict
-import app.localpc.data.Work
 import app.localpc.data.broadcast
 import app.localpc.data.wire
 import app.localpc.ui.compareVersions
@@ -20,6 +21,8 @@ import app.localpc.ui.plain
 import app.localpc.ui.qr
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
+import java.time.LocalDate
+import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -28,8 +31,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.time.LocalDate
-import java.time.ZoneOffset
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -50,7 +51,7 @@ class WireTest {
         assertEquals(listOf(User(0, "привет"), Unknown), news.items[0])
         assertEquals(2, ((news.items[1][0] as Work).items[0] as Step).added)
         assertEquals(Answer("Готово", "", true), news.items[1][1])
-        assertEquals("missing", wire.decodeFromString<News>("""{"home":{"mode":"later"}}""").home?.voice?.state)
+        assertEquals(Ears.Missing, wire.decodeFromString<News>("""{"home":{"mode":"later"}}""").home?.voice?.state)
         assertNull(wire.decodeFromString<News>("{}").home)
     }
 
@@ -58,9 +59,9 @@ class WireTest {
     fun ordersLookTheWayTheComputerExpects() {
         fun text(order: Order) = wire.encodeToString(Order.serializer(), order)
         assertEquals("""{"do":"decide","question":7,"answer":"deny"}""", text(Order.Decide(7, Verdict.Deny)))
-        assertEquals("""{"do":"set","mode":"auto"}""", text(Order.Tune(mode = Mode.Auto)))
+        assertEquals("""{"do":"set","mode":"auto"}""", text(Order.Set(mode = Mode.Auto)))
         assertEquals("""{"do":"voice"}""", text(Order.Voice))
-        assertEquals("""{"do":"send","chat":"","project":"","text":"а","images":[]}""", text(Order.Send("", "", "а", emptyList())))
+        assertEquals("""{"do":"send","text":"а","files":["1"]}""", text(Order.Send(text = "а", files = listOf("1"))))
     }
 
     @Test
