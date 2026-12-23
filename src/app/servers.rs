@@ -37,7 +37,7 @@ impl App {
     pub(super) fn links_tab(&mut self, hub: &mut Hub, ui: &mut Ui) {
         let about = "Сервер MCP даёт помощнику инструменты другой программы, например Unity. Вставьте то, что написано в его инструкции: кусок с mcpServers, команду или адрес.";
         section(ui, "Новое подключение", about, |ui| {
-            theme::notes(ui, "server", &mut self.server, HINT);
+            theme::notes(ui, "server", 120., &mut self.server, HINT);
             ui.add_space(4.);
             let filled = !self.server.trim().is_empty();
             let add = ui.add_enabled_ui(filled, |ui| theme::primary(ui, "Подключить").clicked()).inner;
