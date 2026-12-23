@@ -825,6 +825,7 @@ fn launch_target(driver: &mut dyn Rpc, app: &str) -> Result<(Value, &'static [&'
             &[
                 "calculatorapp.exe",
                 "calculator.exe",
+                "win32calc.exe",
                 "applicationframehost.exe",
             ],
         )),
