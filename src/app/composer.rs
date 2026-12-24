@@ -2,7 +2,7 @@ use super::{App, Page, Pick, sidebar::Line, theme};
 use crate::{
     agent::State,
     hub::{Hub, Kind},
-    storage::Mode,
+    storage::{Mode, Will},
 };
 use egui::{
     Align, CornerRadius, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, Popup, RichText,
@@ -134,6 +134,15 @@ impl App {
                 ui.label(theme::weak("Вы меняете сообщение. Всё, что идёт после него, исчезнет."));
                 if theme::quiet(ui, icon::X, "Не менять (Esc)").clicked() {
                     hub.cancel_edit();
+                }
+            });
+        }
+        if hub.draft.aimed {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icon::TARGET).color(theme::c().accent));
+                ui.label(theme::weak("Доведу до конца: перед ответом проверю, всё ли сделано"));
+                if theme::quiet(ui, icon::X, "Не нужно").clicked() {
+                    hub.draft.aimed = false;
                 }
             });
         }
@@ -292,6 +301,14 @@ impl App {
             let about = "Снимок экрана можно вставить через Ctrl+V";
             if theme::item(ui, icon::PAPERCLIP, "Файл или картинка", about, false) {
                 self.pick(Pick::Files);
+                ui.close();
+            }
+            let aimed = hub.draft.aimed || hub.desk.working_here() && hub.desk.current.goal.will == Will::Full;
+            let about = "Перед ответом проверит, всё ли сделано, и доделает";
+            if hub.desk.settings.mode != Mode::Chat
+                && theme::item(ui, icon::TARGET, "Довести до конца", about, aimed)
+            {
+                hub.aim();
                 ui.close();
             }
             for skill in hub.desk.skills.iter().take(6) {

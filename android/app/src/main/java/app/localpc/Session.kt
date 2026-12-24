@@ -279,9 +279,9 @@ class Session(context: Context) {
         listening.value = ""
     }
 
-    fun send(text: String, images: List<String>, files: List<String>, sent: (Exception?) -> Unit) {
+    fun send(text: String, images: List<String>, files: List<String>, aimed: Boolean = false, sent: (Exception?) -> Unit) {
         val (chat, project) = state.value.run { chat to project }
-        begin(Order.Send(chat, project, text, images, files), sent) { done ->
+        begin(Order.Send(chat, project, text, images, files, aimed), sent) { done ->
             if (state.value.chat == chat && done.chat != chat) open(done.chat)
         }
     }
@@ -289,6 +289,8 @@ class Session(context: Context) {
     fun teach() = send(TEACH, emptyList(), emptyList()) {}
 
     fun resume() = begin(Order.Resume(state.value.chat))
+
+    fun aim(on: Boolean) = order(Order.Aim(state.value.chat, on))
 
     fun undo(task: String) {
         val chat = state.value.chat

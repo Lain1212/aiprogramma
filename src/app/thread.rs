@@ -1,5 +1,6 @@
 use super::{
     App,
+    goal::RESUME,
     steps::{ask, helpers},
     theme,
 };
@@ -43,6 +44,7 @@ impl Arrival {
 
 pub(super) enum Act {
     Retry,
+    Resume,
     Edit(usize),
     Thinking(bool),
     Decide(Decision),
@@ -113,6 +115,7 @@ impl App {
                 let id = hub.desk.current.id.clone();
                 hub.desk.retry(&id)
             }),
+            Some(Act::Resume) => hub.report(|hub| hub.desk.resume(&id)),
             Some(Act::Edit(index)) => hub.edit(index),
             Some(Act::Read(index)) => hub.read_message(index),
             Some(Act::Thinking(open)) => hub.desk.settings.show_thinking = open,
@@ -257,6 +260,13 @@ impl App {
                     && theme::quiet(ui, icon::ARROW_CLOCKWISE, "Ответить заново").clicked()
                 {
                     *act = Some(Act::Retry);
+                }
+                if last
+                    && hub.desk.agent.idle()
+                    && story::resumable(&hub.desk, &hub.desk.current)
+                    && theme::quiet(ui, format!("{}  Продолжить", icon::PLAY), RESUME).clicked()
+                {
+                    *act = Some(Act::Resume);
                 }
                 if hub.desk.settings.stats && message.took > 0. {
                     ui.add_space(6.);

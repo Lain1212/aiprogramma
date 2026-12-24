@@ -253,6 +253,8 @@ pub struct ChatMessage {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub amid: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub aimed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub spoken: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quick: bool,
@@ -287,6 +289,7 @@ impl ChatMessage {
             images: Vec::new(),
             added: false,
             amid: false,
+            aimed: false,
             spoken: false,
             quick: false,
             planned: None,
@@ -316,16 +319,27 @@ pub struct Window {
     pub cut: usize,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Will {
+    #[default]
+    Auto,
+    Full,
+    Off,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Goal {
     pub open: bool,
     pub missed: bool,
     pub spent: f32,
+    pub left: String,
+    pub will: Will,
 }
 
 impl Goal {
-    pub fn unmet(self) -> bool {
+    pub fn unmet(&self) -> bool {
         self.open || self.missed
     }
 }

@@ -272,7 +272,7 @@ fn interrupted_work_is_continued_from_the_sofa() {
     room.bench.act("plan", json!({"done":["начать"],"left":["посчитать"]}));
     let goal = |paused: bool| {
         let plan = json!([{"text":"начать","done":true},{"text":"посчитать","done":false}]);
-        json!({"text":"собери отчёт","plan":plan,"steps":0,"paused":paused})
+        json!({"text":"собери отчёт","plan":plan,"left":"","steps":0,"paused":paused})
     };
     room.during(|| {
         live.until(|line| line["chat"]["goal"] == goal(false));
@@ -285,7 +285,8 @@ fn interrupted_work_is_continued_from_the_sofa() {
 
     room.during(|| {
         remote.order(json!({"do":"stop","chat":id}));
-        live.until(|line| line["chat"]["goal"] == goal(true));
+        let line = live.until(|line| line["chat"]["goal"] == goal(true));
+        assert_eq!(line["chat"]["resumable"], false, "для цели есть карточка");
     });
     room.bench.out.send(Event::Done(Err(Failure::Stopped)));
     room.during(|| {
@@ -298,6 +299,21 @@ fn interrupted_work_is_continued_from_the_sofa() {
     room.during(|| {
         live.until(|line| line["chat"]["doing"]["busy"] == false && line["chat"]["goal"].is_null());
         assert_eq!(remote.post("/order", &resume).0, 400, "продолжать нечего");
+    });
+}
+
+#[test]
+fn a_goal_is_set_and_dropped_from_the_sofa() {
+    let (mut room, remote) = Room::paired();
+    room.bench.desk.settings.mode = Mode::Auto;
+    room.during(|| {
+        let id = remote.order(json!({"do":"send","text":"что в папке?","aimed":true}))["chat"].as_str().unwrap().to_owned();
+        let mut live = remote.live(&id);
+        live.until(|line| line["chat"]["goal"]["text"] == "что в папке?");
+        remote.order(json!({"do":"aim","chat":id,"on":false}));
+        live.until(|line| line["chat"]["doing"]["busy"] == true && line["chat"]["goal"].is_null());
+        remote.order(json!({"do":"aim","chat":id,"on":true}));
+        live.until(|line| !line["chat"]["goal"].is_null());
     });
 }
 

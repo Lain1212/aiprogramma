@@ -3,27 +3,39 @@ use crate::{
     desk::story::{self, Goal},
     hub::Hub,
 };
-use egui::{Margin, RichText, Ui, WidgetText};
+use egui::{Align, Layout, Margin, RichText, Ui, WidgetText};
 use egui_phosphor::regular as icon;
+
+pub(super) const RESUME: &str = "Помощник продолжит с того места, где остановился";
 
 impl App {
     pub(super) fn goal(&mut self, hub: &mut Hub, ui: &mut Ui) {
         let Some(goal) = story::goal(&hub.desk, &hub.desk.current) else { return };
         let id = hub.desk.current.id.clone();
-        let mut resume = false;
+        let (mut resume, mut drop) = (false, false);
         theme::card().inner_margin(Margin::symmetric(14, 8)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.push_id(&id, |ui| shown(ui, &goal));
-            if goal.paused {
-                ui.horizontal(|ui| {
-                    let hint = "Помощник продолжит с того места, где остановился";
-                    resume = theme::second(ui, "Продолжить").on_hover_text(hint).clicked();
-                    theme::caption(ui, theme::weak("Цель пока не достигнута"));
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                let hint = if goal.paused { "Убрать, продолжать не нужно" } else { "Закончить без проверки в конце" };
+                drop = theme::quiet(ui, icon::X, hint).clicked();
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    ui.push_id(&id, |ui| shown(ui, &goal));
+                    ui.horizontal(|ui| {
+                        if goal.paused {
+                            resume = theme::second(ui, "Продолжить").on_hover_text(RESUME).clicked();
+                        }
+                        if let Some(rest) = goal.rest() {
+                            ui.add(egui::Label::new(theme::weak(rest)).truncate());
+                        }
+                    });
                 });
-            }
+            });
         });
         if resume {
             hub.report(|hub| hub.desk.resume(&id));
+        }
+        if drop {
+            hub.report(|hub| hub.desk.aim(&id, false));
         }
     }
 }

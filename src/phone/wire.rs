@@ -211,12 +211,14 @@ wire! {
         pinned: bool,
         doing: Doing,
         goal: Option<Goal>,
+        resumable: bool,
         offers: Vec<Offer>,
     }
 
     struct Goal {
         text: String,
         plan: Vec<Point>,
+        left: String,
         steps: usize,
         paused: bool,
     }
@@ -302,11 +304,13 @@ wire! {
             text: String,
             images: Vec<String>,
             files: Vec<String>,
+            aimed: bool,
         },
         Edit { chat: String, index: usize, text: String },
         Retry { chat: String },
         Stop { chat: String },
         Resume { chat: String },
+        Aim { chat: String, on: bool },
         Undo { chat: String, task: String },
         Decide { question: u64, answer: Verdict },
         Rename { chat: String, title: String },

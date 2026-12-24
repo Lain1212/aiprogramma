@@ -58,6 +58,7 @@ pub fn thoughts(message: &ChatMessage, busy: bool) -> String {
 pub struct Goal {
     pub text: String,
     pub points: Vec<(String, bool)>,
+    pub left: String,
     pub steps: usize,
     pub seconds: f32,
     pub paused: bool,
@@ -71,25 +72,39 @@ impl Goal {
         let time = (self.seconds > 0.).then(|| duration(self.seconds));
         plan.into_iter().chain(steps).chain(time).collect::<Vec<_>>().join(" · ")
     }
+
+    pub fn rest(&self) -> Option<String> {
+        let left = Some(&self.left).filter(|left| !left.is_empty());
+        match (left, self.paused) {
+            (Some(left), true) => Some(format!("Осталось: {left}")),
+            (Some(left), false) => Some(format!("Доделываю: {left}")),
+            (None, true) => Some("Не закончено".into()),
+            (None, false) => None,
+        }
+    }
 }
 
 pub fn goal(desk: &Desk, chat: &ChatThread) -> Option<Goal> {
     let paused = desk.interrupted(&chat.id);
-    let plan = recap::plan(&chat.messages);
-    let steps = recap::acts(&chat.messages);
-    let busy = desk.working_on(&chat.id) && (steps > 0 || plan.is_some());
-    if !paused && !busy {
+    let unread = chat.messages.iter().rev().take(2).any(|message| message.amid);
+    let shown = (paused || desk.working_on(&chat.id)) && !unread;
+    if !shown || !recap::sought(&chat.goal, &chat.messages) {
         return None;
     }
-    let plan = plan.unwrap_or_default();
+    let plan = recap::plan(&chat.messages).unwrap_or_default();
     let done = plan.done.into_iter().map(|point| (point, true));
     Some(Goal {
         text: context::asks(&chat.messages, 300),
         points: done.chain(plan.left.into_iter().map(|point| (point, false))).collect(),
-        steps,
+        left: chat.goal.left.clone(),
+        steps: recap::acts(&chat.messages),
         seconds: if paused { chat.goal.spent } else { desk.agent.worked() },
         paused,
     })
+}
+
+pub fn resumable(desk: &Desk, chat: &ChatThread) -> bool {
+    desk.interrupted(&chat.id) && recap::acts(&chat.messages) > 0 && goal(desk, chat).is_none()
 }
 
 pub fn activity(desk: &Desk) -> Option<String> {

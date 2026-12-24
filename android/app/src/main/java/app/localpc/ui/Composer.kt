@@ -65,6 +65,8 @@ import app.localpc.Draft
 import app.localpc.Session
 import app.localpc.View
 import app.localpc.data.Ears
+import app.localpc.data.Mode
+import app.localpc.data.aims
 import app.localpc.data.modern
 import kotlinx.coroutines.launch
 
@@ -79,6 +81,7 @@ fun Composer(session: Session, view: View, draft: Draft, focus: FocusRequester, 
     var sheet by rememberSaveable { mutableStateOf("") }
     val busy = view.thread?.head?.doing?.busy == true
     val modern = view.home?.modern != false
+    val aims = view.home?.run { aims && mode != Mode.Chat } == true
 
     fun record() {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -137,6 +140,13 @@ fun Composer(session: Session, view: View, draft: Draft, focus: FocusRequester, 
             Row(Modifier.padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Изменить сообщение. Ответ после него пропадёт", Modifier.weight(1f), style = Type.small, color = shades.weak)
                 Touch(Icons.X, "Не менять", size = 17.dp, tint = shades.weak) { draft.clear() }
+            }
+        }
+        AnimatedVisibility(draft.aimed) {
+            Row(Modifier.padding(start = 10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                Glyph(Icons.Target, 17.dp, shades.accent)
+                Text("Доведу до конца", Modifier.weight(1f), style = Type.small, color = shades.weak)
+                Touch(Icons.X, "Не доводить", size = 17.dp, tint = shades.weak) { draft.aimed = false }
             }
         }
         AnimatedVisibility(draft.cargo.isNotEmpty()) { Luggage(draft, modern) }
@@ -228,6 +238,12 @@ fun Composer(session: Session, view: View, draft: Draft, focus: FocusRequester, 
                     Tile("Экран ПК", Icons.Monitor, Modifier.weight(1f)) {
                         close()
                         screen()
+                    }
+                }
+                if (aims) {
+                    Tile("Довести до конца", Icons.Target, Modifier.fillMaxWidth()) {
+                        close()
+                        if (busy) session.aim(true) else draft.aimed = true
                     }
                 }
                 if (!modern) {

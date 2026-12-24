@@ -65,7 +65,7 @@ class WireTest {
             """{"chat":{"id":"a","goal":{"text":"Собери отчёт","plan":[{"text":"начать","done":true},{"text":"посчитать"}],
                "steps":3,"paused":true},"offers":[{"after":2,"task":"9","files":1,"done":false,"note":"","teach":true}]}}""",
         )
-        assertEquals(Goal("Собери отчёт", listOf(Point("начать", true), Point("посчитать")), 3, true), news.chat?.goal)
+        assertEquals(Goal("Собери отчёт", listOf(Point("начать", true), Point("посчитать")), steps = 3, paused = true), news.chat?.goal)
         assertEquals(listOf(Offer(2, "9", 1, teach = true)), news.chat?.offers)
         val old = wire.decodeFromString<News>("""{"chat":{"id":"a","title":"Чай","doing":{"busy":false}},"from":0,"items":[]}""")
         assertNull(old.chat?.goal)
@@ -75,9 +75,9 @@ class WireTest {
     @Test
     fun progressIsShort() {
         val plan = listOf(Point("начать", true), Point("посчитать"))
-        assertEquals("1 из 2 · Шагов: 14", progress(Goal("", plan, 14)))
+        assertEquals("1 из 2 · Шагов: 14", progress(Goal("", plan, steps = 14)))
         assertEquals("Шагов: 3", progress(Goal("", steps = 3)))
-        assertEquals("Не закончена · 1 из 2", progress(Goal("", plan, 14, true)))
+        assertEquals("Не закончена · 1 из 2", progress(Goal("", plan, steps = 14, paused = true)))
         assertEquals("Не закончена · Шагов: 3", progress(Goal("", steps = 3, paused = true)))
         assertEquals("Не закончена", progress(Goal(paused = true)))
     }
@@ -91,7 +91,8 @@ class WireTest {
         assertEquals("""{"do":"stay"}""", text(Order.Stay))
         assertEquals("""{"do":"resume","chat":"a"}""", text(Order.Resume("a")))
         assertEquals("""{"do":"undo","chat":"a","task":"5"}""", text(Order.Undo("a", "5")))
-        assertEquals("""{"do":"send","chat":"","project":"","text":"а","images":[],"files":["1"]}""", text(Order.Send(text = "а", files = listOf("1"))))
+        assertEquals("""{"do":"send","chat":"","project":"","text":"а","images":[],"files":["1"],"aimed":false}""", text(Order.Send(text = "а", files = listOf("1"))))
+        assertEquals("""{"do":"aim","chat":"a","on":true}""", text(Order.Aim("a", true)))
     }
 
     @Test

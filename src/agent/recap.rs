@@ -1,5 +1,5 @@
 use super::{context::task, kinds};
-use crate::storage::{Aside, ChatMessage, Outcome, Role, Window};
+use crate::storage::{Aside, ChatMessage, Goal, Outcome, Role, Will, Window};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
@@ -61,12 +61,25 @@ fn work(messages: &[ChatMessage]) -> &[ChatMessage] {
 }
 
 fn last_plan(messages: &[ChatMessage]) -> Option<Plan> {
+    let written = |id: &str| {
+        let results = messages.iter().filter_map(|m| m.tool.as_ref());
+        results.filter(|tool| tool.call_id == id).any(|tool| tool.outcome == Outcome::Ok)
+    };
     let calls = messages.iter().rev().flat_map(|m| m.calls.iter().rev());
-    calls.filter(|call| call.name == kinds::PLAN).find_map(|call| Plan::read(&call.arguments).ok())
+    let mut plans = calls.filter(|call| call.name == kinds::PLAN && written(&call.id));
+    plans.find_map(|call| Plan::read(&call.arguments).ok())
 }
 
 pub fn plan(messages: &[ChatMessage]) -> Option<Plan> {
     last_plan(work(messages))
+}
+
+pub fn sought(goal: &Goal, messages: &[ChatMessage]) -> bool {
+    match goal.will {
+        Will::Full => true,
+        Will::Off => false,
+        Will::Auto => !goal.left.is_empty() || plan(messages).is_some(),
+    }
 }
 
 pub fn acts(messages: &[ChatMessage]) -> usize {
@@ -196,10 +209,28 @@ mod tests {
         let user = || ChatMessage::new(Role::User, "Сделай");
         let mut messages = vec![user(), plan_call("старое"), user()];
         assert_eq!(plan(&messages), None);
-        messages.extend([plan_call("первое"), act("План: сделано 0 из 1", Outcome::Ok, "")]);
-        messages.extend([plan_call("второе"), act("План: сделано 0 из 1", Outcome::Ok, "")]);
+        let written = |id: &str, outcome: Outcome| {
+            let mut message = act("План: сделано 0 из 1", outcome, "");
+            message.tool.as_mut().unwrap().call_id = id.into();
+            message
+        };
+        messages.extend([plan_call("первое"), written("первое", Outcome::Ok)]);
+        messages.extend([plan_call("второе"), written("второе", Outcome::Ok)]);
         messages.push(act("Читаю", Outcome::Ok, ""));
         assert_eq!(plan(&messages).unwrap().left, ["второе"]);
         assert_eq!(acts(&messages), 1);
+        messages.extend([plan_call("третье"), written("третье", Outcome::Denied), plan_call("четвёртое")]);
+        assert_eq!(plan(&messages).unwrap().left, ["второе"], "план записан, только если вызов выполнен");
+    }
+
+    #[test]
+    fn a_goal_is_a_plan_or_work_left_or_the_users_wish() {
+        let mut messages = vec![ChatMessage::new(Role::User, "Какая погода?")];
+        messages.extend((0..9).map(|_| act("Ищу", Outcome::Ok, "")));
+        let goal = |will: Will, left: &str| Goal { will, left: left.into(), ..Goal::default() };
+        assert!(!sought(&goal(Will::Auto, ""), &messages), "обычные действия целью не становятся");
+        assert!(sought(&goal(Will::Auto, "проверить 8 файлов"), &messages));
+        assert!(sought(&goal(Will::Full, ""), &messages[..1]));
+        assert!(!sought(&goal(Will::Off, "проверить 8 файлов"), &messages));
     }
 }

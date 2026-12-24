@@ -70,6 +70,8 @@ fun weigh(bytes: Long): String {
 
 val Home.modern: Boolean get() = compareVersions(version, "0.5") >= 0
 
+val Home.aims: Boolean get() = compareVersions(version, "0.6") >= 0
+
 internal fun compareVersions(a: String, b: String): Int {
     if (a.isEmpty()) return 0
     val (left, right) = listOf(a, b).map { text -> text.split('.').take(2).map { it.toIntOrNull() ?: 0 } }

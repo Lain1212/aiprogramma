@@ -61,6 +61,8 @@ class Draft(
 
     var calling by mutableStateOf(false)
 
+    var aimed by mutableStateOf(false)
+
     val empty get() = text.text.isBlank() && cargo.isEmpty()
 
     fun write(words: String) = text.setTextAndPlaceCursorAtEnd(words)
@@ -83,6 +85,7 @@ class Draft(
         editing = null
         whole = false
         shared = false
+        aimed = false
     }
 
     fun welcome(gift: Shared) {
@@ -201,12 +204,13 @@ class Draft(
         val gone = cargo.toList()
         val there = gone.mapNotNull { it.trip as? Trip.There }
         val words = text.text.toString()
-        session.send(words.trim(), there.mapNotNull { it.image }, there.mapNotNull { it.file }) { trouble ->
+        session.send(words.trim(), there.mapNotNull { it.image }, there.mapNotNull { it.file }, aimed) { trouble ->
             if (trouble == null) {
                 cargo.removeAll(gone)
                 if (text.text.toString() == words) text.clearText()
                 shared = false
                 whole = false
+                aimed = false
             } else if (trouble is Refused && session.view.value.home?.chats?.any { it.busy } != true) {
                 gone.forEach { it.trip = Trip.Waiting }
             }

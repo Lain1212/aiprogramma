@@ -283,6 +283,47 @@ fn interrupted_work_can_be_continued() {
 }
 
 #[test]
+fn a_simple_question_is_not_a_goal() {
+    let mut b = Bench::new();
+    let id = b.desk.start("", user("что в папке?")).unwrap();
+    b.act("list_files", json!({"path":"."}));
+    let shown = |b: &Bench| story::goal(&b.desk, b.desk.chat(&id).unwrap());
+    let resumable = |b: &Bench| story::resumable(&b.desk, b.desk.chat(&id).unwrap());
+    assert!(shown(&b).is_none() && !resumable(&b));
+    b.desk.stop("Остановлено");
+    b.out.send(Event::Done(Err(Failure::Stopped)));
+    b.desk.tick().unwrap();
+    assert!(shown(&b).is_none() && resumable(&b));
+    b.desk.send(&id, user("а в загрузках?")).unwrap();
+    assert!(!b.heard().contains("wants"), "лишнего вопроса модели нет");
+}
+
+#[test]
+fn a_goal_is_set_and_dropped_by_the_user() {
+    let mut b = Bench::new();
+    b.desk.settings.mode = Mode::Auto;
+    let mut message = user("что в папке?");
+    message.aimed = true;
+    let id = b.desk.start("", message).unwrap();
+    let shown = |b: &Bench| story::goal(&b.desk, b.desk.chat(&id).unwrap());
+    assert!(shown(&b).is_some_and(|goal| goal.rest().is_none()));
+    b.act("list_files", json!({"path":"."}));
+    b.reply("Папка пустая");
+    b.reply("{\"left\":\"посмотреть загрузки\",\"verdict\":\"more\"}");
+    assert_eq!(shown(&b).unwrap().rest().unwrap(), "Доделываю: посмотреть загрузки");
+    b.desk.stop("Остановлено");
+    b.out.send(Event::Done(Err(Failure::Stopped)));
+    b.desk.tick().unwrap();
+    assert_eq!(shown(&b).unwrap().rest().unwrap(), "Осталось: посмотреть загрузки");
+    b.desk.aim(&id, false).unwrap();
+    assert!(shown(&b).is_none() && !b.desk.interrupted(&id));
+
+    b.desk.send(&id, user("спасибо")).unwrap();
+    b.reply("Пожалуйста");
+    assert!(b.desk.agent.idle() && shown(&b).is_none(), "следующая просьба снова обычная");
+}
+
+#[test]
 fn words_after_a_stop_go_on_with_the_same_task() {
     let mut b = Bench::new();
     let id = b.desk.start("", user("создай папку")).unwrap();

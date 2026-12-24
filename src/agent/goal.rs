@@ -1,14 +1,14 @@
 use super::{
     Agent, Env, State, Turn, again, context,
     policy::Places,
-    recap::{acts, failures, line, plan},
+    recap::{acts, failures, line, plan, sought},
     strangers,
 };
 use crate::{
     chat::{Delta, Failure, Reply},
     pointer,
     runtime::Ready,
-    storage::{Aside, ChatMessage, ChatThread, Outcome, Planned, Role, ToolResult, Window},
+    storage::{Aside, ChatMessage, ChatThread, Goal, Outcome, Planned, Role, ToolResult, Will, Window},
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -161,8 +161,8 @@ impl Agent {
         if let Some(ask) = chat.messages.last_mut().filter(|_| fresh) {
             ask.hint.clear();
             ask.amid = false;
-            chat.goal.spent = 0.;
-            chat.goal.missed = false;
+            let will = if ask.aimed { Will::Full } else { Will::Auto };
+            chat.goal = Goal { will, ..Goal::default() };
         }
         chat.goal.open = true;
         self.turn.way.before = chat.goal.spent;
@@ -171,7 +171,10 @@ impl Agent {
 
     pub(super) fn wonders(&self, chat: &ChatThread, env: &Env) -> bool {
         let Some((last, before)) = chat.messages.split_last() else { return false };
-        last.amid && (acts(before) > 0 || plan(before).is_some()) && super::called(env.skills, &last.content).is_none()
+        let done = acts(before);
+        let begun = done > 0 || plan(before).is_some();
+        let serious = done >= LONG || chat.goal.missed || sought(&chat.goal, before);
+        last.amid && begun && serious && super::called(env.skills, &last.content).is_none()
     }
 
     pub(super) fn wonder(&mut self, chat: &mut ChatThread, env: &Env) {
@@ -189,6 +192,9 @@ impl Agent {
         }
         mend(chat);
         message.added = true;
+        if message.aimed {
+            chat.goal.will = Will::Full;
+        }
         chat.push(message);
         (self.turn.way.before, self.turn.way.mark) = (chat.goal.spent, chat.messages.len());
         self.generate(chat, env);
@@ -295,8 +301,11 @@ impl Agent {
     }
 
     pub(super) fn doubts(&self, chat: &ChatThread) -> bool {
-        if self.turn.last || self.addition.is_some() {
+        if self.turn.last || self.addition.is_some() || chat.goal.will == Will::Off {
             return false;
+        }
+        if chat.goal.will == Will::Full {
+            return true;
         }
         match plan(&chat.messages) {
             Some(plan) if !plan.left.is_empty() => true,
@@ -439,11 +448,16 @@ impl Agent {
     fn judge(&mut self, chat: &mut ChatThread, env: &Env, at: usize, said: &Value) {
         let left = line(said["left"].as_str().unwrap_or_default(), 200);
         let left = left.trim_end_matches('.');
+        if chat.goal.will == Will::Off {
+            return self.finish(chat, None);
+        }
         let way = &mut self.turn.way;
         if said["verdict"] != "more" || left.is_empty() {
             way.missed = said["verdict"] == "user" && !left.is_empty();
+            chat.goal.left = if way.missed { left.into() } else { String::new() };
             return self.finish(chat, None);
         }
+        chat.goal.left = left.into();
         way.haste += 1;
         let again = std::mem::replace(&mut way.owed, true) || way.haste > HASTE;
         let answer = &mut chat.messages[at];

@@ -35,6 +35,7 @@ import app.localpc.data.Item.User
 import app.localpc.data.Item.Work
 import app.localpc.data.Look
 import app.localpc.data.Mark
+import app.localpc.data.Mode
 import app.localpc.data.Model
 import app.localpc.data.Offer
 import app.localpc.data.Outcome
@@ -424,7 +425,7 @@ class ScreensTest {
             Point("Сделать общий итог"),
             Point("Положить отчёт на рабочий стол"),
         ),
-        14,
+        steps = 14,
     )
 
     @Test
@@ -454,10 +455,28 @@ class ScreensTest {
     @Test
     fun goalWaits() = shot(
         "28-goal-waits",
-        view(report[0], look = Look.Dark).with(goal.copy(plan = emptyList(), paused = true)).copy(home = home),
+        view(report[0], look = Look.Dark).with(goal.copy(plan = emptyList(), left = "сложить продажи за 30 и 31 декабря", paused = true)).copy(home = home),
     ) {
         seen("Не закончена · Шагов: 14")
+        seen("Осталось: сложить продажи за 30 и 31 декабря")
         compose.onNodeWithText("Продолжить").assertIsNotEnabled()
+    }
+
+    @Test
+    fun aimed() = shot("33-aimed", view(*talk).copy(home = powered(Power.Ready).copy(mode = Mode.Auto))) {
+        tap("Добавить фото или файл")
+        tap("Довести до конца")
+        seen("Доведу до конца")
+        tap("Не доводить")
+        compose.onNodeWithText("Доведу до конца").assertDoesNotExist()
+    }
+
+    @Test
+    fun resumable() = shot(
+        "34-resumable",
+        view(*report).copy(home = powered(Power.Ready)).run { copy(thread = thread?.run { copy(head = head.copy(resumable = true)) }) },
+    ) {
+        compose.onNodeWithText("Продолжить").assertIsEnabled()
     }
 
     private val offer = Offer(1, "9", 3, note = "Команды и действия в окнах и на сайтах отменить нельзя", teach = true)

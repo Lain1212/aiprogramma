@@ -52,6 +52,7 @@ pub struct Draft {
     pub text: String,
     pub images: Vec<String>,
     pub editing: Option<Editing>,
+    pub aimed: bool,
 }
 
 pub struct Editing {
@@ -406,6 +407,7 @@ impl Hub {
         let mut message = ChatMessage::new(Role::User, text);
         message.spoken = spoken;
         message.images = std::mem::take(&mut self.draft.images);
+        message.aimed = std::mem::take(&mut self.draft.aimed);
         let id = self.desk.current.id.clone();
         let result = match self.draft.editing.take() {
             Some(editing) => self.desk.rewrite(&id, editing.index, message),
@@ -413,6 +415,15 @@ impl Hub {
         };
         self.report(|_| result);
         if busy { Sent::Added } else { Sent::Begun }
+    }
+
+    pub fn aim(&mut self) {
+        if self.desk.working_here() {
+            let id = self.desk.current.id.clone();
+            self.report(|hub| hub.desk.aim(&id, true));
+        } else {
+            self.draft.aimed = !self.draft.aimed;
+        }
     }
 
     pub fn unqueue(&mut self) {

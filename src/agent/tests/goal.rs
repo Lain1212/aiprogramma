@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     chat::Finish,
-    storage::{Aside, ToolResult, Window},
+    storage::{Aside, ToolResult, Will, Window},
 };
 
 impl Bench {
@@ -112,6 +112,35 @@ fn the_question_about_the_goal_shows_the_last_thing_read() {
     let fields = question["response_format"]["json_schema"]["schema"]["properties"].to_string();
     let order = ["leads", "opened", "needed", "left", "verdict"].map(|name| fields.find(&format!("\"{name}\"")).unwrap());
     assert!(order.is_sorted(), "сначала цитата, потом решение: {fields}");
+}
+
+#[test]
+fn the_user_decides_whether_to_check() {
+    for will in [Will::Full, Will::Off] {
+        let mut b = Bench::new(Mode::Auto);
+        b.say("Создай файлы");
+        b.chat.goal.will = will;
+        let files = if will == Will::Full { 1 } else { 8 };
+        for i in 0..files {
+            b.write(i);
+        }
+        b.reply("Готово");
+        assert_eq!(b.quiet(), will == Will::Off);
+    }
+}
+
+#[test]
+fn a_check_the_user_has_dropped_changes_nothing() {
+    let mut b = Bench::new(Mode::Auto);
+    b.say("Создай файлы");
+    for i in 0..6 {
+        b.write(i);
+    }
+    b.reply("Готово");
+    assert!(asks(&(b.asked)().unwrap(), "verdict"));
+    b.chat.goal.will = Will::Off;
+    b.reply(&json!({"left":"ещё файл","verdict":"more"}).to_string());
+    assert!(b.quiet() && b.notice().is_empty() && !b.chat.goal.open);
 }
 
 #[test]

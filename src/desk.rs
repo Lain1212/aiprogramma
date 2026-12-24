@@ -10,7 +10,7 @@ use crate::{
     paths,
     plugins::{Plugin, Skill, own},
     projector,
-    storage::{AppSettings, AppStore, ChatMessage, ChatThread, Planned, Project, Role},
+    storage::{AppSettings, AppStore, ChatMessage, ChatThread, Mode, Planned, Project, Role, Will},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -190,9 +190,18 @@ impl Desk {
 
     pub fn send(&mut self, id: &str, mut message: ChatMessage) -> Result<()> {
         ensure!(!message.content.is_empty() || !message.images.is_empty(), "Пустое сообщение");
+        message.aimed &= self.settings.mode != Mode::Chat;
         if self.working_on(id) {
-            let ChatMessage { content, images, .. } = message;
-            self.with_agent(|a, chat, env| a.add(chat, env, &content, images));
+            let ChatMessage { content, images, aimed, .. } = message;
+            self.with_agent(|a, chat, env| {
+                if aimed {
+                    chat.goal.will = Will::Full;
+                }
+                a.add(chat, env, &content, images);
+                if let Some(waiting) = &mut a.addition {
+                    waiting.aimed |= aimed;
+                }
+            });
             self.reshaped = true;
             self.touch();
             return Ok(());
@@ -218,6 +227,7 @@ impl Desk {
         let mut images = std::mem::take(&mut old.images);
         images.append(&mut message.images);
         (message.images, message.added) = (images, old.added);
+        message.aimed |= old.aimed;
         if index == 0 {
             chat.title.clear();
         }
@@ -242,6 +252,17 @@ impl Desk {
         self.free()?;
         ensure!(self.interrupted(id), "Продолжать нечего");
         self.begin(id)
+    }
+
+    pub fn aim(&mut self, id: &str, on: bool) -> Result<()> {
+        let working = self.working_on(id);
+        self.reshaped = true;
+        self.change(id, |chat| {
+            chat.goal.will = if on { Will::Full } else { Will::Off };
+            if !on && !working {
+                (chat.goal.open, chat.goal.missed) = (false, false);
+            }
+        })
     }
 
     fn cut(&mut self, id: &str, len: usize) -> Result<()> {

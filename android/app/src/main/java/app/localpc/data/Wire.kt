@@ -187,6 +187,7 @@ data class Point(
 data class Goal(
     val text: String = "",
     val plan: List<Point> = emptyList(),
+    val left: String = "",
     val steps: Int = 0,
     val paused: Boolean = false,
 )
@@ -209,6 +210,7 @@ data class Head(
     val pinned: Boolean = false,
     val doing: Doing = Doing(),
     val goal: Goal? = null,
+    val resumable: Boolean = false,
     val offers: List<Offer> = emptyList(),
 )
 
@@ -377,6 +379,7 @@ sealed interface Order {
         val text: String = "",
         val images: List<String> = emptyList(),
         val files: List<String> = emptyList(),
+        val aimed: Boolean = false,
     ) : Order
 
     @SerialName("edit")
@@ -403,6 +406,13 @@ sealed interface Order {
     @Serializable
     data class Resume(
         val chat: String = "",
+    ) : Order
+
+    @SerialName("aim")
+    @Serializable
+    data class Aim(
+        val chat: String = "",
+        val on: Boolean = false,
     ) : Order
 
     @SerialName("undo")

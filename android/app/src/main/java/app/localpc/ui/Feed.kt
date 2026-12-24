@@ -51,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
@@ -60,6 +61,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -117,7 +119,9 @@ fun Feed(thread: Thread, hands: Hands, free: Boolean, modifier: Modifier = Modif
                     for (offer in thread.head.offers) if (offer.after == index) Offered(offer, hands.session, free)
                 }
             }
-            item("doing") { Now(doing, hands.session) }
+            item("doing") {
+                if (thread.head.resumable) Onward(free, hands.session::resume) else Now(doing, hands.session)
+            }
         }
         AnimatedVisibility(
             !follow && list.canScrollForward,
@@ -229,6 +233,18 @@ private fun Reply(item: Answer, session: Session) {
         }
     }
 }
+
+@Composable
+internal fun Onward(free: Boolean, resume: () -> Unit) = Text(
+    "Продолжить",
+    Modifier
+        .clip(CircleShape)
+        .clickable(enabled = free, role = Role.Button, onClick = resume)
+        .alpha(if (free) 1f else .5f)
+        .padding(horizontal = 10.dp, vertical = 10.dp),
+    style = Type.label,
+    color = shades.accent,
+)
 
 @Composable
 internal fun Caret(open: Boolean) {

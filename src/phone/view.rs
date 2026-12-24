@@ -143,9 +143,9 @@ fn doing(desk: &Desk, chat: &ChatThread) -> Doing {
 }
 
 fn goal(desk: &Desk, chat: &ChatThread) -> Option<Goal> {
-    let story::Goal { text, points, steps, paused, .. } = story::goal(desk, chat)?;
+    let story::Goal { text, points, left, steps, paused, .. } = story::goal(desk, chat)?;
     let plan = points.into_iter().map(|(text, done)| Point { text, done }).collect();
-    Some(Goal { text: clip(&text, LONGEST), plan, steps, paused })
+    Some(Goal { text: clip(&text, LONGEST), plan, left, steps, paused })
 }
 
 #[derive(Clone, Default)]
@@ -166,6 +166,7 @@ impl Thread {
             pinned: chat.pinned,
             doing: doing(desk, chat),
             goal: goal(desk, chat),
+            resumable: story::resumable(desk, chat),
             offers: Vec::new(),
         };
         let mut next = Self::default();

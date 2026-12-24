@@ -32,13 +32,14 @@ fn mention(text: &str, files: &[PathBuf]) -> String {
 pub fn carry_out(desk: &mut Desk, inbox: &mut Inbox, order: Order) -> Result<Done> {
     let mut done = Done::default();
     match order {
-        Order::Send { chat, project, text, images, files } => {
+        Order::Send { chat, project, text, images, files, aimed } => {
             ensure!(files.len() <= FILES, "Не больше {FILES} файлов в сообщении");
             for name in &images {
                 let path = desk.store.image_path(name);
                 ensure!(path.is_some_and(|path| path.is_file()), "Картинка не дошла, отправьте ещё раз");
             }
-            let message = message(mention(&text, &inbox.land(&files)?), images)?;
+            let mut message = message(mention(&text, &inbox.land(&files)?), images)?;
+            message.aimed = aimed;
             done.chat = if chat.is_empty() {
                 desk.start(&project, message)?
             } else {
@@ -62,6 +63,7 @@ pub fn carry_out(desk: &mut Desk, inbox: &mut Inbox, order: Order) -> Result<Don
             }
         }
         Order::Resume { chat } => desk.resume(&chat)?,
+        Order::Aim { chat, on } => desk.aim(&chat, on)?,
         Order::Undo { chat, task } => desk.undo(&chat, &task)?,
         Order::Decide { question, answer } => {
             let asked = desk.asking().context("Помощник уже ни о чём не спрашивает")?;
