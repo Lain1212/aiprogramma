@@ -210,13 +210,17 @@ impl Agenda {
         }
     }
 
+    pub fn same(&self, order: &Order, from: &str) -> Option<&Plan> {
+        self.plans.iter().find(|plan| plan.on && plan.from == from && plan.order.repeats(order))
+    }
+
     pub fn add(&mut self, order: Order, from: &str, free: bool, now: DateTime<Local>) -> Result<String> {
         ensure!(self.plans.len() < MOST, "В расписании уже {MOST} дел. Сначала убери лишние");
         ensure!(
             order.when != When::Loaded || self.loading,
             "Приложение сейчас ничего не скачивает. Если загрузка идёт в другой программе, запиши в schedule проверку: when — «раз в 5 минут, пока не случится», what — как это узнать"
         );
-        if let Some(same) = self.plans.iter().find(|plan| plan.on && plan.from == from && plan.order.repeats(&order)) {
+        if let Some(same) = self.same(&order, from) {
             return Ok(format!(
                 "Такое дело уже есть, номер {}: {}. Второй раз не записано. Если время нужно другое, сначала убери прежнее через plans",
                 same.id,

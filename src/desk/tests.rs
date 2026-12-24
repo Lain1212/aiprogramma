@@ -335,7 +335,7 @@ fn words_after_a_stop_go_on_with_the_same_task() {
     let heard = b.heard();
     assert!(heard.contains("создай папку") && heard.contains("продолжай"), "{heard}");
     b.reply("{\"wants\":\"продолжить\",\"same\":true}");
-    assert!(b.desk.working_on(&id) && b.heard().contains("Пользователь дописал"));
+    assert!(b.desk.working_on(&id) && b.heard().contains("Пользователь написал это, пока ты работал"));
     let goal = story::goal(&b.desk, b.desk.chat(&id).unwrap()).unwrap();
     assert_eq!((goal.text.as_str(), goal.points.len()), ("создай папку / продолжай", 1));
 }

@@ -209,8 +209,9 @@ impl Agent {
         if let Tool::Schedule(step) = &tool {
             self.state = State::Working(tool.title());
             let free = env.settings.mode == Mode::Auto || self.turn.granted;
+            let vain = matches!(step, Step::Add(order) if self.agenda.same(order, &chat.id).is_some());
             let output = match self.agenda.work(step, &chat.id, free, chrono::Local::now()) {
-                Ok(text) => Output { settled: *step != Step::List, ..Output::text(text) },
+                Ok(text) => Output { settled: *step != Step::List, vain, ..Output::text(text) },
                 Err(e) => Output { failed: true, ..Output::text(format!("{e:#}")) },
             };
             return self.completed(chat, env, output);
@@ -488,7 +489,7 @@ impl Agent {
         let changed = match nature {
             Nature::Looks | Nature::Checks => output.changed,
             Nature::Inputs => self.turn.smooth,
-            Nature::Changes => !foreign::reads(&call, &self.offer, &self.servers),
+            Nature::Changes => !output.vain && !foreign::reads(&call, &self.offer, &self.servers),
         };
         if acted && (changed || call.name == "run_command") {
             self.turn.guard.moved_on();
