@@ -181,7 +181,13 @@ fn a_correction_while_the_models_change_places() {
 #[test]
 fn only_a_model_with_a_fast_partner_is_told_to_hand_over() {
     let mut b = Bench::new(Mode::Ask);
-    let told = |b: &mut Bench| instructions(&b.with(|a, _, env| a.setup(env)), true, "").contains("лёгкая модель");
+    let told = |b: &mut Bench| {
+        let (setup, kit) = b.with(|a, _, env| (a.setup(env), a.kit(env)));
+        let known = instructions(&setup, true, "").contains("лёгкая модель");
+        let read = kit.iter().find(|tool| tool["function"]["name"] == "read_file").unwrap();
+        assert_eq!(read.to_string().contains("ask_helpers"), known);
+        known
+    };
     assert!(!told(&mut b));
     b.agent.scout.model = Some("m.gguf".into());
     assert!(told(&mut b));

@@ -70,8 +70,13 @@ impl Agent {
         }
     }
 
+    fn access(&self, env: &Env) -> Access {
+        let access = Access::of(env.settings);
+        Access { swift: access.helpers > 0 && self.scout.known(), ..access }
+    }
+
     pub(super) fn setup(&self, env: &Env) -> Setup {
-        Setup::of(env, &self.offer, self.scout.known())
+        Setup::of(env, &self.offer, self.access(env))
     }
 
     pub(super) fn warm(&mut self, env: &Env) {
@@ -90,7 +95,7 @@ impl Agent {
     }
 
     pub(super) fn kit(&self, env: &Env) -> Vec<Value> {
-        let mut tools = tools::schemas(&Access::of(env.settings), env.listed);
+        let mut tools = tools::schemas(&self.access(env), env.listed);
         if env.settings.mode != Mode::Chat {
             tools.extend(self.offer.schemas());
         }

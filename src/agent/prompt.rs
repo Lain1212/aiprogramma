@@ -26,14 +26,13 @@ pub(super) struct Setup {
     project: Option<(String, String)>,
     skills: Vec<(String, String)>,
     programs: Option<String>,
-    swift: bool,
 }
 
 impl Setup {
-    pub fn of(env: &Env, offer: &Offer, swift: bool) -> Self {
+    pub fn of(env: &Env, offer: &Offer, access: Access) -> Self {
         let settings = env.settings;
         Self {
-            access: Access::of(settings),
+            access,
             workspace: env.workspace().to_owned(),
             pictures: settings.picture_folder().to_owned(),
             tone: settings.tone,
@@ -41,7 +40,6 @@ impl Setup {
             project: env.project.map(|p| (p.name.clone(), p.wishes.trim().to_owned())),
             skills: env.listed.iter().map(|s| (s.name.clone(), s.about.clone())).collect(),
             programs: offer.told(),
-            swift,
         }
     }
 }
@@ -63,7 +61,7 @@ fn skills(list: &[(String, String)]) -> String {
 }
 
 pub(super) fn instructions(setup: &Setup, vision: bool, memory: &str) -> String {
-    let Access { mode, web, windows, browser, recall, helpers, .. } = setup.access;
+    let Access { mode, web, windows, browser, recall, helpers, swift, .. } = setup.access;
     let places = Places::new(&setup.workspace, &setup.pictures);
     let mut text = String::from(
         "Ты помощник, который живёт на компьютере пользователя. Отвечай на языке пользователя, \
@@ -96,7 +94,7 @@ pub(super) fn instructions(setup: &Setup, vision: bool, memory: &str) -> String 
         );
     }
     if helpers > 0 && (web || mode != Mode::Chat) {
-        text.push_str(if setup.swift {
+        text.push_str(if swift {
             "Искать и читать быстрее тебя умеет лёгкая модель, она работает через ask_helpers. Если \
              нужно просмотреть больше двух файлов или страниц, не читай их сам: раздай помощникам \
              и работай с их выводами. С простым вопросом и с любыми изменениями справляйся сам.\n"
@@ -127,12 +125,13 @@ pub(super) fn instructions(setup: &Setup, vision: bool, memory: &str) -> String 
              - Перед вызовом инструмента ничего не пиши: ни плана, ни пояснений. Имена и названия \
              переписывай из сообщения буква в букву.\n\
              - Если следующий шаг не зависит от результата прошлого, вызови несколько инструментов \
-             сразу в одном ответе{}.\n",
+             сразу в одном ответе{}.{}\n",
             places.workspace.display(),
             paths::home().display(),
             paths::desktop().display(),
             if windows { "open_app с name=блокнот и path" } else { "Start-Process notepad 'путь'" },
             if windows { ", например open_app, type_text и press_key" } else { "" },
+            if swift { " Но три файла и больше не читай сам: это одна ask_helpers." } else { "" },
         ));
         if let Some(programs) = &setup.programs {
             text.push_str(&format!("- {programs}\n"));

@@ -35,6 +35,7 @@ pub struct Access {
     pub phone: bool,
     pub recall: bool,
     pub helpers: usize,
+    pub swift: bool,
 }
 
 impl Access {
@@ -47,6 +48,7 @@ impl Access {
             phone: settings.phone,
             recall: settings.recall,
             helpers: settings.helpers,
+            swift: false,
         }
     }
 }
@@ -87,7 +89,11 @@ fn function(name: &str, about: &str, fields: Value, required: &[&str]) -> Value 
 }
 
 pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
-    let Access { mode, web, windows, browser, phone, recall, helpers } = *access;
+    let Access { mode, web, windows, browser, phone, recall, helpers, swift } = *access;
+    let shared = |about: &str, many: &str| match swift {
+        true => format!("{about}. {many} читай через {HELPERS}: так намного быстрее"),
+        false => about.to_owned(),
+    };
     let s = |about: &str| json!({"type":"string","description":about});
     let n = |about: &str| json!({"type":"integer","description":about});
     let b = |about: &str| json!({"type":"boolean","description":about});
@@ -159,7 +165,7 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
             ),
             function(
                 "open_page",
-                "Прочитать страницу сайта, если выдержек из поиска мало",
+                &shared("Прочитать страницу сайта, если выдержек из поиска мало", "Три страницы и больше"),
                 json!({"url":s("Адрес из поиска или от пользователя"),
                     "part":n("Номер части длинной страницы, по умолчанию 1")}),
                 &["url"],
@@ -169,8 +175,14 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
     if helpers > 0 && (web || mode != Mode::Chat) {
         all.push(function(
             HELPERS,
-            "Раздать части большой задачи помощникам. Каждый сам ищет и читает, потом возвращает \
-             короткий вывод. Они не видят переписку и ничего не меняют",
+            if swift {
+                "Поручить поиск и чтение быстрой модели. Все файлы и страницы, если их три или больше, \
+                 читай только так. Каждый помощник сам ищет и читает, потом возвращает короткий вывод. \
+                 Одному можно дать несколько файлов. Они не видят переписку и ничего не меняют"
+            } else {
+                "Раздать части большой задачи помощникам. Каждый сам ищет и читает, потом возвращает \
+                 короткий вывод. Они не видят переписку и ничего не меняют"
+            },
             json!({"tasks":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":helpers,
                 "description":"По одному полному заданию на помощника: что узнать, где и что вернуть"}}),
             &["tasks"],
@@ -203,7 +215,10 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
         ),
         function(
             "read_file",
-            "Прочитать текстовый файл или посмотреть картинку. Чтобы что-то в нём посчитать, вызови run_command",
+            &shared(
+                "Прочитать текстовый файл или посмотреть картинку. Чтобы что-то в нём посчитать, вызови run_command",
+                "Три файла и больше",
+            ),
             json!({"path":s("Путь"),"from_line":n("С какой строки"),"lines":n("Сколько строк")}),
             &["path"],
         ),
@@ -1089,7 +1104,7 @@ mod tests {
     }
 
     fn access(mode: Mode, web: bool) -> Access {
-        Access { mode, web, windows: true, browser: true, phone: true, recall: false, helpers: 3 }
+        Access { mode, web, windows: true, browser: true, phone: true, recall: false, helpers: 3, swift: false }
     }
 
     #[test]
@@ -1236,7 +1251,7 @@ mod tests {
         assert_eq!(last.risk(&Places::new("", "")), Risk::Free);
         assert!(play(json!({"query":""})).is_err());
         let offered = |web, windows, browser| {
-            let access = Access { mode: Mode::Ask, web, windows, browser, phone: false, recall: false, helpers: 0 };
+            let access = Access { web, windows, browser, ..access(Mode::Ask, web) };
             schemas(&access, &[]).iter().any(|tool| tool["function"]["name"] == "play_video")
         };
         assert!(offered(true, true, false) && offered(true, false, true));
