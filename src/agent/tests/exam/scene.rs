@@ -57,7 +57,7 @@ impl Scene {
     }
 
     pub fn speed(&self) -> f32 {
-        self.bench.agent.speed
+        self.bench.agent.gauge.speed
     }
 
     pub fn clear(&mut self) {
@@ -92,7 +92,7 @@ impl Scene {
         self.bench.settings.think = task.thinks;
         (task.prepare)(self);
         println!("«{}», попытка {seed}. Инструкции прочитаны за {warm:.0} с", task.name);
-        self.bench.agent.host.probe = crate::host::Probe { seed: Some(seed), replies: Vec::new() };
+        self.bench.agent.host.probe = crate::host::Probe { seed: Some(seed), ..Default::default() };
         let (start, from) = (Instant::now(), chrono::Utc::now());
         let done = self.talk(task, start + Duration::from_secs(task.minutes * 60));
         let seconds = start.elapsed().as_secs_f32();

@@ -18,6 +18,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         Arc,
+        Mutex, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
     },
@@ -28,10 +29,12 @@ use tokio::time::{sleep, timeout};
 
 mod falls;
 mod notes;
+mod scales;
 #[cfg(test)]
 pub mod trouble;
 use falls::{Falls, Next, Pulse};
 use notes::{Notes, Way};
+pub use scales::{Verdict, weigh};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ready {
@@ -48,6 +51,8 @@ pub enum Event {
     Ready(Ready),
     Delta(Delta),
     Done(Result<Reply, Failure>),
+    Parked(bool),
+    Restored,
     Fell,
     Exited(String),
 }
@@ -83,13 +88,36 @@ pub struct Config {
     pub mmproj: String,
     pub context: usize,
     pub gentle: bool,
+    pub seat: Option<Seat>,
+    pub resume: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Seat {
+    Card,
+    Processor,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum What {
+    Ask,
+    Warm,
+    Park,
 }
 
 struct Request {
     body: Value,
     cancel: Arc<AtomicBool>,
-    warm: bool,
+    what: What,
     run: usize,
+}
+
+static LEAVING: Mutex<Vec<Weak<()>>> = Mutex::new(Vec::new());
+
+fn leaving() -> bool {
+    let mut leaving = LEAVING.lock().unwrap_or_else(PoisonError::into_inner);
+    leaving.retain(|session| session.strong_count() > 0);
+    !leaving.is_empty()
 }
 
 pub struct Session {
@@ -98,6 +126,7 @@ pub struct Session {
     stop: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
+    alive: Weak<()>,
 }
 
 impl Session {
@@ -105,7 +134,10 @@ impl Session {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::<AtomicBool>::default();
         let flag = stop.clone();
+        let life = Arc::new(());
+        let alive = Arc::downgrade(&life);
         let worker = thread::Builder::new().name("llama".into()).spawn(move || {
+            let _life = life;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -119,21 +151,25 @@ impl Session {
                 out.send(Event::Exited(format!("{e:#}")));
             }
         })?;
-        Ok(Self { tx, run: 0, stop, cancel: Arc::default(), worker: Some(worker) })
+        Ok(Self { tx, run: 0, stop, cancel: Arc::default(), worker: Some(worker), alive })
     }
 
     pub fn ask(&mut self, body: Value) -> Result<()> {
-        self.submit(body, false)
+        self.submit(body, What::Ask)
     }
 
     pub fn warm(&mut self, body: Value) -> Result<()> {
-        self.submit(body, true)
+        self.submit(body, What::Warm)
     }
 
-    fn submit(&mut self, body: Value, warm: bool) -> Result<()> {
+    pub fn park(&mut self) -> Result<()> {
+        self.submit(Value::Null, What::Park)
+    }
+
+    fn submit(&mut self, body: Value, what: What) -> Result<()> {
         self.cancel = Arc::default();
         self.tx
-            .send(Request { body, cancel: self.cancel.clone(), warm, run: self.run })
+            .send(Request { body, cancel: self.cancel.clone(), what, run: self.run })
             .map_err(|_| anyhow::anyhow!("Модель уже выключена"))
     }
 
@@ -149,7 +185,7 @@ impl Session {
     pub fn fake() -> (Self, impl Fn() -> Option<Value>) {
         let (tx, rx) = mpsc::channel::<Request>();
         let session =
-            Self { tx, run: 0, stop: Arc::default(), cancel: Arc::default(), worker: None };
+            Self { tx, run: 0, stop: Arc::default(), cancel: Arc::default(), worker: None, alive: Weak::new() };
         (session, move || rx.try_recv().ok().map(|r| r.body))
     }
 }
@@ -158,6 +194,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         self.cancel();
+        LEAVING.lock().unwrap_or_else(PoisonError::into_inner).push(self.alive.clone());
         if let Some(worker) = self.worker.take()
             && cfg!(test)
         {
@@ -169,6 +206,7 @@ impl Drop for Session {
 const TICK: Duration = Duration::from_millis(100);
 const ENOUGH: &str = " Время на раздумья вышло, отвечаю по тому, что уже понятно.";
 const WORTH_KEEPING_SECS: f32 = 1.5;
+const FAREWELL: Duration = Duration::from_secs(20);
 
 async fn unless<T>(stop: &AtomicBool, work: impl Future<Output = T>) -> Option<T> {
     let mut work = Box::pin(work);
@@ -252,6 +290,9 @@ fn arguments(
     } else {
         set("--fit", "off".into());
         set("--gpu-layers", "0".into());
+        if has("--device") {
+            set("--device", "none".into());
+        }
     }
     if let Some(threads) = load.threads {
         set("--threads", threads.to_string());
@@ -539,17 +580,24 @@ async fn supervise(
 ) -> Result<()> {
     out.progress("Проверяю модель", None);
     let model = model::inspect(&config.model)?;
-    let free = ResourceMonitor::new().sample();
-    let ram = free.ram_total_gib - free.ram_used_gib;
-    let vram = free.vram_total_gib.unwrap_or(0.) - free.vram_used_gib.unwrap_or(0.);
+    let farewell = Instant::now();
+    while leaving() && farewell.elapsed() < FAREWELL {
+        if stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        sleep(TICK).await;
+    }
+    let (ram, vram) = ResourceMonitor::new().sample().free();
     let exe = engine::prepare(&config.server, vram >= 1.8, &out.loading(), stop)?;
     let notes = Notes::open(&exe);
     let help = capabilities(&exe, notes.as_ref(), stop).await?;
     let gpu = if engine::has_cuda(&exe) { vram } else if cfg!(target_os = "macos") { ram } else { 0. };
-    let mut plans = model.plans(ram, gpu, config.context);
+    let mut plans = match config.seat {
+        None => model.plans(ram, gpu, config.context),
+        Some(seat) => vec![model.beside(seat == Seat::Card, gpu).context("Быстрая модель не поместилась")?],
+    };
     let on_gpu = plans[0].gpu;
-    let quiet = if config.gentle { " тихо" } else { "" };
-    let identity = format!("{} {} {on_gpu}{quiet}", model.path.display(), model.gib);
+    let identity = identity(&model, on_gpu, config.gentle);
     let fast = platform::fast_cores().filter(|_| !config.gentle);
     let drafts = model.draft && help.contains("draft-mtp");
     let way = notes.as_ref().and_then(|notes| {
@@ -568,7 +616,12 @@ async fn supervise(
     if way.draft {
         plans.insert(0, Plan { draft: true, ..plans[0].clone() });
     }
-    let mut vision = projector::choose(&model.path, &config.mmproj);
+    let mut vision =
+        if config.seat.is_none() { projector::choose(&model.path, &config.mmproj) } else { None };
+    let mut resume = config.resume;
+    if let Some(notes) = notes.as_ref().filter(|_| !resume && config.seat.is_none()) {
+        notes.remove(notes::PARKED);
+    }
     let launcher = Launcher {
         exe: &exe,
         help: &help,
@@ -592,6 +645,7 @@ async fn supervise(
     let mut index = 0;
     let mut last = Cause::Unknown;
     while let Some(plan) = plans.get(index) {
+        let launched = Instant::now();
         let mut server = match launcher.launch(plan, vision.as_deref(), run > 0).await? {
             Launch::Ready(server) => server,
             Launch::Stopped => return Ok(()),
@@ -607,6 +661,18 @@ async fn supervise(
                 continue;
             }
         };
+        if let Some(notes) = notes.as_ref().filter(|_| plan.gpu == on_gpu) {
+            notes.loaded(&identity, launched.elapsed().as_secs_f32(), gpu as f32);
+        }
+        if let Some(notes) = notes.as_ref().filter(|_| std::mem::take(&mut resume)) {
+            let Some(restored) = unless(stop, server.slot("restore", notes::PARKED)).await else {
+                return Ok(());
+            };
+            notes.remove(notes::PARKED);
+            if restored.is_ok() {
+                out.send(Event::Restored);
+            }
+        }
         out.send(Event::Ready(Ready {
             ctx: plan.ctx,
             vision: vision.is_some(),
@@ -622,8 +688,14 @@ async fn supervise(
                 .then_some((identity.as_str(), Way { draft: plan.draft, ..way })),
         });
         let line = Line { rx: &rx, run, out, stop };
-        if serve(&mut server, desk.as_ref(), &line, &mut falls).await? == End::Stopped {
-            return Ok(());
+        match serve(&mut server, desk.as_ref(), &line, &mut falls).await? {
+            End::Stopped => return Ok(()),
+            End::Parked => {
+                drop(server);
+                out.send(Event::Parked(true));
+                return Ok(());
+            }
+            End::Fell => (),
         }
         let (log, offset) = (server.log.clone(), server.offset);
         drop(server);
@@ -664,7 +736,13 @@ struct Line<'a> {
 #[derive(PartialEq)]
 enum End {
     Stopped,
+    Parked,
     Fell,
+}
+
+fn identity(model: &Model, on_gpu: bool, gentle: bool) -> String {
+    let quiet = if gentle { " тихо" } else { "" };
+    format!("{} {} {on_gpu}{quiet}", model.path.display(), model.gib)
 }
 
 fn broken(error: &str) -> bool {
@@ -694,8 +772,21 @@ async fn serve(
                 continue;
             }
         };
+        let warm = request.what == What::Warm;
+        if request.what == What::Park {
+            let saved = match desk.filter(|desk| desk.notes.room()) {
+                Some(_) => unless(stop, server.slot("save", notes::PARKED)).await,
+                None => Some(Err(anyhow::anyhow!("Некуда сохранить разговор"))),
+            };
+            match saved {
+                None => return Ok(End::Stopped),
+                Some(Ok(())) => return Ok(End::Parked),
+                Some(Err(_)) => out.send(Event::Parked(false)),
+            }
+            continue;
+        }
         let file = desk
-            .filter(|_| request.warm)
+            .filter(|_| warm)
             .map(|desk| (desk.notes, notes::name(&desk.place, &request.body)));
         if let Some((notes, file)) = &file
             && notes.has(file)
@@ -735,7 +826,7 @@ async fn serve(
         match &result {
             Err(Failure::Lost(_)) => return Ok(End::Fell),
             Err(Failure::Other(error)) if broken(error) => return Ok(End::Fell),
-            Ok(_) if !request.warm => falls.forget(),
+            Ok(_) if !warm => falls.forget(),
             _ => (),
         }
         if let (Some((notes, file)), Ok(reply)) = (&file, &result)
@@ -753,6 +844,7 @@ async fn serve(
             && let Some((model, way)) = desk.timing
         {
             desk.notes.timed(model, way, reply.answer_tokens, reply.tokens_per_second);
+            desk.notes.read(model, reply.prompt_tokens.saturating_sub(reply.cached_tokens), reply.reading);
         }
         out.send(Event::Done(result));
     }
@@ -823,6 +915,11 @@ mod tests {
     }
 
     fn real(context: usize) -> (Session, Receiver<Event>, Ready) {
+        let (session, rx, ready, _) = open(context, false);
+        (session, rx, ready)
+    }
+
+    fn open(context: usize, resume: bool) -> (Session, Receiver<Event>, Ready, bool) {
         let get = |k: &str| std::env::var(k).unwrap();
         let (out, rx) = Outbox::new(|| ());
         let config = Config {
@@ -830,12 +927,15 @@ mod tests {
             server: get("TEST_SERVER"),
             mmproj: get("TEST_MMPROJ"),
             context,
-            gentle: false,
+            resume,
+            ..Config::default()
         };
         let session = Session::start(config, out).unwrap();
+        let mut restored = false;
         loop {
             match wait(&rx) {
-                Event::Ready(ready) => return (session, rx, ready),
+                Event::Restored => restored = true,
+                Event::Ready(ready) => return (session, rx, ready, restored),
                 Event::Exited(e) => panic!("{e}"),
                 _ => (),
             }
@@ -927,6 +1027,40 @@ mod tests {
         let (text, reply) = done(&rx);
         assert!(reply.is_ok() && !text.is_empty() && !text.contains("Париж"), "{text:?} {reply:?}");
         assert!(rx.recv_timeout(Duration::from_secs(2)).is_err(), "старый вопрос не должен ожить");
+    }
+
+    #[test]
+    #[ignore = "Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
+    fn real_server_steps_aside_with_the_whole_conversation() {
+        let (mut session, rx, ready) = real(8192);
+        let system = format!("Проверка {}. {}", uuid::Uuid::new_v4(), "Отвечай кратко. ".repeat(300));
+        let mut talk = body(&system, "Назови три реки. Только названия.");
+        session.ask(talk.clone()).unwrap();
+        let (said, reply) = done(&rx);
+        let before = reply.unwrap();
+        let start = Instant::now();
+        session.park().unwrap();
+        loop {
+            match wait(&rx) {
+                Event::Parked(parked) => break assert!(parked, "разговор не сохранился"),
+                Event::Done(_) | Event::Delta(_) => (),
+                event => panic!("{event:?}"),
+            }
+        }
+        let parked = start.elapsed().as_secs_f32();
+        drop(session);
+        let start = Instant::now();
+        let (mut session, rx, after, restored) = open(ready.ctx, true);
+        println!("ушла за {parked:.1} с, вернулась за {:.1} с", start.elapsed().as_secs_f32());
+        assert!(restored && after.ctx == ready.ctx);
+        let messages = talk["messages"].as_array_mut().unwrap();
+        messages.push(json!({"role":"assistant","content":said}));
+        messages.push(json!({"role":"user","content":"Какая из них первая в твоём списке?"}));
+        session.ask(talk).unwrap();
+        let (text, reply) = done(&rx);
+        let reply = reply.unwrap();
+        println!("{said:?} → {text:?} {reply:?}");
+        assert!(reply.cached_tokens + 200 > before.prompt_tokens, "{reply:?}");
     }
 
     #[test]

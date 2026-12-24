@@ -21,6 +21,7 @@ pub enum Signal {
     Ready,
     Delta(Delta),
     Done(Result<Reply, Failure>),
+    Parked,
     Fell,
     Down(String),
 }
@@ -30,6 +31,7 @@ pub enum Signal {
 pub struct Probe {
     pub seed: Option<u64>,
     pub replies: Vec<Reply>,
+    pub next: Option<(Session, Receiver<Event>)>,
 }
 
 #[cfg(test)]
@@ -42,6 +44,11 @@ impl Probe {
     }
 }
 
+struct Away {
+    config: Config,
+    status: Status,
+}
+
 pub struct Host {
     #[cfg(test)]
     pub probe: Probe,
@@ -52,6 +59,9 @@ pub struct Host {
     used: Instant,
     stale: usize,
     busy: bool,
+    config: Config,
+    away: Option<Away>,
+    whole: bool,
 }
 
 impl Host {
@@ -66,15 +76,27 @@ impl Host {
             used: Instant::now(),
             stale: 0,
             busy: false,
+            config: Config::default(),
+            away: None,
+            whole: false,
         }
+    }
+
+    fn open(&mut self) -> Result<(Session, Receiver<Event>)> {
+        #[cfg(test)]
+        if let Some(next) = self.probe.next.take() {
+            return Ok(next);
+        }
+        let wake = self.wake.clone();
+        let (out, rx) = Outbox::new(move || wake());
+        Ok((Session::start(self.config.clone(), out)?, rx))
     }
 
     pub fn start(&mut self, config: Config) {
         self.stop();
-        let wake = self.wake.clone();
-        let (out, rx) = Outbox::new(move || wake());
-        match Session::start(config, out) {
-            Ok(session) => {
+        self.config = config;
+        match self.open() {
+            Ok((session, rx)) => {
                 self.session = Some(session);
                 self.rx = Some(rx);
                 self.status = Status::Loading("Запускаю модель".into(), None);
@@ -89,7 +111,43 @@ impl Host {
         self.rx = None;
         self.stale = 0;
         self.busy = false;
+        self.away = None;
+        self.whole = false;
         self.status = Status::Off;
+    }
+
+    pub fn park(&mut self) -> bool {
+        let (Status::Ready(ready), Some(session)) = (&self.status, &mut self.session) else {
+            return false;
+        };
+        session.cancel();
+        if session.park().is_err() {
+            return false;
+        }
+        let config = Config { context: ready.ctx, resume: true, ..self.config.clone() };
+        let status = Status::Loading("Освобождаю место быстрой модели".into(), None);
+        self.away = Some(Away { config, status: std::mem::replace(&mut self.status, status) });
+        true
+    }
+
+    pub fn parked(&self) -> bool {
+        self.session.is_none() && self.away.is_some()
+    }
+
+    pub fn unpark(&mut self) {
+        if self.session.is_none()
+            && let Some(away) = self.away.take()
+        {
+            self.start(away.config);
+        }
+    }
+
+    pub fn whole(&mut self) -> bool {
+        std::mem::take(&mut self.whole)
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
     }
 
     pub fn ready(&self) -> Option<&Ready> {
@@ -100,7 +158,7 @@ impl Host {
     }
 
     pub fn running(&self) -> bool {
-        self.session.is_some()
+        self.session.is_some() || self.away.is_some()
     }
 
     pub fn ask(&mut self, body: Value) -> Result<()> {
@@ -152,7 +210,23 @@ impl Host {
                     self.probe.replies.extend(result.as_ref().ok().cloned());
                     return Some(Signal::Done(result));
                 }
+                Event::Restored => self.whole = true,
+                Event::Parked(true) => {
+                    let away = self.away.take();
+                    self.stop();
+                    self.away = away;
+                    self.status = Status::Loading("Ждёт, пока ищет быстрая модель".into(), None);
+                    return Some(Signal::Parked);
+                }
+                Event::Parked(false) => {
+                    self.whole = true;
+                    if let Some(away) = self.away.take() {
+                        self.status = away.status;
+                    }
+                    return Some(Signal::Ready);
+                }
                 Event::Fell => {
+                    self.away = None;
                     self.stale = 0;
                     self.busy = false;
                     self.status = Status::Loading("Модель упала, перезапускаю".into(), None);
@@ -180,6 +254,14 @@ impl Host {
     #[cfg(test)]
     pub fn settled(&self) -> bool {
         self.stale == 0 && !self.busy
+    }
+
+    #[cfg(test)]
+    pub fn rehearse(&mut self) -> (Outbox, impl Fn() -> Option<Value> + use<>) {
+        let (session, asked) = Session::fake();
+        let (out, rx) = Outbox::new(|| ());
+        self.probe.next = Some((session, rx));
+        (out, asked)
     }
 
     #[cfg(test)]

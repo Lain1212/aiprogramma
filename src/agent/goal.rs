@@ -331,7 +331,7 @@ impl Agent {
         }
         let system = self.system(chat, env, ready.vision);
         let tools = self.kit(env);
-        let limit = self.room(ready, &system, &tools);
+        let limit = self.gauge.room(ready, &system, &tools);
         let about = match about {
             Some(about) => about,
             None if crowded(chat, limit) => About::Notes,
@@ -361,14 +361,14 @@ impl Agent {
         };
         let answer = chat.messages.split_off(at);
         let mut body = match about {
-            About::Goal(_) | About::Again | About::Same(_) => self.body(chat, env, ready, system, tools),
+            About::Goal(_) | About::Again | About::Same(_) => self.gauge.body(chat, env, ready, system, tools),
             About::Notes => {
-                self.compose(chat, limit, env, ready, system, tools)
+                self.gauge.compose(chat, limit, env, ready, system, tools)
             }
         };
         chat.messages.extend(answer);
-        let room = ((ready.ctx.saturating_sub(1_000)) as f32 * self.ratio) as usize;
-        let extra = self.sent.saturating_sub(room);
+        let room = self.gauge.chars(ready.ctx.saturating_sub(1_000));
+        let extra = self.gauge.sent.saturating_sub(room);
         let freed = body["messages"].as_array_mut().and_then(|messages| {
             let freed = trim(messages, extra)?;
             let apart = matches!(about, About::Same(_)) && messages.last().is_none_or(|m| m["role"] != "user");
@@ -388,7 +388,7 @@ impl Agent {
             }
             return true;
         };
-        self.sent = self.sent.saturating_sub(freed) + ask.text.chars().count();
+        self.gauge.sent = self.gauge.sent.saturating_sub(freed) + ask.text.chars().count();
         body["tool_choice"] = json!("none");
         body["temperature"] = json!(0.);
         body["max_tokens"] = json!(ask.longest);
@@ -427,8 +427,8 @@ impl Agent {
         println!("     ответ приложению: {}", quiz.heard);
         chat.messages.pop();
         match result {
-            Ok(reply) => self.learn(reply),
-            Err(Failure::Overflow { prompt, .. }) => self.shrink(*prompt),
+            Ok(reply) => self.gauge.learn(reply),
+            Err(Failure::Overflow { prompt, .. }) => self.gauge.shrink(*prompt),
             Err(_) => (),
         }
         let said = if result.is_ok() { answer(&quiz.heard) } else { Value::Null };

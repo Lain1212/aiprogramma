@@ -160,6 +160,10 @@ impl Build {
         self.files.iter().map(|f| f.bytes).sum::<u64>() as f64 / 1e9
     }
 
+    fn weight(&self) -> u64 {
+        self.files.iter().filter(|f| !f.name.starts_with("mmproj")).map(|f| f.bytes).sum()
+    }
+
     pub fn path(&self) -> PathBuf {
         paths::models().join(self.folder).join(self.files[0].name)
     }
@@ -215,6 +219,33 @@ pub fn title(path: &Path) -> Option<String> {
     })
 }
 
+pub fn uncensored(name: &str) -> bool {
+    let name = name.to_lowercase();
+    ["uncensored", "abliterated", "heretic"].iter().any(|word| name.contains(word))
+}
+
+fn weight(path: &Path) -> Option<u64> {
+    let size = |path: &Path| std::fs::metadata(path).map(|m| m.len()).ok();
+    let name = path.file_name()?.to_str()?;
+    let Some((head, tail)) = name.split_once("-00001-of-") else { return size(path) };
+    let parts: usize = tail.split('.').next()?.parse().ok()?;
+    let part = |i| size(&path.with_file_name(format!("{head}-{i:05}-of-{tail}")));
+    (1..=parts.min(1024)).map(part).sum()
+}
+
+pub fn lighter(main: &Path, models: &[PathBuf]) -> Option<PathBuf> {
+    let free = main.file_name().is_some_and(|name| uncensored(&name.to_string_lossy()));
+    smallest(weight(main)? / 2, free, |build| build.place(models))
+}
+
+fn smallest(limit: u64, free: bool, have: impl Fn(&Build) -> Option<PathBuf>) -> Option<PathBuf> {
+    let fit = |build: &Build| have(build).filter(|_| build.weight() <= limit);
+    ITEMS.iter().find_map(|item| {
+        let [usual, other] = &item.builds;
+        free.then_some(other).and_then(fit).or_else(|| fit(usual))
+    })
+}
+
 pub fn recommended(pc: &ResourceSnapshot) -> usize {
     let vram = pc.vram_total_gib.unwrap_or(0.);
     ITEMS.iter().rposition(|item| item.card <= vram).unwrap_or(0)
@@ -242,6 +273,32 @@ mod tests {
         assert_eq!(title(&ITEMS[2].builds[1].path()).as_deref(), Some("Умная без цензуры"));
         assert_eq!(title(Path::new("m.gguf")), None);
         assert_eq!(builds[0].place(&[builds[0].path()]), None);
+    }
+
+    #[test]
+    fn a_lighter_model_is_at_least_twice_as_small_and_of_the_same_kind() {
+        let all = |build: &Build| Some(PathBuf::from(build.folder));
+        let pick = |main: &Build, free| smallest(main.weight() / 2, free, all).map(|p| p.display().to_string());
+        let [fast, middle, smart] = &ITEMS;
+        assert_eq!(pick(&smart.builds[0], false).as_deref(), Some("Qwen3.5-4B-MTP"));
+        assert_eq!(pick(&smart.builds[1], true).as_deref(), Some("Qwen3.5-4B-Uncensored"));
+        assert_eq!(pick(&middle.builds[0], false).as_deref(), Some("Qwen3.5-4B-MTP"));
+        assert_eq!(pick(&fast.builds[0], false), None);
+        let usual = |build: &Build| (!uncensored(build.folder)).then(|| PathBuf::from(build.folder));
+        let found = smallest(smart.builds[1].weight() / 2, true, usual);
+        assert_eq!(found, Some("Qwen3.5-4B-MTP".into()));
+    }
+
+    #[test]
+    fn every_part_of_a_split_model_counts() {
+        let dir = std::env::temp_dir().join(format!("Части {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("m-00001-of-00002.gguf"), [0; 5]).unwrap();
+        assert_eq!(weight(&dir.join("m-00001-of-00002.gguf")), None);
+        std::fs::write(dir.join("m-00002-of-00002.gguf"), [0; 7]).unwrap();
+        assert_eq!(weight(&dir.join("m-00001-of-00002.gguf")), Some(12));
+        assert_eq!(weight(&dir.join("m-00002-of-00002.gguf")), Some(7));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

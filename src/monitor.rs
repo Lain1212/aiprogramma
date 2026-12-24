@@ -11,6 +11,13 @@ pub struct ResourceSnapshot {
     pub vram_total_gib: Option<f64>,
 }
 
+impl ResourceSnapshot {
+    pub fn free(&self) -> (f64, f64) {
+        let card = self.vram_total_gib.unwrap_or(0.) - self.vram_used_gib.unwrap_or(0.);
+        (self.ram_total_gib - self.ram_used_gib, card)
+    }
+}
+
 pub struct ResourceMonitor {
     system: System,
     nvml: Option<Nvml>,

@@ -1,3 +1,4 @@
+use crate::catalog::uncensored;
 use std::path::{Path, PathBuf};
 
 pub fn scan(root: &Path) -> Vec<PathBuf> {
@@ -46,14 +47,10 @@ pub fn brief(name: &str) -> String {
         packed.is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
             || ["UD", "MTP", "GGUF", "F16", "BF16", "INSTRUCT", "IT"].contains(&part.as_str())
     };
-    let free = |part: &str| {
-        let part = part.to_lowercase();
-        ["uncensored", "abliterated", "heretic"].iter().any(|word| part.contains(word))
-    };
-    let parts: Vec<_> = name.split(['-', ' ']).take_while(|part| !service(part) && !free(part)).collect();
+    let parts: Vec<_> = name.split(['-', ' ']).take_while(|part| !service(part) && !uncensored(part)).collect();
     let short = if parts.is_empty() { name.to_owned() } else { parts.join(" ") };
     let short = crate::text::clip(&short, 24);
-    if free(name) { format!("{short} без цензуры") } else { short }
+    if uncensored(name) { format!("{short} без цензуры") } else { short }
 }
 
 #[cfg(test)]

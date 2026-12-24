@@ -201,7 +201,7 @@ pub(super) fn helpers(ui: &mut Ui, helpers: &[Helper]) {
                 ui.horizontal(|ui| {
                     ui.add_space(23.);
                     theme::busy(ui);
-                    theme::caption(ui, theme::weak(&helper.note).size(13.));
+                    theme::caption(ui, theme::weak(helper.status()).size(13.));
                 });
             }
         }

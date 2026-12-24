@@ -1,5 +1,5 @@
 use super::{
-    Agent, Env, State, context,
+    Agent, Env, State,
     goal::Stuck,
     names,
     prompt::{Key, Setup, instructions},
@@ -70,8 +70,12 @@ impl Agent {
         }
     }
 
+    pub(super) fn setup(&self, env: &Env) -> Setup {
+        Setup::of(env, &self.offer, self.scout.known())
+    }
+
     pub(super) fn warm(&mut self, env: &Env) {
-        let setup = Setup::of(env, &self.offer);
+        let setup = self.setup(env);
         if self.warmed.as_ref() == Some(&setup) {
             return;
         }
@@ -97,7 +101,7 @@ impl Agent {
         let settings = env.settings;
         let system = self.system(chat, env, ready.vision);
         let tools = self.kit(env);
-        let mut body = self.body(chat, env, ready, system, tools);
+        let mut body = self.gauge.body(chat, env, ready, system, tools);
         let (temperature, top_p) = match settings.fantasy {
             Level::Low => (0.3, 0.9),
             Level::Usual => (0.6, 0.95),
@@ -128,7 +132,7 @@ impl Agent {
 
     pub(super) fn bearable(&self, depth: Level, ready: &Ready) -> Option<usize> {
         let slow = !ready.gpu || ready.spills.is_some();
-        let pace = Some(self.speed).filter(|speed| *speed > 0.).or(ready.pace);
+        let pace = Some(self.gauge.speed).filter(|speed| *speed > 0.).or(ready.pace);
         let pace = pace.or(slow.then_some(SLOW_PACE))?;
         let seconds = match (depth, self.turn.steps) {
             (Level::High, _) => return None,
@@ -143,70 +147,8 @@ impl Agent {
         Some(((pace * seconds) as usize).max(least))
     }
 
-    pub(super) fn body(
-        &mut self,
-        chat: &mut ChatThread,
-        env: &Env,
-        ready: &Ready,
-        system: String,
-        tools: Vec<Value>,
-    ) -> Value {
-        let limit = self.room(ready, &system, &tools);
-        let mut window = chat.window;
-        window.fit(chat, limit);
-        chat.window = window;
-        self.compose(chat, limit, env, ready, system, tools)
-    }
-
-    pub(super) fn room(&self, ready: &Ready, system: &str, tools: &[Value]) -> usize {
-        let room = ((ready.ctx - reserve(ready)) as f32 * self.ratio) as usize;
-        room.saturating_sub(fixed(system, tools)).max(1500)
-    }
-
-    pub(super) fn compose(
-        &mut self,
-        chat: &ChatThread,
-        limit: usize,
-        env: &Env,
-        ready: &Ready,
-        system: String,
-        tools: Vec<Value>,
-    ) -> Value {
-        let (fixed, reserve) = (fixed(&system, &tools), reserve(ready));
-        let mut messages = vec![json!({"role":"system","content":system})];
-        messages.extend(chat.window.render(chat, context::longest(limit), &mut |name| {
-            let path = env.store.image_path(name).filter(|_| ready.vision)?;
-            Some(crate::images::data_url(&std::fs::read(path).ok()?))
-        }));
-        self.sent = fixed + messages[1..].iter().map(context::measure).sum::<usize>();
-        let left = ready.ctx.saturating_sub((self.sent as f32 / self.ratio) as usize + 64);
-        json!({
-            "messages": messages,
-            "tools": tools,
-            "stream": true,
-            "return_progress": true,
-            "cache_prompt": true,
-            "max_tokens": left.clamp(reserve, (ready.ctx / 2).max(reserve)),
-            "top_k": 20,
-        })
-    }
-
-    pub(super) fn shrink(&mut self, prompt: usize) {
-        let real = self.sent as f32 / prompt.max(1) as f32;
-        self.ratio = (real * 0.9).min(self.ratio * 0.8).max(0.3);
-    }
-
-    pub(super) fn learn(&mut self, reply: &Reply) {
-        if reply.prompt_tokens > 300 {
-            self.ratio = (self.sent as f32 / reply.prompt_tokens as f32 * 0.95).clamp(0.3, 6.);
-        }
-        if reply.tokens_per_second > 0. {
-            self.speed = reply.tokens_per_second;
-        }
-    }
-
     pub(super) fn system(&mut self, chat: &ChatThread, env: &Env, vision: bool) -> String {
-        let key = Key { chat: chat.id.clone(), vision, setup: Setup::of(env, &self.offer) };
+        let key = Key { chat: chat.id.clone(), vision, setup: self.setup(env) };
         if let Some((_, text)) = self.system.as_ref().filter(|(k, _)| *k == key) {
             return text.clone();
         }
@@ -226,7 +168,7 @@ impl Agent {
             Err(Failure::Overflow { prompt, .. }) if self.turn.overflow < 4 => {
                 self.turn.overflow += 1;
                 self.take_back(chat);
-                self.shrink(prompt);
+                self.gauge.shrink(prompt);
                 return self.generate(chat, env);
             }
             Err(Failure::Overflow { .. }) => {
@@ -239,7 +181,7 @@ impl Agent {
             }
         };
         self.turn.overflow = 0;
-        self.learn(&reply);
+        self.gauge.learn(&reply);
         self.turn.doubt = false;
         for call in &mut reply.calls {
             if let Some(whole) = unglued(&call.arguments) {
@@ -305,12 +247,4 @@ fn unglued(arguments: &str) -> Option<String> {
         }
     }
     glued.then(|| given.to_string())
-}
-
-fn reserve(ready: &Ready) -> usize {
-    (ready.ctx / 4).clamp(1024, 8192)
-}
-
-fn fixed(system: &str, tools: &[Value]) -> usize {
-    system.chars().count() + context::measure(&json!(tools))
 }

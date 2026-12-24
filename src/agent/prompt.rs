@@ -26,10 +26,11 @@ pub(super) struct Setup {
     project: Option<(String, String)>,
     skills: Vec<(String, String)>,
     programs: Option<String>,
+    swift: bool,
 }
 
 impl Setup {
-    pub fn of(env: &Env, offer: &Offer) -> Self {
+    pub fn of(env: &Env, offer: &Offer, swift: bool) -> Self {
         let settings = env.settings;
         Self {
             access: Access::of(settings),
@@ -40,6 +41,7 @@ impl Setup {
             project: env.project.map(|p| (p.name.clone(), p.wishes.trim().to_owned())),
             skills: env.listed.iter().map(|s| (s.name.clone(), s.about.clone())).collect(),
             programs: offer.told(),
+            swift,
         }
     }
 }
@@ -94,11 +96,15 @@ pub(super) fn instructions(setup: &Setup, vision: bool, memory: &str) -> String 
         );
     }
     if helpers > 0 && (web || mode != Mode::Chat) {
-        text.push_str(
+        text.push_str(if setup.swift {
+            "Искать и читать быстрее тебя умеет лёгкая модель, она работает через ask_helpers. Если \
+             нужно просмотреть больше двух файлов или страниц, не читай их сам: раздай помощникам \
+             и работай с их выводами. С простым вопросом и с любыми изменениями справляйся сам.\n"
+        } else {
             "Если задача распадается на независимые части, где нужно много искать или читать \
              (сравнить несколько вещей, разобрать несколько файлов), раздай их через ask_helpers. \
-             С простым вопросом справляйся сам.\n",
-        );
+             С простым вопросом справляйся сам.\n"
+        });
     }
     if mode == Mode::Chat {
         text.push_str(

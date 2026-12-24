@@ -112,7 +112,7 @@ fn doing(desk: &Desk, chat: &ChatThread) -> Doing {
     let helpers = desk.agent.helpers().iter().map(|helper| Helper {
         task: helper.task.split_whitespace().collect::<Vec<_>>().join(" "),
         stage: helper.stage,
-        note: helper.note.clone(),
+        note: helper.status(),
     });
     let ask = desk.asking().map(|question| {
         let change = question.change();

@@ -181,6 +181,7 @@ const COMPUTE_GIB: f64 = 0.5;
 const SPARE_GIB: f64 = 1.;
 const LEAST_GIB: f64 = 0.5;
 const VISION_GIB: f64 = 1.3;
+const BESIDE_CONTEXT: usize = 12288;
 
 #[derive(Default)]
 struct Meta {
@@ -231,6 +232,22 @@ impl Model {
 
     fn needs(&self, ctx: usize) -> f64 {
         self.gib + self.kv_bytes * ctx as f64 / GIB + COMPUTE_GIB
+    }
+
+    pub fn takes(&self) -> f64 {
+        self.needs(BESIDE_CONTEXT) + LEAST_GIB
+    }
+
+    pub fn beside(&self, card: bool, vram: f64) -> Option<Plan> {
+        let plan = Plan {
+            ctx: BESIDE_CONTEXT.min(self.trained_context),
+            gpu: card,
+            margin: 512,
+            batch: 512,
+            vision_on_gpu: false,
+            draft: false,
+        };
+        (!card || self.takes() <= vram).then_some(plan)
     }
 
     fn context(&self, ram: f64, vram: f64, wanted: usize) -> usize {

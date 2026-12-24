@@ -5,6 +5,7 @@ pub mod context;
 mod crew;
 mod files;
 mod foreign;
+mod gauge;
 mod goal;
 mod guard;
 mod judge;
@@ -14,9 +15,11 @@ mod names;
 pub mod parcels;
 pub mod policy;
 mod prompt;
+mod proof;
 mod recall;
 pub mod recap;
 mod rescue;
+mod scout;
 mod shell;
 mod strangers;
 mod talk;
@@ -39,9 +42,11 @@ use crate::{
 };
 use act::{LOGINS, PORTION, PRIVATE, given};
 pub use crew::{Helper, Stage};
+use gauge::Gauge;
 pub use guard::Aside;
 use parcels::Parcels;
 use prompt::{Key, Setup};
+use scout::Scout;
 use serde_json::json;
 use std::{
     borrow::Cow,
@@ -200,14 +205,13 @@ pub struct Agent {
     pub host: Host,
     pub state: State,
     pub chat_id: String,
-    pub speed: f32,
+    pub gauge: Gauge,
     computer: Computer,
     browser: Browser,
     archive: Archive,
     turn: Turn,
     crew: Option<crew::Crew>,
-    ratio: f32,
-    sent: usize,
+    pub scout: Scout,
     system: Option<(Key, String)>,
     warmed: Option<Setup>,
     tx: Sender<(u64, anyhow::Result<Output>)>,
@@ -236,14 +240,13 @@ impl Agent {
             host: Host::new(wake.clone()),
             state: State::Idle,
             chat_id: String::new(),
-            speed: 0.,
+            gauge: Gauge::default(),
             computer: Computer::default(),
             browser: Browser::new(crate::paths::browser()),
             archive: Archive::default(),
             turn: Turn::default(),
             crew: None,
-            ratio: 2.2,
-            sent: 0,
+            scout: Scout::new(wake.clone()),
             system: None,
             warmed: None,
             tx,
@@ -405,6 +408,7 @@ impl Agent {
             changed |= !self.idle();
             match signal {
                 Signal::Ready => self.revived(chat, env),
+                Signal::Parked => self.stepped_aside(chat, env),
                 Signal::Fell => self.fallen(chat),
                 Signal::Delta(delta) if self.crew.is_some() => self.overhear(delta),
                 Signal::Done(result) if self.crew.is_some() => {
@@ -419,6 +423,7 @@ impl Agent {
                 Signal::Down(_) => (),
             }
         }
+        changed |= self.tend_scout(chat, env);
         while let Ok((job, result)) = self.rx.try_recv() {
             if job == self.job && matches!(self.state, State::Working(_)) {
                 changed = true;
@@ -483,6 +488,10 @@ impl Agent {
         self.turn = Turn::default();
         crate::cage::close();
         self.crew = None;
+        self.scout.dismiss();
+        if self.host.parked() {
+            self.host.unpark();
+        }
         self.pending_action = None;
         self.visit = None;
         self.computer.stop();
@@ -515,6 +524,7 @@ pub fn config(settings: &AppSettings) -> Config {
         mmproj: settings.mmproj.clone(),
         context: settings.context,
         gentle: settings.gentle,
+        ..Config::default()
     }
 }
 

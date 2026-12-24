@@ -8,7 +8,7 @@ use crate::{
     computer::{self, Approval, Consent, Observation},
     mcp::fixture::{KEY, Site},
     plugins,
-    runtime::{Event, Outbox, Ready},
+    runtime::{Event, Outbox, Ready, Seat, Verdict},
     storage::{Level, Outcome, Tone},
 };
 use serde_json::Value;
@@ -18,6 +18,7 @@ mod again;
 mod exam;
 mod falls;
 mod goal;
+mod scout;
 
 struct Bench {
     agent: Agent,
@@ -65,7 +66,7 @@ impl Bench {
     }
 
     fn settle(&mut self) {
-        let setup = self.with(|a, _, env| Setup::of(env, &a.offer));
+        let setup = self.with(|a, _, env| a.setup(env));
         self.agent.warmed = Some(setup);
     }
 
@@ -1253,7 +1254,7 @@ fn a_confirmed_action_is_not_checked_for_a_minute() {
     b.agent.computer = computer;
     let budget = |body: Value| body["thinking_budget_tokens"].as_u64().unwrap();
     b.say("Создай заметку");
-    b.agent.speed = 30.;
+    b.agent.gauge.speed = 30.;
     b.call("list_files", json!({"path":"."}));
     assert_eq!(budget(b.next_request()), 600);
     b.call("write_file", json!({"path":"a.txt","content":"1"}));
@@ -1267,10 +1268,10 @@ fn a_confirmed_action_is_not_checked_for_a_minute() {
     };
     assert_eq!(look(&mut b), (150, true));
     assert!(!look(&mut b).1);
-    b.agent.speed = 5.;
+    b.agent.gauge.speed = 5.;
     b.call("write_file", json!({"path":"b.txt","content":"1"}));
     assert_eq!(budget(b.next_request()), LEAST_STEP as u64);
-    let system = instructions(&b.with(|a, _, env| Setup::of(env, &a.offer)), true, "");
+    let system = instructions(&b.with(|a, _, env| a.setup(env)), true, "");
     assert!(!system.contains("чего не проверил") && system.contains("Не перепроверяй"));
 }
 
@@ -1278,12 +1279,12 @@ fn a_confirmed_action_is_not_checked_for_a_minute() {
 fn a_slow_computer_thinks_shorter() {
     let mut b = bench(Mode::Auto, |s| s.think = true);
     let free = b.say("Привет")["thinking_budget_tokens"].as_u64().unwrap();
-    b.agent.speed = 6.;
+    b.agent.gauge.speed = 6.;
     b.call("list_files", json!({"path":"."}));
     let step = b.next_request()["thinking_budget_tokens"].as_u64().unwrap();
     assert!(free > 1000 && step == 150, "{free} {step}");
     let ready = |spills, pace| Ready { ctx: 16384, vision: false, gpu: true, spills, pace };
-    b.agent.speed = 0.;
+    b.agent.gauge.speed = 0.;
     b.agent.turn.steps = 1;
     let bearable = |depth, ready: Ready| b.agent.bearable(depth, &ready);
     assert_eq!(bearable(Level::Usual, ready(None, None)), None);
@@ -1497,7 +1498,7 @@ fn real_model_edits_a_file_and_sees_a_picture() {
             assert!(start.elapsed().as_secs() < 120, "{:?}", b.agent.state);
             thread::sleep(Duration::from_millis(5));
         }
-        println!("{:.1} с · {:.0} ток/с", start.elapsed().as_secs_f32(), b.agent.speed);
+        println!("{:.1} с · {:.0} ток/с", start.elapsed().as_secs_f32(), b.agent.gauge.speed);
         b.chat.messages.last().unwrap().clone()
     };
     b.agent.host.start(config(&b.settings));
@@ -1527,6 +1528,13 @@ fn real_model_edits_a_file_and_sees_a_picture() {
 #[test]
 #[ignore = "Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
 fn real_server_runs_helpers_in_turn() {
+    for verdict in [Verdict::Own, Verdict::Beside(Seat::Processor), Verdict::Instead(Seat::Processor)] {
+        println!("\n===== {verdict:?}");
+        helped(verdict);
+    }
+}
+
+fn helped(verdict: Verdict) {
     let get = |k: &str| std::env::var(k).unwrap();
     let mut b = Bench::new(Mode::Auto);
     b.agent.host = Host::new(Arc::new(|| ()));
@@ -1535,6 +1543,9 @@ fn real_server_runs_helpers_in_turn() {
     b.settings.llama_server_path = get("TEST_SERVER");
     b.settings.mmproj = get("TEST_MMPROJ");
     b.settings.context = 16384;
+    b.agent.scout.verdict = Some(verdict);
+    b.agent.scout.model = Some(std::env::var("TEST_SCOUT").unwrap_or_else(|_| get("TEST_GGUF")).into());
+    b.agent.scout.name = "Быстрая".into();
     std::fs::write(b.dir.join("work/a.txt"), "чай 100\nкофе 250\n").unwrap();
     std::fs::write(b.dir.join("work/b.txt"), "чай 90\nкофе 270\n").unwrap();
     let run = |b: &mut Bench| {
@@ -1542,11 +1553,13 @@ fn real_server_runs_helpers_in_turn() {
         let mut shown = String::new();
         loop {
             b.tick();
-            let now = match b.agent.helpers().iter().find(|h| h.stage == Stage::Working) {
-                Some(helper) => format!("{} · {}", helper.task, helper.note),
-                None => format!("{:?}", std::mem::discriminant(&b.agent.state)),
+            let now = match (b.agent.helpers().iter().find(|h| h.stage == Stage::Working), &b.agent.state) {
+                (Some(helper), _) => format!("{} · {}", helper.task, helper.status()),
+                (None, State::Working(title)) => title.clone(),
+                (None, State::Waiting) => format!("{:?}", b.agent.host.status),
+                (None, state) => format!("{:?}", std::mem::discriminant(state)),
             };
-            if now != shown && !now.contains('%') {
+            if now != shown && !now.contains('%') && !now.contains(" с\"") {
                 println!("{:>5.1} с  {now}", start.elapsed().as_secs_f32());
                 shown = now;
             }
@@ -1578,11 +1591,12 @@ fn real_server_runs_helpers_in_turn() {
     let (outcome, text) = b.results().remove(0);
     println!("{outcome:?}\n{text}\n\nОтвет: {:?}", b.chat.messages.last().unwrap().content);
     println!("ИТОГ: два помощника и ответ за {total:.1} с");
-    let log = std::fs::read_to_string(crate::paths::log()).unwrap_or_default();
-    for line in log.lines().filter(|l| l.contains("cache") || l.contains("prompt eval")) {
-        println!("  {}", crate::text::clip(line, 180));
-    }
+    let last = b.agent.host.probe.replies.last().unwrap();
+    println!("из {} токенов главная помнила {}", last.prompt_tokens, last.cached_tokens);
     assert_eq!(outcome, Outcome::Ok);
+    let kept = last.cached_tokens * 2 > last.prompt_tokens;
+    assert!(kept || verdict == Verdict::Own, "разговор прочитан заново");
+    assert!(!b.agent.host.parked() && b.agent.host.ready().is_some());
 }
 
 fn real(mode: Mode) -> Bench {

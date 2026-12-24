@@ -225,24 +225,27 @@ jobs:
 
   model:
     needs: build
-    if: ${{ !inputs.only || contains(inputs.only, 'model') || contains(inputs.only, 'long') || contains(inputs.only, 'quiz') }}
+    if: ${{ !inputs.only || contains(inputs.only, 'model') || contains(inputs.only, 'foreign') || contains(inputs.only, 'long') || contains(inputs.only, 'quiz') || contains(inputs.only, 'scout') }}
     strategy:
       fail-fast: false
       matrix:
-        task: ${{ fromJSON(contains(inputs.only, 'quiz') && '["quiz"]' || contains(inputs.only, 'long') && '["long"]' || '["foreign","quiz","long"]') }}
+        task: [foreign, quiz, long, scout]
     runs-on: windows-latest
     timeout-minutes: ${{ matrix.task == 'long' && 75 || 45 }}
     env:
       TEST_TASK: ${{ matrix.task }}
+      WANTED: ${{ !inputs.only || contains(inputs.only, 'model') || contains(inputs.only, matrix.task) }}
       USUAL: https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF/resolve/86835bf9949e4d14d6860f7910b1340ad4f271a9
       ENGINE: https://github.com/ggml-org/llama.cpp/releases/download/b13418/llama-b13418-bin-win-cpu-x64.zip
     steps:
       - name: Get the test program
+        if: env.WANTED == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tests
 
       - name: Do the whole task with a real model
+        if: env.WANTED == 'true'
         shell: pwsh
         run: |
           curl.exe -sSfL -o engine.zip $env:ENGINE

@@ -73,8 +73,8 @@ impl App {
                         ui.vertical(|ui| ui.label(theme::weak(text)));
                     }
                     let words = ready.ctx * 6 / 10 / 1000;
-                    let speed = if hub.desk.agent.speed > 0. {
-                        format!(" · {:.0} токенов в секунду", hub.desk.agent.speed)
+                    let speed = if hub.desk.agent.gauge.speed > 0. {
+                        format!(" · {:.0} токенов в секунду", hub.desk.agent.gauge.speed)
                     } else {
                         String::new()
                     };

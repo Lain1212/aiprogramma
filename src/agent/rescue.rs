@@ -9,6 +9,10 @@ pub(super) const REVIVED: &str = "Модель упала и перезапущ�
 
 impl Agent {
     pub(super) fn model(&mut self, chat: &mut ChatThread, env: &Env) -> Option<Ready> {
+        if self.host.parked() {
+            self.scout.host.stop();
+            self.host.unpark();
+        }
         if let Some(ready) = self.host.ready() {
             return Some(ready.clone());
         }
@@ -28,7 +32,7 @@ impl Agent {
     pub(super) fn needs_model(&self) -> bool {
         match (&self.state, &self.crew) {
             (State::Waiting | State::Thinking { .. }, _) => true,
-            (State::Working(_), Some(crew)) => crew.listens(),
+            (State::Working(_), Some(crew)) => crew.listens() && !self.scout.busy(),
             _ => false,
         }
     }
@@ -56,7 +60,9 @@ impl Agent {
     }
 
     pub(super) fn revived(&mut self, chat: &mut ChatThread, env: &Env) {
-        self.warmed = None;
+        if !self.host.whole() {
+            self.warmed = None;
+        }
         if std::mem::take(&mut self.turn.fell) {
             let mut line = ChatMessage::new(Role::Assistant, "");
             line.notice = Some(REVIVED.into());

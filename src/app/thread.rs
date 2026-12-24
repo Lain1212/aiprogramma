@@ -5,7 +5,7 @@ use super::{
     theme,
 };
 use crate::{
-    agent::Decision,
+    agent::{Decision, Stage},
     desk::{
         offers::TEACH,
         story::{self, pace},
@@ -314,8 +314,13 @@ impl App {
         }
         let Some(text) = story::activity(&hub.desk) else { return };
         ui.add_space(4.);
-        if !hub.desk.agent.helpers().is_empty() {
-            return helpers(ui, hub.desk.agent.helpers());
+        let crew = hub.desk.agent.helpers();
+        if !crew.is_empty() {
+            helpers(ui, crew);
+            if crew.iter().any(|helper| helper.stage == Stage::Working) {
+                return;
+            }
+            ui.add_space(4.);
         }
         ui.horizontal(|ui| {
             theme::busy(ui);

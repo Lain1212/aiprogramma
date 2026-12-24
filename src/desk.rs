@@ -346,6 +346,11 @@ impl Desk {
 
     pub fn refresh_models(&mut self) {
         self.models = models::known(&paths::models(), &self.settings.models);
+        self.match_scout();
+    }
+
+    fn match_scout(&mut self) {
+        self.agent.scout.choose(&self.settings.model_path, &self.models);
     }
 
     pub fn recall_model(&mut self) {
@@ -358,6 +363,7 @@ impl Desk {
         let only = self.models.first().filter(|_| self.models.len() == 1);
         self.settings.model_path =
             moved.or(only).map_or(String::new(), |path| path.to_string_lossy().into_owned());
+        self.match_scout();
     }
 
     pub fn keep_model(&mut self, path: &Path) {
@@ -381,6 +387,7 @@ impl Desk {
             self.settings.model_path = path;
             self.settings.mmproj.clear();
             self.look_for_vision();
+            self.match_scout();
         }
         self.start_model();
     }

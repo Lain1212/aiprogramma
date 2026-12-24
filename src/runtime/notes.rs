@@ -12,6 +12,7 @@ use std::{
 
 pub const DIR: &str = "prompts";
 pub const PART: &str = "new.part";
+pub const PARKED: &str = "parked.bin";
 const KEEP_FILES: usize = 3;
 const SPARE_BYTES: u64 = 5_000_000_000;
 
@@ -45,6 +46,21 @@ impl Pace {
 
 type Speeds = BTreeMap<String, Pace>;
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+struct Cost {
+    load: f32,
+    room: f32,
+    read: Pace,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rates {
+    pub load: Option<f32>,
+    pub room: f32,
+    pub read: Option<f32>,
+    pub write: Option<f32>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Way {
     pub draft: bool,
@@ -56,6 +72,12 @@ impl Way {
         let draft = if self.draft { "draft" } else { "plain" };
         let cores = if self.fast_cores { " fast" } else { "" };
         format!("{draft}{cores}")
+    }
+}
+
+fn store(path: &Path, value: &impl Serialize) {
+    if let Ok(bytes) = serde_json::to_vec(value) {
+        let _ = crate::platform::write_atomic(path, &bytes);
     }
 }
 
@@ -128,8 +150,36 @@ impl Notes {
     fn record(&self, model: &str, change: impl FnOnce(&mut Speeds)) {
         let (path, mut speeds) = self.speeds(model);
         change(&mut speeds);
-        if let Ok(bytes) = serde_json::to_vec(&speeds) {
-            let _ = crate::platform::write_atomic(&path, &bytes);
+        store(&path, &speeds);
+    }
+
+    fn cost(&self, model: &str) -> (PathBuf, Cost) {
+        let path = self.dir.join(format!("cost-{}.json", short(model)));
+        let cost = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        (path, cost.unwrap_or_default())
+    }
+
+    pub fn loaded(&self, model: &str, seconds: f32, room: f32) {
+        let (path, cost) = self.cost(model);
+        store(&path, &Cost { load: seconds, room, ..cost });
+    }
+
+    pub fn read(&self, model: &str, tokens: usize, seconds: f32) {
+        if tokens < 200 || seconds <= 0. {
+            return;
+        }
+        let (path, mut cost) = self.cost(model);
+        cost.read.add(tokens as f32, seconds);
+        store(&path, &cost);
+    }
+
+    pub fn rates(&self, model: &str) -> Rates {
+        let Cost { load, room, read } = self.cost(model).1;
+        Rates {
+            load: Some(load).filter(|seconds| *seconds > 0.),
+            room,
+            read: read.speed(),
+            write: self.pace(model),
         }
     }
 
@@ -174,6 +224,25 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn remembers_what_a_model_costs() {
+        let root = std::env::temp_dir().join(format!("Цена {}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let exe = root.join("llama-server");
+        fs::write(&exe, b"MZ").unwrap();
+        let notes = Notes::open(&exe).unwrap();
+        assert_eq!(notes.rates("a"), Rates::default());
+        notes.loaded("a", 12., 7.5);
+        notes.read("a", 100, 1.);
+        assert_eq!(notes.rates("a"), Rates { load: Some(12.), room: 7.5, read: None, write: None });
+        notes.read("a", 1000, 4.);
+        notes.loaded("a", 6., 8.);
+        notes.timed("a", Way { draft: false, fast_cores: false }, 400, 20.);
+        assert_eq!(notes.rates("a"), Rates { load: Some(6.), room: 8., read: Some(250.), write: Some(20.) });
+        assert_eq!(notes.rates("b"), Rates::default());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn keeps_only_the_latest_files_and_remembers_flags() {

@@ -197,7 +197,7 @@ fn portions(body: &Value) -> Vec<usize> {
 #[test]
 fn every_call_of_a_long_answer_is_done() {
     let mut b = Bench::new(Mode::Auto);
-    b.agent.ratio = 6.;
+    b.agent.gauge.ratio = 6.;
     b.say("Создай сорок файлов");
     b.out.send(Event::Delta(Delta::Text("Создаю".into())));
     b.plan(&files(0..40));
