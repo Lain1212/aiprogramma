@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -238,6 +239,7 @@ private fun Reply(item: Answer, session: Session) {
 internal fun Onward(free: Boolean, resume: () -> Unit) = Text(
     "Продолжить",
     Modifier
+        .offset(x = (-10).dp)
         .clip(CircleShape)
         .clickable(enabled = free, role = Role.Button, onClick = resume)
         .alpha(if (free) 1f else .5f)

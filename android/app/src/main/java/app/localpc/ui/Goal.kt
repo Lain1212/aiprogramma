@@ -90,8 +90,8 @@ private fun Aim(goal: Goal, view: View, session: Session) {
                 if (goal.left.isNotEmpty()) {
                     Text(rest(goal), style = Type.small, color = shades.weak, maxLines = if (unfolded) 4 else 1, overflow = TextOverflow.Ellipsis)
                 }
+                if (goal.paused) Onward(view.free, session::resume)
             }
-            if (goal.paused) Onward(view.free, session::resume)
             Caret(unfolded)
             if (view.home?.aims == true) {
                 Touch(Icons.X, if (goal.paused) "Убрать цель" else "Без проверки в конце", size = 17.dp, tint = shades.weak) { session.aim(false) }
