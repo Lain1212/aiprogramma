@@ -7,7 +7,7 @@ use crate::{
 };
 use std::ops::Range;
 
-pub const ASIDE: usize = 500;
+const ASIDE: usize = 500;
 
 pub struct Work {
     pub steps: Range<usize>,
@@ -15,14 +15,16 @@ pub struct Work {
 }
 
 pub fn works(messages: &[ChatMessage], live: bool) -> Vec<Work> {
-    let starts = |i: &usize| *i == 0 || messages[*i].role == Role::User;
+    let asks = |i: usize| messages[i].role == Role::User;
+    let halfway = |i: usize| messages.get(i + 1).is_some_and(|m| m.role != Role::User) && recap::replies(messages, i);
+    let starts = |i: &usize| *i == 0 || asks(*i) || halfway(*i);
     let mut bounds: Vec<_> = (0..messages.len()).filter(starts).collect();
     let task = messages.iter().rposition(|m| m.role == Role::User && !m.added).unwrap_or(0);
     let end = if live { task } else { messages.len() };
     bounds.push(messages.len());
     let mut out = Vec::new();
     for pair in bounds.windows(2).filter(|pair| pair[0] < end) {
-        let from = pair[0] + usize::from(messages[pair[0]].role == Role::User);
+        let from = pair[0] + usize::from(asks(pair[0]) || halfway(pair[0]));
         let turn = &messages[from..pair[1]];
         let answer = turn.last().filter(|m| m.role == Role::Assistant && m.calls.is_empty());
         if answer.is_none() && pair[1] == messages.len() {
@@ -44,6 +46,10 @@ pub fn works(messages: &[ChatMessage], live: bool) -> Vec<Work> {
 
 pub fn acting(message: &ChatMessage, live: bool, state: &State) -> bool {
     !message.calls.is_empty() || live && matches!(state, State::Thinking { tool: Some(_), .. })
+}
+
+pub fn remark(messages: &[ChatMessage], index: usize, acting: bool) -> bool {
+    acting && messages[index].content.chars().count() < ASIDE && !recap::replies(messages, index)
 }
 
 pub fn thoughts(message: &ChatMessage, busy: bool) -> String {
@@ -207,6 +213,11 @@ mod tests {
                 match role {
                     'c' => message.calls.push(ToolCall::default()),
                     'd' => message.took = 72.,
+                    's' => message.content = "Качаю карту".into(),
+                    'r' => {
+                        message.content = "Качаю карту".into();
+                        message.calls.push(ToolCall::default());
+                    }
                     _ => (),
                 }
                 message
@@ -229,5 +240,15 @@ mod tests {
         let added = [(1..3, "Шагов: 1".to_owned()), (4..6, "Работал 1 мин 12 с".to_owned())];
         assert_eq!(outline("uctactd", false), added);
         assert!(outline("", false).is_empty());
+    }
+
+    #[test]
+    fn an_answer_in_the_middle_of_work_stays_in_sight() {
+        let parts = [(1..3, "Шагов: 1".to_owned()), (5..8, "Работал 1 мин 12 с".to_owned())];
+        assert_eq!(outline("uctartctd", false), parts);
+        assert_eq!(outline("uctasctd", false), [(1..3, "Шагов: 1".to_owned()), (5..7, "Работал 1 мин 12 с".to_owned())]);
+        let talk = talk("uratrtr");
+        let hidden: Vec<_> = (0..talk.len()).map(|i| remark(&talk, i, true)).collect();
+        assert!(hidden[1] && !hidden[4] && hidden[6], "{hidden:?}");
     }
 }

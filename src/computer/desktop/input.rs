@@ -724,14 +724,15 @@ impl Desktop {
         {
             self.uncertain_input = Some(text.clone());
         }
-        if !verified && after.image == now.image {
+        let vain = !verified && after.image == now.image;
+        if vain {
             self.unheard = button;
         }
         if self.grant.is_some() && after.window.same_owner(&now.window) && after.editor() {
             self.grant = Some(after.window.clone());
         }
         let mut obs = self.progress(after)?;
-        obs.verified = verified;
+        (obs.verified, obs.vain) = (verified, vain);
         obs.text = format!("{details}\n{}", obs.text);
         Ok(obs)
     }

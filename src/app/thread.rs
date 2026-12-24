@@ -224,7 +224,7 @@ impl App {
     ) {
         let message = &hub.desk.current.messages[index];
         let acting = story::acting(message, live, &hub.desk.agent.state);
-        let aside = acting && message.content.chars().count() < story::ASIDE;
+        let aside = story::remark(&hub.desk.current.messages, index, acting);
         let plan = if aside { message.content.trim() } else { "" };
         if !message.thinking.is_empty() || !plan.is_empty() {
             let busy = live && message.content.is_empty() && !acting;

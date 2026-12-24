@@ -1,7 +1,7 @@
 use super::{
     Agent, Env, State, Turn, again, context,
     policy::Places,
-    recap::{acts, failures, line, plan, sought},
+    recap::{acts, failures, line, plan, replies, sought},
     strangers,
 };
 use crate::{
@@ -469,13 +469,17 @@ impl Agent {
         if self.heed(chat, env) {
             return;
         }
+        let told = match replies(&chat.messages, at) {
+            true => format!(" Пользователю ты уже ответил: «{}».", line(&chat.messages[at].content, 400)),
+            false => String::new(),
+        };
         let answer = &mut chat.messages[at];
         answer.aside = Some(Aside::Early);
         answer.notice = Some(format!("Ещё не всё: {left}. Продолжаю"));
         (answer.took, answer.speed) = (0., 0.);
         hint(
             chat,
-            &format!("\n[Ты хотел закончить, но сделано не всё. Осталось: {left}. Продолжай инструментами, рассказать успеешь в конце.]"),
+            &format!("\n[Ты хотел закончить, но сделано не всё.{told} Осталось: {left}. Продолжай инструментами, рассказать успеешь в конце.]"),
         );
         self.generate(chat, env);
     }
@@ -586,7 +590,7 @@ fn goal_question(goal: &str, answer: &str, read: Option<&str>) -> Ask {
     let required: Vec<_> = fields.as_object().into_iter().flat_map(|all| all.keys()).collect();
     Ask {
         text: format!(
-            "\n\n[Вопрос приложения. Задача пользователя: «{goal}». Ты собираешься закончить и ответить: «{answer}».{seen} Сверь это с просьбой и с тем, что действительно сделано выше. Проверять сделанное ещё раз и предлагать лишнее не нужно. Ответь JSON.{told} left: что из просьбы ещё не сделано, коротко, или пустая строка. verdict: done — сделано всё, more — осталось то, что ты можешь сделать сам, user — без пользователя дальше нельзя: нужен его пароль, код, оплата или решение.]"
+            "\n\n[Вопрос приложения. Задача пользователя: «{goal}». Ты собираешься закончить и ответить: «{answer}».{seen} Сверь это с просьбой и с тем, что действительно сделано выше. Проверять сделанное ещё раз и предлагать лишнее не нужно. Ответь JSON.{told} left: что из просьбы ещё не сделано, коротко, или пустая строка. verdict: done — сделано всё, more — осталось то, что ты можешь сделать сам, user — без пользователя дальше нельзя: нужен его пароль, код, оплата, решение или помощь, о которой ты просишь в ответе.]"
         ),
         schema: json!({"type":"object","additionalProperties":false,"required":required,"properties":fields}),
         longest: 400,

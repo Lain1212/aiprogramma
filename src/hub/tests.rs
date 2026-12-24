@@ -154,7 +154,7 @@ fn the_schedule_starts_a_task_and_a_reminder_does_not_wait_for_it() {
     room.hub.turn();
     let from = room.hub.desk.current.id.clone();
     let now = chrono::Local::now();
-    let order = |what: &str, remind, when| Order { what: what.into(), remind, when, then: None };
+    let order = |what: &str, remind, when| Order { what: what.into(), remind, when, then: None, spoken: String::new() };
     let soon = |seconds| When::Once((now - chrono::Duration::seconds(seconds)).into());
     let agenda = &mut room.hub.desk.agent.agenda;
     agenda.add(order("собрать новости", false, soon(1)), &from, true, now).unwrap();
@@ -173,11 +173,25 @@ fn the_schedule_starts_a_task_and_a_reminder_does_not_wait_for_it() {
 }
 
 #[test]
+fn the_same_reminder_has_one_card() {
+    let mut room = Room::new();
+    let now = chrono::Local::now();
+    for (ago, what) in [(3, "проверить загрузку"), (2, "проверить загрузку"), (1, "чайник")] {
+        let when = When::Once((now - chrono::Duration::seconds(ago)).into());
+        let order = Order { what: what.into(), remind: true, when, then: None, spoken: String::new() };
+        room.hub.desk.agent.agenda.add(order, "", true, now).unwrap();
+    }
+    room.hub.turn();
+    let cards: Vec<_> = room.hub.plans.cards.iter().map(|card| card.text.as_str()).collect();
+    assert_eq!(cards, ["проверить загрузку", "чайник"]);
+}
+
+#[test]
 fn a_check_is_quiet_until_it_is_met_and_then_the_computer_may_leave() {
     let mut room = Room::new();
     let now = chrono::Local::now();
     let when = When::Check(5);
-    let order = Order { what: "докачалась ли игра".into(), remind: false, when, then: Some(Power::Off) };
+    let order = Order { what: "докачалась ли игра".into(), remind: false, when, then: Some(Power::Off), spoken: String::new() };
     room.hub.desk.agent.agenda.add(order, "", true, now).unwrap();
     room.hub.turn();
     let chat = room.hub.desk.agent.chat_id.clone();
@@ -192,7 +206,7 @@ fn a_check_is_quiet_until_it_is_met_and_then_the_computer_may_leave() {
 fn a_met_check_ends_and_leaves_a_minute_to_change_your_mind() {
     let mut room = Room::new();
     let when = When::Check(5);
-    let order = Order { what: "докачалась ли игра".into(), remind: false, when, then: Some(Power::Off) };
+    let order = Order { what: "докачалась ли игра".into(), remind: false, when, then: Some(Power::Off), spoken: String::new() };
     room.hub.desk.agent.agenda.add(order, "", true, chrono::Local::now()).unwrap();
     room.hub.turn();
     let call = ToolCall { id: "1".into(), name: "plans".into(), arguments: r#"{"do":"met"}"#.into() };
@@ -214,7 +228,7 @@ fn a_task_that_did_not_work_out_does_not_turn_the_computer_off() {
     let mut room = Room::new();
     let now = chrono::Local::now();
     let when = When::Once((now - chrono::Duration::seconds(1)).into());
-    let order = Order { what: "скачать отчёт".into(), remind: false, when, then: Some(Power::Off) };
+    let order = Order { what: "скачать отчёт".into(), remind: false, when, then: Some(Power::Off), spoken: String::new() };
     room.hub.desk.agent.agenda.add(order, "", true, now).unwrap();
     room.hub.turn();
     let chat = room.hub.desk.agent.chat_id.clone();

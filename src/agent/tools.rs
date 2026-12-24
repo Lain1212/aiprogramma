@@ -2,7 +2,7 @@ use super::{
     Output, files,
     foreign::Deed,
     judge::{self, Opens},
-    kinds::{HELPERS, LEARN, PHONE, PLAN, PLANS, POWER, RECALL, SCHEDULE, SKILL, UNDO},
+    kinds::{HELPERS, LEARN, PHONE, PLAN, PLANS, POWER, RECALL, SCHEDULE, SKILL, UNDO, WAIT},
     lesson::{self, Lesson},
     policy::{self, Places, Risk},
     recap::Plan,
@@ -24,7 +24,12 @@ use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::{Duration, Instant},
 };
+
+const LONGEST: u64 = 600;
+const USUAL: u64 = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Access {
@@ -77,6 +82,7 @@ pub enum Tool {
     Skill { name: String },
     Learn(Box<Lesson>),
     Plan(Plan),
+    Wait { seconds: u64 },
     Window { name: String, order: Arrange },
     Desktop(DesktopAction),
     Browse(browser::Request),
@@ -113,13 +119,17 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
             &["query"],
         ));
     }
+    let meanwhile = match mode {
+        Mode::Chat => "",
+        _ => ". Если загрузку нужно переждать, чтобы продолжить эту же задачу, это wait",
+    };
     let forms = "через 10 минут, завтра 18:00, 24.12.2026 09:00, каждый день 09:00, по будням 10:00, \
         каждый пн и ср 19:00, каждый час, после загрузок";
     all.push(function(
         SCHEDULE,
-        "Записать на потом напоминание или дело: на время, по дням, до события. Просят сказать, когда что-то \
-         появится или закончится, а этого ещё нет — запиши сюда проверку. Приложение начнёт само, поэтому не жди \
-         и не засыпай в команде",
+        &format!("Записать на потом то, о чём просит пользователь: напоминание или дело на время, по дням, до события. \
+         Просят сказать, когда что-то появится или закончится, а этого ещё нет — запиши сюда проверку. \
+         Приложение начнёт само, поэтому не жди и не засыпай в команде{meanwhile}"),
         json!({"what":s("О чём напомнить или что сделать. Полностью: эту переписку ты уже не увидишь"),
             "when":s(&format!("Когда, одним из видов: {forms}. Если ждать события: раз в 5 минут, пока не случится. \
                 Время «через …» не пересчитывай")),
@@ -207,6 +217,13 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
             &["left"],
         ),
         function(
+            WAIT,
+            "Подождать посреди задачи, пока что-то загружается, ставится или запускается, и сразу увидеть, что \
+             стало с окном. Вызывай вместо того, чтобы смотреть снова и снова",
+            json!({"seconds":n("Сколько ждать: программа открывается — 10, загрузка — 60, до 600")}),
+            &["seconds"],
+        ),
+        function(
             "run_command",
             &format!("Выполнить команду {shell} и получить вывод. Несколько команд разделяй ;. Знака && и команды wmic здесь нет, zip делает Compress-Archive. Здесь же считай: суммы, строки и средние по файлу. Не для окон и не для ожидания ввода"),
             json!({"command":s("Команда"),"dir":s("Папка запуска, по умолчанию рабочая"),
@@ -216,7 +233,8 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
         function(
             "read_file",
             &shared(
-                "Прочитать текстовый файл или посмотреть картинку. Чтобы что-то в нём посчитать, вызови run_command",
+                "Прочитать текстовый файл, лог или посмотреть картинку. Саму программу для этого запускать не нужно. \
+                 Чтобы что-то посчитать, вызови run_command",
                 "Три файла и больше",
             ),
             json!({"path":s("Путь"),"from_line":n("С какой строки"),"lines":n("Сколько строк")}),
@@ -338,7 +356,8 @@ pub fn schemas(access: &Access, skills: &[Skill]) -> Vec<Value> {
         function("list_windows", "Показать открытые окна и их ID", json!({}), &[]),
         function(
             "look",
-            "Показать содержимое окна и номера его элементов. Картинка долгая, она нужна, только если важен внешний вид",
+            "Показать содержимое окна и номера его элементов. Картинка долгая, она нужна, только если важен внешний вид. \
+             К игре и другим окнам без элементов она приложится сама. Если там загрузка, вызови wait",
             json!({"window_id":n(window),"find":s("Показать только элементы с этим текстом"),
                 "picture":b("true — добавить картинку окна"),"screen":b("true — картинка всего экрана")}),
             &[],
@@ -510,6 +529,7 @@ struct Args {
     how: String,
     pc_after: String,
     id: Num,
+    seconds: Num,
 }
 
 fn planned(a: &Args) -> Result<Step> {
@@ -624,6 +644,7 @@ pub fn parse(call: &ToolCall, workspace: &Path, vision: bool) -> Result<Tool> {
             Tool::Learn(Box::new(Lesson { name: a.name, recipe, old: None }))
         }
         PLAN => Tool::Plan(Plan::read(raw)?),
+        WAIT => Tool::Wait { seconds: a.seconds.get("seconds")?.unwrap_or(USUAL).clamp(1, LONGEST) },
         "open_app" => opening(&a.name, &a.path, workspace)?,
         "window" => Tool::Window {
             order: match a.act.trim() {
@@ -797,6 +818,7 @@ impl Tool {
             | Self::Play { .. }
             | Self::Helpers { .. }
             | Self::Plan(_)
+            | Self::Wait { .. }
             | Self::Skill { .. } => Risk::Free,
             Self::Schedule(Step::Add(order)) if !order.remind || order.then.is_some() => Risk::Ask,
             Self::Schedule(_) => Risk::Free,
@@ -881,6 +903,7 @@ impl Tool {
             Self::Learn(lesson) => format!("Запоминаю навык «{}»", lesson.name),
             Self::Skill { name } => format!("Подключаю навык {}", crate::text::clip(name, 80)),
             Self::Plan(plan) => plan.title(),
+            Self::Wait { seconds } => format!("Жду {}", spell(*seconds)),
             Self::Desktop(action) => window_title(action),
             Self::Browse(request) => page_title(request),
             Self::Foreign(deed) => deed.title(),
@@ -910,7 +933,7 @@ impl Tool {
                 let then = order.power().map(|then| format!("\nПотом {}", then.text())).unwrap_or_default();
                 format!("{}\n\nКогда: {}{then}", order.what, order.when(chrono::Local::now()))
             }
-            Self::Schedule(_) => String::new(),
+            Self::Schedule(_) | Self::Wait { .. } => String::new(),
             Self::Open { name } | Self::Skill { name } | Self::Window { name, .. } => name.clone(),
             Self::Search { query } | Self::Play { query, .. } | Self::Recall { query, .. } => query.clone(),
             Self::Page { url, .. } | Self::Site { url } => url.clone(),
@@ -966,6 +989,7 @@ impl Tool {
                     video.url
                 )))
             }
+            Self::Wait { seconds } => Ok(pause(Duration::from_secs(*seconds), cancel)),
             Self::Command { .. }
             | Self::Desktop(_)
             | Self::Browse(_)
@@ -982,6 +1006,22 @@ impl Tool {
             }
         }
     }
+}
+
+fn spell(seconds: u64) -> String {
+    match (seconds / 60, seconds % 60) {
+        (0, seconds) => format!("{seconds} с"),
+        (minutes, 0) => format!("{minutes} мин"),
+        (minutes, seconds) => format!("{minutes} мин {seconds} с"),
+    }
+}
+
+fn pause(whole: Duration, cancel: &AtomicBool) -> Output {
+    let start = Instant::now();
+    while start.elapsed() < whole && !cancel.load(Ordering::Acquire) {
+        thread::sleep(Duration::from_millis(100).min(whole.saturating_sub(start.elapsed())));
+    }
+    Output { waited: true, ..Output::text(format!("Прошло {}.", spell(start.elapsed().as_secs()))) }
 }
 
 fn open(name: &str, cancel: &AtomicBool) -> Result<Output> {

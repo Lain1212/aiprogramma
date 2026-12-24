@@ -56,6 +56,12 @@ pub fn line(text: &str, longest: usize) -> String {
     crate::text::clip(&text.split_whitespace().collect::<Vec<_>>().join(" "), longest)
 }
 
+pub fn replies(messages: &[ChatMessage], index: usize) -> bool {
+    let says = |m: &ChatMessage| m.role == Role::Assistant && !m.content.trim().is_empty();
+    let before = messages[..index].iter().rev().find(|m| m.role == Role::User || says(m));
+    says(&messages[index]) && before.is_some_and(|m| m.role == Role::User && m.added)
+}
+
 fn work(messages: &[ChatMessage]) -> &[ChatMessage] {
     &messages[task(messages).min(messages.len())..]
 }
@@ -98,6 +104,7 @@ pub fn steps<'a>(
         .filter_map(|m| m.tool.as_ref().map(|t| (m, t)))
         .map(|(m, t)| {
             let mark = match t.outcome {
+                Outcome::Ok if m.vain => "ничего не изменилось",
                 Outcome::Ok => "готово",
                 Outcome::Failed => "ошибка",
                 Outcome::Denied => "отклонено",
@@ -121,11 +128,16 @@ pub fn failures(messages: &[ChatMessage], keep: usize) -> Vec<String> {
     for message in messages {
         let Some(result) = &message.tool else { continue };
         let fine = result.outcome == Outcome::Ok;
-        if fine && message.aside.is_none() || message.content.starts_with("Не выполнялось") {
+        let worked = fine && !message.vain && message.aside.is_none();
+        if worked || message.content.starts_with("Не выполнялось") {
             continue;
         }
         let said = message.content.split("\n[").next().unwrap_or_default();
-        let why = if fine { "ничего нового не дало".into() } else { line(said, 160) };
+        let why = match fine {
+            true if message.vain => line(said.lines().next().unwrap_or_default(), 160),
+            true => "ничего нового не дало".into(),
+            false => line(said, 160),
+        };
         let line = format!("- {} — {why}", line(&result.title, 120));
         lines.retain(|known| *known != line);
         lines.push(line);
@@ -145,7 +157,7 @@ pub fn recap(messages: &[ChatMessage], window: &Window, room: usize) -> String {
     };
     let plans = |m: &&ChatMessage| m.tool.as_ref().is_some_and(|t| t.title.starts_with("План: "));
     let fine = |m: &&ChatMessage| m.tool.as_ref().is_some_and(|t| t.outcome == Outcome::Ok);
-    let done = hidden.iter().filter(fine).filter(|m| !plans(m));
+    let done = hidden.iter().filter(fine).filter(|m| !plans(m) && !m.vain);
     add("По этой задаче уже сделано", steps(done, (room / 150).clamp(12, 24), 100).join("\n"));
     add("Пробовал, не вышло", failures(hidden, FAILURES).join("\n"));
     let notes = messages.get(window.notes).filter(|_| window.notes > current);
@@ -184,16 +196,23 @@ mod tests {
     fn failures_are_told_once_and_with_a_reason() {
         let mut empty = act("Смотрю папку a", Outcome::Ok, "a\nb");
         empty.aside = Some(Aside::Failed);
+        let mut vain = act("Клик", Outcome::Ok, "В окне ничего не изменилось.\nwindow_id=1");
+        vain.vain = true;
         let messages = [
             act("Читаю a.txt", Outcome::Ok, "текст"),
             act("Читаю b.txt", Outcome::Failed, "Файла нет\n[Эта ошибка повторяется]"),
             act("Читаю b.txt", Outcome::Failed, "Файла нет"),
             act("Клик", Outcome::Denied, "Не выполнялось: предыдущий шаг не удался."),
             empty,
+            vain,
         ];
         assert_eq!(
             failures(&messages, 8),
-            ["- Читаю b.txt — Файла нет", "- Смотрю папку a — ничего нового не дало"]
+            [
+                "- Читаю b.txt — Файла нет",
+                "- Смотрю папку a — ничего нового не дало",
+                "- Клик — В окне ничего не изменилось."
+            ]
         );
         assert_eq!(failures(&messages, 1).len(), 1);
     }

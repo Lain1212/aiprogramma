@@ -1,5 +1,7 @@
 use super::{
-    Agent, Decision, Env, Output, Question, State, context, foreign,
+    Agent, Decision, Env, Output, Question, Rest, State, View,
+    album::Shot,
+    context, foreign,
     goal::Stuck,
     guard::{Shut, instead},
     kinds::{self, Nature},
@@ -32,6 +34,7 @@ const SHOWN: usize = 12;
 const FAILED: &str = "Не выполнялось: предыдущий шаг не удался.";
 pub(super) const PRIVATE: &str = "Это служебная папка приложения: переписка, настройки, журнал. Ответа на задачу там нет, а всё важное из разговора у тебя уже есть";
 pub(super) const LOGINS: &str = "Профиль браузера закрыт: в нём пароли и входы пользователя. Не читай его, не копируй и не запускай браузер заново";
+const BLIND: &str = "\nКартинок эта модель не видит. Работай в этом окне клавишами или скажи пользователю, что для него нужна модель со зрением.";
 const ROBOT: &str = "Проверку «я не робот» проходит только пользователь. Попроси его сделать это в окне браузера и остановись";
 
 impl Agent {
@@ -40,7 +43,7 @@ impl Agent {
             return;
         }
         let places = Places::new(env.workspace(), env.settings.picture_folder());
-        let vision = self.host.ready().is_some_and(|r| r.vision);
+        let vision = self.sees();
         let mode = env.settings.mode;
         while let Some(call) = self.upcoming(chat) {
             let parsed = foreign::parse(&call, &self.offer, &self.servers)
@@ -232,11 +235,10 @@ impl Agent {
             return self.completed(chat, env, output);
         }
         if matches!(tool, Tool::Open { .. } | Tool::Show { .. }) {
-            self.turn.window = None;
             self.turn.halt = Some("Не выполнялось. Программа открывается, вызови look.");
         }
-        if matches!(tool, Tool::Site { .. }) {
-            self.turn.window = None;
+        if matches!(tool, Tool::Open { .. } | Tool::Show { .. } | Tool::Site { .. }) {
+            (self.turn.window, self.turn.view) = (None, View::Window);
         }
         self.state = State::Working(tool.title());
         if let Tool::Undo { task, .. } = tool {
@@ -245,7 +247,7 @@ impl Agent {
         if let Tool::Recall { query, number } = tool {
             return self.recall(chat, env, query, number);
         }
-        let vision = self.host.ready().is_some_and(|r| r.vision);
+        let vision = self.sees();
         if let Tool::Foreign(deed) = tool {
             let servers = self.servers.clone();
             return self.work(move |cancel| deed.run(&servers, vision, cancel));
@@ -270,6 +272,23 @@ impl Agent {
             let _ = tx.send((number, result));
             wake();
         });
+    }
+
+    pub(super) fn rested(&mut self, chat: &mut ChatThread, env: &Env, output: Output) {
+        let State::Working(title) = &self.state else { return };
+        self.turn.rest = Some(Rest { title: title.clone(), passed: output.text });
+        let hurried = self.addition.is_some();
+        match self.turn.view {
+            View::Page if env.settings.browser && !hurried => {
+                let action = browser::Action::Look { find: String::new() };
+                self.browse(chat, env, browser::Request { action, aim: None });
+            }
+            View::Window if env.settings.windows && !hurried => {
+                let action = DesktopAction::Inspect { window_id: Some(0) };
+                self.control(chat, env, action, Approval::Ordinary);
+            }
+            _ => self.completed(chat, env, Output::default()),
+        }
     }
 
     fn control(
@@ -359,7 +378,7 @@ impl Agent {
                 Output { failed: true, observation, ..Output::text(e) }
             }
             browser::Event::Done(seen) => {
-                self.turn.smooth = seen.changed;
+                (self.turn.smooth, self.turn.view) = (seen.changed, View::Page);
                 if seen.moved {
                     self.turn.halt = Some("Не выполнялось. Сначала посмотри, что стало со страницей.");
                 }
@@ -384,26 +403,46 @@ impl Agent {
             self.turn.halt = Some("Не выполнялось. Сначала проверь, появился ли текст.");
         }
         self.turn.smooth = seen.verified;
+        if seen.image.is_some() && !self.sees() {
+            text.push_str(BLIND);
+        }
         let whole_screen = matches!(action, DesktopAction::Screenshot { window_id: None });
         let image = seen.image.and_then(|bytes| {
             if whole_screen { crate::images::shrink(&bytes).ok() } else { Some(bytes) }
         });
         if seen.window.is_some() || !action.read_only() {
             self.turn.snapshot = seen.snapshot_id;
-            self.turn.window = seen.window;
+            (self.turn.window, self.turn.view) = (seen.window, View::Window);
             self.turn.target = seen.target;
         }
         let observation = seen.full || image.is_some();
-        Output { text, image, observation, ..Output::default() }
+        Output { text, image, observation, vain: seen.vain, ..Output::default() }
+    }
+
+    fn sees(&self) -> bool {
+        self.host.ready().is_some_and(|ready| ready.vision)
+    }
+
+    fn compared(&mut self, output: &Output) -> Option<Shot> {
+        let picture = output.image.as_deref().filter(|_| self.sees())?;
+        self.turn.album.place(picture)
     }
 
     pub(super) fn completed(&mut self, chat: &mut ChatThread, env: &Env, mut output: Output) {
-        let title = match &self.state {
-            State::Working(title) => title.clone(),
+        let rest = self.turn.rest.take();
+        let title = match (&rest, &self.state) {
+            (Some(rest), _) => rest.title.clone(),
+            (None, State::Working(title)) => title.clone(),
             _ => String::new(),
         };
+        let shot = self.compared(&output);
+        let (picture, pictured) = (shot.map(|shot| shot.number), shot.is_some_and(|shot| shot.new));
         let said = output.text.clone();
         let mut stuck = None;
+        if let Some(rest) = rest {
+            output.failed = false;
+            output.text = format!("{}\n{said}", rest.passed).trim_end().to_owned();
+        }
         output.text.push_str(self.turn.guard.ended(output.failed));
         if output.failed {
             self.turn.halt = Some(FAILED);
@@ -425,16 +464,23 @@ impl Agent {
         }
         self.reassure(&mut output);
         let Some(call) = self.turn.queue.front().cloned() else { return self.next(chat, env) };
-        let key = watch::mark(&call, &said);
+        let waits = call.name == kinds::WAIT;
+        let later = matches!(call.name.as_str(), kinds::SCHEDULE | kinds::PLANS);
+        let key = match (waits, later) {
+            (true, _) => watch::view(&said, picture),
+            (_, true) => watch::worded(&call, &said, picture),
+            _ => watch::mark(&call, &said, picture),
+        };
         let count = self.turn.repeats.entry(key).or_default();
         *count += 1;
         let (count, repeat) = (*count, Stuck::Repeat(title.clone()));
-        if count >= self.patience(&repeat) {
+        if !waits && count >= self.patience(&repeat) {
             stuck = stuck.or(Some(repeat));
-        } else if count >= 3 {
-            output.text.push_str(
-                "\n[Этот вызов уже давал тот же результат. Попробуй другой способ или спроси пользователя]",
-            );
+        } else if !waits && count >= 3 {
+            output.text.push_str(&format!(
+                "\n[Этот вызов уже давал тот же результат. Попробуй другой способ.{}]",
+                patiently(env)
+            ));
         }
         let acted = !output.failed && call.name != kinds::PLAN;
         let fruitful = acted || output.changed;
@@ -447,16 +493,18 @@ impl Agent {
         if acted && (changed || call.name == "run_command") {
             self.turn.guard.moved_on();
         }
-        if fruitful && stuck.is_none() && self.advise(chat, &call, &said, changed, &mut output) {
-            stuck = Some(Stuck::Circle);
+        let advised = fruitful && !waits;
+        if advised && stuck.is_none() {
+            let advice = self.turn.watch.step(&call, &said, changed, pictured);
+            stuck = self.advise(chat, env, advice, &mut output).then_some(Stuck::Circle);
         }
-        let useful = fruitful && !self.turn.watch.old();
+        let useful = fruitful && (waits || !self.turn.watch.old());
         self.record(chat, env, &title, output, false);
         let moved = acted && self.turn.halt.is_some();
         let looked = !moved && nature != Nature::Changes;
         let needed = self.pressed(&call, &title, &said, acted && changed && !moved, looked);
         let step = match nature {
-            Nature::Inputs | Nature::Checks => watch::worded(&call, &said),
+            Nature::Inputs | Nature::Checks if !waits => watch::worded(&call, &said, picture),
             _ => key,
         };
         if needed {
@@ -476,25 +524,19 @@ impl Agent {
             let page = call.name == kinds::BROWSER && call.arguments.contains("\"look\"");
             page || kinds::of(&call.name).nature == Nature::Checks
         });
-        if checks && self.turn.proven && !output.failed {
+        let waits = self.turn.queue.front().is_some_and(|call| call.name == kinds::WAIT);
+        if checks && !waits && self.turn.proven && !output.failed {
             self.turn.smooth = true;
             output.text.push_str(
-                "\n[Прошлое действие уже подтверждено. Если задача выполнена, сразу ответь. Если нет, делай следующий шаг.]",
+                "\n[Прошлое действие уже подтверждено. Если задача выполнена, сразу ответь. Если что-то ещё загружается, вызови wait. Иначе делай следующий шаг.]",
             );
         }
         self.turn.proven = self.turn.smooth && !checks;
     }
 
-    fn advise(
-        &mut self,
-        chat: &ChatThread,
-        call: &ToolCall,
-        said: &str,
-        changed: bool,
-        output: &mut Output,
-    ) -> bool {
+    fn advise(&mut self, chat: &ChatThread, env: &Env, advice: Advice, output: &mut Output) -> bool {
         let goal = context::goal(&chat.messages);
-        output.text.push_str(&match self.turn.watch.step(call, said, changed) {
+        output.text.push_str(&match advice {
             Advice::Go => return false,
             Advice::Stop => return true,
             Advice::Warn if self.turn.way.stuck() => return true,
@@ -502,7 +544,8 @@ impl Agent {
                 "\n[Сверься с задачей пользователя: {goal}. Если просмотрено ещё не всё нужное, продолжай с того же места. Если всё, переходи к следующей части. Если этот способ к цели не ведёт, выбери другой.]"
             ),
             Advice::Warn => format!(
-                "\n[Нового в результатах нет уже несколько шагов. Не повторяй этот способ с другими словами. Задача пользователя: {goal}. Реши, чего именно не хватает, и сделай иначе или скажи, что мешает.]"
+                "\n[Нового в результатах нет уже несколько шагов. Не повторяй этот способ с другими словами. Задача пользователя: {goal}. Реши, чего именно не хватает, и сделай иначе или скажи, что мешает.{}]",
+                patiently(env)
             ),
         });
         self.turn.doubt = true;
@@ -512,9 +555,8 @@ impl Agent {
     pub(super) fn record(&mut self, chat: &mut ChatThread, env: &Env, title: &str, out: Output, denied: bool) {
         let Some(call) = self.turn.queue.pop_front() else { return };
         let mut message = ChatMessage::new(Role::Tool, out.text);
-        message.looked = out.looked;
-        let vision = self.host.ready().is_some_and(|r| r.vision);
-        if let Some(bytes) = out.image.filter(|_| vision || foreign::named(&call.name))
+        (message.looked, message.vain) = (out.looked, out.vain);
+        if let Some(bytes) = out.image.filter(|_| self.sees() || foreign::named(&call.name))
             && let Ok(name) = env.store.save_image(&bytes)
         {
             message.images.push(name);
@@ -549,6 +591,13 @@ impl Agent {
         while let Some(call) = self.turn.queue.front().cloned() {
             self.record(chat, env, kinds::of(&call.name).label, Output::text(why.into()), true);
         }
+    }
+}
+
+fn patiently(env: &Env) -> &'static str {
+    match env.settings.mode {
+        Mode::Chat => "",
+        _ => " Если что-то ещё загружается или выполняется, подожди через wait.",
     }
 }
 

@@ -59,6 +59,7 @@ pub const PLANS: &str = "plans";
 pub const POWER: &str = "turn_off_pc";
 pub const UNDO: &str = "undo_changes";
 pub const LEARN: &str = "save_skill";
+pub const WAIT: &str = "wait";
 pub const RECALL: &str = "search_chats";
 const FOREIGN: &str = crate::mcp::USE;
 
@@ -95,6 +96,7 @@ const ALL: &[Kind] = &[
     kind(SKILL, "Навык", Skill, Looks, Text),
     kind(LEARN, "Новый навык", Skill, Changes, Plain),
     kind(PLAN, "План", Other, Looks, Plain),
+    kind(WAIT, "Ожидание", Clock, Checks, Plain),
     kind(BROWSER, "Действие на сайте", Globe, Inputs, Plain),
     kind("open_app", "Открытие программы", Window, Changes, Plain),
     kind("window", "Управление окном", Window, Changes, Plain),

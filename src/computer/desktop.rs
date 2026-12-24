@@ -434,6 +434,7 @@ pub struct Observation {
     pub full: bool,
     pub moved: bool,
     pub files: bool,
+    pub vain: bool,
 }
 
 impl Observation {
@@ -450,6 +451,7 @@ impl Observation {
             full: false,
             moved: false,
             files: false,
+            vain: false,
         }
     }
 }
@@ -613,7 +615,7 @@ impl Desktop {
             FindElement { window_id, query } => {
                 ensure!(!query.trim().is_empty(), "Нужна строка поиска");
                 let window = state::resolve(driver, Some(*window_id))?;
-                let snapshot = self.recognize(Snapshot::capture(driver, window, false)?);
+                let snapshot = self.recognize(Snapshot::look(driver, window, false)?);
                 self.observe(snapshot, Some(query))
             }
             VerifyElement {

@@ -19,6 +19,7 @@ mod exam;
 mod falls;
 mod goal;
 mod scout;
+mod wait;
 
 struct Bench {
     agent: Agent,
@@ -398,6 +399,7 @@ fn one_answer_can_hold_a_plan_for_a_window() {
             full: moved,
             moved,
             files: window == 8,
+            vain: false,
         })
     };
     b.settings.think = true;
@@ -981,6 +983,7 @@ fn screen(text: &str) -> Observation {
         full: true,
         moved: false,
         files: false,
+        vain: false,
     }
 }
 

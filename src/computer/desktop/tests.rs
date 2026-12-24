@@ -797,6 +797,53 @@ fn drag_rechecks_both_pixel_targets_and_window_extent() {
 }
 
 #[test]
+fn a_window_that_only_draws_is_shown_as_a_picture() {
+    struct Game(TestDriver);
+    impl Rpc for Game {
+        fn call(&mut self, tool: &str, args: Value) -> Result<Value> {
+            let mut result = self.0.call(tool, args.clone())?;
+            if tool == "get_window_state" && args["include_screenshot"] == true {
+                let data = STANDARD.encode(picture(7));
+                result["content"] = json!([{"type":"image","mimeType":"image/png","data":data}]);
+                result["structuredContent"]["screenshot_width"] = json!(32);
+                result["structuredContent"]["screenshot_height"] = json!(32);
+            }
+            Ok(result)
+        }
+        fn wait(&mut self, _: u64) {}
+        fn front(&self, window: u64) -> bool {
+            self.0.front(window)
+        }
+    }
+    let open = |inner: Value| {
+        let mut driver = TestDriver::new("");
+        driver.states.truncate(1);
+        driver.states[0]["elements"] = json!([
+            inner,
+            {"element_index":9,"role":"TitleBar","label":"Космос"},
+            {"element_index":10,"role":"MenuBar","label":"System","parent_index":9},
+            {"element_index":11,"role":"MenuItem","label":"System","parent_index":10},
+            {"element_index":12,"role":"Button","label":"Minimize","parent_index":9},
+            {"element_index":13,"role":"Button","label":"Close","parent_index":9}
+        ]);
+        Game(driver)
+    };
+    let look = DesktopAction::Inspect { window_id: Some(87) };
+    let find = DesktopAction::FindElement { window_id: 87, query: "Играть".into() };
+    let mut game = open(json!({"element_index":1,"role":"Pane","label":"Космос"}));
+    let mut desktop = Desktop::default();
+    assert!(desktop.run(&mut game, &find).unwrap().image.is_some());
+    let seen = desktop.run(&mut game, &look).unwrap();
+    assert!(seen.image.is_some() && seen.text.contains("только на снимке"), "{}", seen.text);
+    let click = action(json!({"op":"click","x":10,"y":10,"window_id":87,"snapshot_id":seen.snapshot_id}));
+    let after = desktop.run(&mut game, &click).unwrap();
+    assert!(after.vain && after.image.is_some() && after.text.starts_with("В окне ничего не изменилось"), "{}", after.text);
+    let mut usual = open(json!({"element_index":1,"role":"Button","label":"Играть"}));
+    let seen = Desktop::default().run(&mut usual, &look).unwrap();
+    assert!(seen.image.is_none() && seen.text.contains("1 Button \"Играть\""), "{}", seen.text);
+}
+
+#[test]
 fn pixels_without_window_screenshot_are_rejected() {
     let mut driver = TestDriver::new("");
     let mut desktop = driver.inspect();

@@ -127,7 +127,7 @@ fn hear(text: &str, today: NaiveDate) -> Result<Heard> {
 pub fn parse(text: &str, now: DateTime<Local>) -> Result<When> {
     let today = now.date_naive();
     let heard = hear(text, today)?;
-    if heard.loaded {
+    if heard.loaded && !(heard.until && heard.span.is_some()) {
         return Ok(When::Loaded);
     }
     let time = || heard.time.with_context(|| format!("Не хватает времени. {FORMS}"));
@@ -249,6 +249,8 @@ mod tests {
             ("сейчас", "сегодня в 12:00"),
             ("каждые 90 минут", "раз в 1 ч 30 мин"),
             ("после загрузок", "когда закончатся загрузки"),
+            ("пока не закончатся загрузки", "когда закончатся загрузки"),
+            ("раз в 5 минут, пока не закончится загрузка", "раз в 5 мин, пока не дождусь"),
         ] {
             let when = parse(words, now).unwrap_or_else(|e| panic!("{words}: {e}"));
             assert_eq!(told(&when, now), expected, "{words}");

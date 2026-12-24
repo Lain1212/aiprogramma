@@ -312,7 +312,8 @@ impl Hub {
         let last = chat.messages.iter().rev().find(|m| m.role == Role::Assistant)?;
         let said = if last.content.is_empty() { last.notice.as_deref()? } else { &last.content };
         let line = said.split_whitespace().collect::<Vec<_>>().join(" ");
-        Some(Told { title: "Готово", text: text::clip(&line, 200) })
+        let title = if chat.goal.missed { "Сделано не всё" } else { "Готово" };
+        Some(Told { title, text: text::clip(&line, 200) })
     }
 
     pub fn stayed(&mut self) {

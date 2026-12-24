@@ -247,7 +247,7 @@ fn show(desk: &Desk, chat: &ChatThread, index: usize, live: bool, items: &mut Ve
         Role::Tool => items.extend(step(chat, index)),
         Role::Assistant => {
             let acting = story::acting(message, live, &desk.agent.state);
-            let aside = acting && message.content.chars().count() < story::ASIDE;
+            let aside = story::remark(&chat.messages, index, acting);
             let plan = if aside { message.content.trim() } else { "" };
             let thinking = message.thinking.trim();
             if !thinking.is_empty() || !plan.is_empty() {

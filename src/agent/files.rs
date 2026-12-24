@@ -252,6 +252,8 @@ fn size(bytes: u64) -> String {
     }
 }
 
+const SHELVES: [&str; 4] = ["appdata", "program files", "program files (x86)", "programdata"];
+
 fn junk(path: &Path, name: &str) -> bool {
     const NAMES: [&str; 18] = [
         "$recycle.bin", ".cache", ".cargo", ".git", ".gradle", ".nuget", ".rustup", ".venv",
@@ -327,7 +329,7 @@ pub fn list(path: &Path, find: &str, text: &str, cancel: &AtomicBool) -> Result<
     let deep = !find.is_empty() || !text.is_empty();
     let (mut rows, mut named) = (Vec::new(), Vec::new());
     let mut pending = vec![(path.to_owned(), 0)];
-    let mut seen = 0;
+    let (mut seen, mut passed) = (0, Vec::new());
     while let Some((dir, depth)) = pending.pop() {
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
@@ -340,6 +342,9 @@ pub fn list(path: &Path, find: &str, text: &str, cancel: &AtomicBool) -> Result<
             let Ok(meta) = entry.path().symlink_metadata() else { continue };
             let name = entry.file_name().to_string_lossy().into_owned();
             if deep && meta.is_dir() && junk(&entry.path(), &name) {
+                if SHELVES.contains(&name.to_lowercase().as_str()) && passed.len() < SHELVES.len() {
+                    passed.push(entry.path().display().to_string());
+                }
                 continue;
             }
             let inside = match text.is_empty() {
@@ -377,6 +382,13 @@ pub fn list(path: &Path, find: &str, text: &str, cancel: &AtomicBool) -> Result<
     }
     if rows.is_empty() && !find.is_empty() && text.is_empty() {
         out.push_str("Файлов с таким именем нет. Слова внутри файлов ищет поле text.\n");
+    }
+    if !passed.is_empty() {
+        let _ = writeln!(
+            out,
+            "Сюда поиск не заходил, а там лежат программы, их данные и логи: {}. Если нужно, поищи прямо там, указав папку в path.",
+            passed.join(", ")
+        );
     }
     for (i, (file, name, bytes, inside)) in rows.iter().enumerate() {
         if i == 300 || out.len() > MAX_CHARS {
@@ -622,6 +634,21 @@ mod tests {
             assert_eq!(count(find), 2, "{find}");
         }
         assert_eq!((count("смета, май"), count("*.gif|*.bmp")), (1, 0));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_search_says_where_it_did_not_go() {
+        let dir = dir();
+        let inner = dir.join("AppData/Roaming/Игра/logs");
+        fs::create_dir_all(&inner).unwrap();
+        fs::write(inner.join("client.log"), "ошибка").unwrap();
+        let look = |at: &Path, find| list(at, find, "", &AtomicBool::new(false)).unwrap().text;
+        let found = look(&dir, "*.log");
+        let missed = dir.join("AppData").display().to_string();
+        assert!(found.contains("найдено: 0\n") && found.contains(&missed) && found.contains("логи"), "{found}");
+        assert!(look(&dir.join("AppData"), "*.log").contains("client.log"));
+        assert!(!look(&dir, "").contains("не заходил"));
         fs::remove_dir_all(dir).unwrap();
     }
 

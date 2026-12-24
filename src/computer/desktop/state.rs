@@ -2,7 +2,7 @@ use super::*;
 use crate::text::clip;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Write,
 };
 
@@ -374,7 +374,23 @@ impl Snapshot {
     }
 
     pub fn poor(&self) -> bool {
-        self.degraded || self.lines().len() < 2
+        self.degraded || self.contents() == 0
+    }
+
+    fn contents(&self) -> usize {
+        let lines = self.lines();
+        let mut frame = HashSet::new();
+        let inner = self.elements.iter().filter(|e| {
+            let Some(index) = e["element_index"].as_u64() else { return false };
+            let inside = e["parent_index"].as_u64().is_some_and(|at| frame.contains(&at));
+            if inside || e["role"] == "TitleBar" {
+                frame.insert(index);
+                return false;
+            }
+            let holder = matches!(e["role"].as_str(), Some("Window" | "Pane"));
+            !holder && lines.contains_key(&index)
+        });
+        inner.count()
     }
 
     pub fn actionable(&self) -> bool {
@@ -475,11 +491,14 @@ impl Snapshot {
     pub fn render(&self, query: Option<&str>) -> Observation {
         let target = self.window.label();
         let mut out = format!("{}\n", self.window.brief());
-        if self.degraded {
-            out.push_str("Список элементов неполон, смотри на картинку.\n");
-        } else if self.partial {
-            out.push_str("Получена часть элементов.\n");
-        }
+        out.push_str(match (self.contents(), &self.image) {
+            (0, Some(_)) => "Что внутри окна, видно только на снимке. Нажимай по точкам: click с x и y.\n",
+            (0, None) => "Прочитать, что внутри окна, не удалось.\n",
+            (_, Some(_)) if self.degraded => "Список элементов неполон, смотри на картинку.\n",
+            _ if self.degraded => "Список элементов неполон.\n",
+            _ if self.partial => "Получена часть элементов.\n",
+            _ => "",
+        });
         if let Some(png) = &self.image
             && let Ok((w, h)) =
                 image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png)
@@ -545,6 +564,7 @@ impl Snapshot {
             full: true,
             moved: false,
             files: self.files(),
+            vain: false,
         }
     }
 }

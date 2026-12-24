@@ -264,6 +264,8 @@ pub struct ChatMessage {
     pub notice: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub looked: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vain: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hint: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -295,6 +297,7 @@ impl ChatMessage {
             planned: None,
             notice: None,
             looked: false,
+            vain: false,
             hint: String::new(),
             undone: String::new(),
             aside: None,

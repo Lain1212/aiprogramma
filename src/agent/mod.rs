@@ -1,5 +1,6 @@
 mod act;
 mod again;
+mod album;
 mod clean;
 pub mod context;
 mod crew;
@@ -70,6 +71,8 @@ pub struct Output {
     pub settled: bool,
     pub looked: bool,
     pub changed: bool,
+    pub vain: bool,
+    pub waited: bool,
     pub aside: Option<Aside>,
 }
 
@@ -168,6 +171,19 @@ impl<'a> Env<'a> {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum View {
+    #[default]
+    Nothing,
+    Window,
+    Page,
+}
+
+struct Rest {
+    title: String,
+    passed: String,
+}
+
 #[derive(Default)]
 struct Turn {
     id: String,
@@ -186,8 +202,11 @@ struct Turn {
     snapshot: Option<String>,
     target: String,
     window: Option<u64>,
+    view: View,
+    rest: Option<Rest>,
     halt: Option<&'static str>,
     watch: watch::Watch,
+    album: album::Album,
     way: goal::Way,
     last: bool,
     doubt: bool,
@@ -360,6 +379,9 @@ impl Agent {
                 self.record(chat, env, &title, Output::text(why.into()), true);
                 self.heed(chat, env);
             }
+            State::Working(_) if self.turn.queue.front().is_some_and(|call| call.name == kinds::WAIT) => {
+                self.cancel.store(true, Ordering::Release);
+            }
             State::Idle | State::Working(_) => (),
         }
     }
@@ -393,11 +415,11 @@ impl Agent {
         message.undone = unmade;
         message.added = true;
         chat.push(message);
-        let Turn { id, granted, sites, guard, started, snapshot, target, window, trail, way, .. } =
+        let Turn { id, granted, sites, guard, started, snapshot, target, window, view, trail, way, .. } =
             std::mem::take(&mut self.turn);
         let (guard, way) = (guard.kept(), way.afresh());
         self.turn =
-            Turn { id, granted, sites, guard, started, snapshot, target, window, trail, way, ..Turn::default() };
+            Turn { id, granted, sites, guard, started, snapshot, target, window, view, trail, way, ..Turn::default() };
         self.generate(chat, env);
         true
     }
@@ -434,6 +456,7 @@ impl Agent {
                 match output.aside.take() {
                     Some(aside) => self.guarded(chat, env, aside, output),
                     None if self.crew.is_some() => self.errand_done(chat, env, output),
+                    None if output.waited => self.rested(chat, env, output),
                     None => self.completed(chat, env, output),
                 }
             }

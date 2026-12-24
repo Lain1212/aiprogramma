@@ -128,12 +128,16 @@ impl Hub {
             true => format!("Напоминание. Должно было прийти {}", said(next, Local::now())),
             false => "Напоминание".to_owned(),
         };
-        self.plans.notes.push((from.clone(), format!("{title}: {}", order.what)));
+        let note = (from.clone(), format!("{title}: {}", order.what));
+        if !self.plans.notes.contains(&note) {
+            self.plans.notes.push(note);
+        }
         self.show_card(title, order.what, from, true);
     }
 
     fn show_card(&mut self, title: String, text: String, chat: String, again: bool) {
         self.front.announce(&title, &text);
+        self.plans.cards.retain(|card| (&card.text, card.again) != (&text, again));
         self.plans.cards.push(Card { title, text, again, chat });
     }
 
@@ -158,7 +162,7 @@ impl Hub {
         let Some(Card { text, chat, .. }) = self.plans.cards.get(card).cloned() else { return };
         self.dismiss(card);
         let when = When::Once(Utc::now() + chrono::Duration::minutes(SNOOZE.into()));
-        let order = Order { what: text, remind: true, when, then: None };
+        let order = Order { what: text, remind: true, when, then: None, spoken: String::new() };
         self.report(|hub| hub.desk.agent.agenda.add(order, &chat, true, Local::now()).map(drop));
     }
 

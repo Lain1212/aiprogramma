@@ -30,7 +30,7 @@ pub struct Watch {
 }
 
 impl Watch {
-    pub fn step(&mut self, call: &ToolCall, result: &str, changed: bool) -> Advice {
+    pub fn step(&mut self, call: &ToolCall, result: &str, changed: bool, pictured: bool) -> Advice {
         let text = format!("{} {}", call.name, call.arguments);
         let near = alike(&text, &self.last) > 0.85;
         self.last = text;
@@ -45,7 +45,7 @@ impl Watch {
             self.stale = self.stale.saturating_sub(2);
             return Advice::Go;
         }
-        let unseen = place(call).is_some_and(|at| self.places.insert(at));
+        let unseen = place(call).is_some_and(|at| self.places.insert(at)) || pictured;
         if unseen && call.name == "read_file" {
             self.stale = self.stale.saturating_sub(1);
             return Advice::Go;
@@ -84,14 +84,18 @@ impl Watch {
     }
 }
 
-pub fn mark(call: &ToolCall, result: &str) -> u64 {
+pub fn mark(call: &ToolCall, result: &str, picture: Option<usize>) -> u64 {
     let mut hasher = DefaultHasher::new();
-    (&call.name, &call.arguments, result).hash(&mut hasher);
+    (&call.name, &call.arguments, result, picture).hash(&mut hasher);
     hasher.finish()
 }
 
-pub fn worded(call: &ToolCall, result: &str) -> u64 {
-    mark(call, &result.replace(|c: char| c.is_ascii_digit(), ""))
+pub fn worded(call: &ToolCall, result: &str, picture: Option<usize>) -> u64 {
+    mark(call, &result.replace(|c: char| c.is_ascii_digit(), ""), picture)
+}
+
+pub fn view(result: &str, picture: Option<usize>) -> u64 {
+    mark(&ToolCall::default(), result, picture)
 }
 
 fn place(call: &ToolCall) -> Option<String> {
@@ -139,7 +143,7 @@ mod tests {
         for i in 0..10 {
             query += "_ручка";
             let script = format!("$url = 'https://shop/search?text='; $page = Load $url{}{query}", "x".repeat(200));
-            advice.push(watch.step(&call("run_command", script), &format!("{query} {page} {i}"), false));
+            advice.push(watch.step(&call("run_command", script), &format!("{query} {page} {i}"), false, false));
         }
         assert_eq!(advice[..4], [Advice::Go, Advice::Go, Advice::Go, Advice::Warn]);
         assert_eq!(advice[6], Advice::Stop);
@@ -151,7 +155,7 @@ mod tests {
         let page = "alpha beta gamma delta epsilon zeta eta theta";
         let advice: Vec<_> = ["Get-Content a", "type a | more", "cat ./a", "[IO.File]::ReadAllText('a')"]
             .iter()
-            .map(|script| watch.step(&call("run_command", (*script).into()), page, false))
+            .map(|script| watch.step(&call("run_command", (*script).into()), page, false, false))
             .collect();
         assert_eq!(advice[3], Advice::Warn);
     }
@@ -162,18 +166,18 @@ mod tests {
         for i in 0..11 {
             let text: String = (0..20).map(|w| format!("слово{i}x{w} ")).collect();
             let args = format!("{{\"path\":\"C:\\\\Проект\\\\src\\\\часть{i}.rs\"}}");
-            assert_eq!(watch.step(&call("read_file", args), &text, false), Advice::Go, "{i}");
+            assert_eq!(watch.step(&call("read_file", args), &text, false, false), Advice::Go, "{i}");
         }
         let mut watch = Watch::default();
         for i in 0..11 {
             let args = format!("Copy-Item a{i} b{i}");
-            assert_eq!(watch.step(&call("run_command", args), "Готово, код 0\n(вывода нет)", false), Advice::Go);
+            assert_eq!(watch.step(&call("run_command", args), "Готово, код 0\n(вывода нет)", false, false), Advice::Go);
         }
         let mut watch = Watch::default();
         let errors = "error in main.rs line ten: expected semicolon found brace";
         for i in 0..20 {
-            assert_eq!(watch.step(&call("edit_file", format!("правка {i}")), "Изменён", true), Advice::Go);
-            assert_eq!(watch.step(&call("run_command", "cargo build".into()), errors, false), Advice::Go);
+            assert_eq!(watch.step(&call("edit_file", format!("правка {i}")), "Изменён", true, false), Advice::Go);
+            assert_eq!(watch.step(&call("run_command", "cargo build".into()), errors, false, false), Advice::Go);
         }
     }
 
@@ -182,13 +186,13 @@ mod tests {
         let mut watch = Watch::default();
         for i in 0..60 {
             let script = format!("Set-Content часть{i}.py 'print({i})'");
-            assert_eq!(watch.step(&call("run_command", script), "Готово, код 0\n(вывода нет)", true), Advice::Go, "{i}");
+            assert_eq!(watch.step(&call("run_command", script), "Готово, код 0\n(вывода нет)", true, false), Advice::Go, "{i}");
         }
         let said = "Traceback line ten in module main: undefined name result";
         let advice: Vec<_> = (0..7)
             .map(|i| {
                 let script = format!("Set-Content main.py '{}{i}'; python main.py", "код ".repeat(60));
-                watch.step(&call("run_command", script), said, true)
+                watch.step(&call("run_command", script), said, true, false)
             })
             .collect();
         assert_eq!((advice[0], advice[3], advice[6]), (Advice::Go, Advice::Warn, Advice::Stop));
@@ -199,7 +203,7 @@ mod tests {
         let mut watch = Watch::default();
         let mut read = |i: usize| {
             let call = call("read_file", format!("{{\"path\":\"отзыв{i}.txt\"}}"));
-            watch.step(&call, "отзыв покупателя: всё хорошо, доставка быстрая, спасибо магазину", false)
+            watch.step(&call, "отзыв покупателя: всё хорошо, доставка быстрая, спасибо магазину", false, false)
         };
         assert!((0..100).all(|i| read(i) == Advice::Go));
         assert!((0..100).any(|_| read(5) == Advice::Stop));
@@ -209,9 +213,21 @@ mod tests {
     fn a_growing_counter_is_not_news() {
         let click = call("browser", "{\"do\":\"click\",\"element_index\":27}".into());
         let (first, second) = ("Корзина (45)", "Корзина (46)");
-        assert_ne!(mark(&click, first), mark(&click, second));
-        assert_eq!(worded(&click, first), worded(&click, second));
-        assert_ne!(worded(&click, first), worded(&click, "Каталог (45)"));
+        assert_ne!(mark(&click, first, None), mark(&click, second, None));
+        assert_eq!(worded(&click, first, None), worded(&click, second, None));
+        assert_ne!(worded(&click, first, None), worded(&click, "Каталог (45)", None));
+    }
+
+    #[test]
+    fn a_window_that_only_draws_is_watched_by_its_pictures() {
+        let look = call("look", "{}".into());
+        let frame = "window_id=7 game.exe Игра, Система, Свернуть, Развернуть, Закрыть";
+        assert_ne!(worded(&look, frame, Some(1)), worded(&look, frame, Some(2)));
+        let mut watch = Watch::default();
+        assert!((0..20).all(|_| !matches!(watch.step(&look, frame, false, true), Advice::Warn | Advice::Stop)));
+        assert!((0..20).any(|_| watch.step(&look, frame, false, false) == Advice::Stop));
+        let mut watch = Watch::default();
+        assert!((0..LIMIT * 2).any(|_| watch.step(&look, frame, false, true) == Advice::Stop), "живая заставка не вечный повод смотреть");
     }
 
     #[test]
@@ -219,7 +235,7 @@ mod tests {
         let mut watch = Watch::default();
         let mut open = |i: usize| {
             let call = call("open_page", format!("{{\"url\":\"https://shop.ru/item/{i}\"}}"));
-            watch.step(&call, "товар дня: скидка, доставка завтра, отзывы, гарантия, купить", false)
+            watch.step(&call, "товар дня: скидка, доставка завтра, отзывы, гарантия, купить", false, false)
         };
         let advice: Vec<_> = (0..LIMIT).map(&mut open).collect();
         assert!(advice.iter().all(|a| matches!(a, Advice::Go | Advice::Check)));
@@ -232,7 +248,7 @@ mod tests {
         let mut watch = Watch::default();
         let mut look = |i: usize, new: usize| {
             let text: String = (0..9).map(|w| format!("новое{}x{w} ", if w < new { i } else { 0 })).collect();
-            watch.step(&call("run_command", format!("{i}{i}{i} совсем другое {i}")), &text, false)
+            watch.step(&call("run_command", format!("{i}{i}{i} совсем другое {i}")), &text, false, false)
         };
         let advice: Vec<_> = (0..LIMIT * 2).map(|i| look(i, 9)).collect();
         assert_eq!((advice[CHECK - 1], advice[CHECK * 2 - 1]), (Advice::Check, Advice::Check));

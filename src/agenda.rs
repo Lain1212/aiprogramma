@@ -45,6 +45,8 @@ pub struct Order {
     pub remind: bool,
     pub when: When,
     pub then: Option<Power>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub spoken: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -131,17 +133,25 @@ impl Order {
         };
         let when = words::parse(words.when, now)?;
         let remind = !own && !matches!(when, When::Check(_));
-        Ok(Self { what: crate::text::clip(what, 2000), remind, when, then })
+        let spoken = words.when.trim().to_lowercase();
+        Ok(Self { what: crate::text::clip(what, 2000), remind, when, then, spoken })
     }
 
     pub fn off(how: &str, when: &str, now: DateTime<Local>) -> Result<Self> {
         let power = power(how)?;
+        let spoken = when.trim().to_lowercase();
         let when = words::parse(when, now)?;
         ensure!(
             !matches!(when, When::Check(_) | When::Every(_)),
             "Само событие проверяет schedule: запиши проверку туда, а в pc_after — что сделать с компьютером"
         );
-        Ok(Self { what: power.text().into(), remind: true, when, then: Some(power) })
+        Ok(Self { what: power.text().into(), remind: true, when, then: Some(power), spoken })
+    }
+
+    fn repeats(&self, other: &Self) -> bool {
+        let named = !self.spoken.is_empty() && self.spoken == other.spoken;
+        (&self.what, self.remind, self.then) == (&other.what, other.remind, other.then)
+            && (named || self.when == other.when)
     }
 
     pub fn power(&self) -> Option<Power> {
@@ -206,8 +216,12 @@ impl Agenda {
             order.when != When::Loaded || self.loading,
             "Приложение сейчас ничего не скачивает. Если загрузка идёт в другой программе, запиши в schedule проверку: when — «раз в 5 минут, пока не случится», what — как это узнать"
         );
-        if let Some(same) = self.plans.iter().find(|plan| plan.on && plan.order == order) {
-            return Ok(format!("Такое дело уже есть, номер {}", same.id));
+        if let Some(same) = self.plans.iter().find(|plan| plan.on && plan.from == from && plan.order.repeats(&order)) {
+            return Ok(format!(
+                "Такое дело уже есть, номер {}: {}. Второй раз не записано. Если время нужно другое, сначала убери прежнее через plans",
+                same.id,
+                same.order.when(now)
+            ));
         }
         let id = self.plans.iter().map(|plan| plan.id).max().unwrap_or(0) + 1;
         let next = match order.when {
@@ -415,6 +429,20 @@ mod tests {
         let hour = (noon() + Duration::hours(1)).with_timezone(&Utc);
         assert!(matches!(second.due(hour, false), Some(Due::Remind { late: true, .. })));
         assert!(second.plans().is_empty() && Agenda::open(first.path).plans().is_empty());
+    }
+
+    #[test]
+    fn the_same_words_said_again_are_the_same_thing() {
+        let mut agenda = agenda();
+        let tea = |when, now| Order::parse(&Words { what: "чай", who: "user", when, ..Words::default() }, now).unwrap();
+        let later = noon() + Duration::minutes(2);
+        agenda.add(tea("через 5 минут", noon()), "чат", true, noon()).unwrap();
+        let text = agenda.add(tea("Через 5 минут", later), "чат", true, later).unwrap();
+        assert!(text.contains("уже есть, номер 1: сегодня в 12:05"), "{text}");
+        assert!(agenda.add(tea("через 10 минут", later), "чат", true, later).unwrap().contains("номером 2"));
+        assert!(agenda.add(tea("через 5 минут", later), "другой чат", true, later).unwrap().contains("номером 3"));
+        let old = r#"{"what":"чай","remind":true,"when":"loaded","then":null}"#;
+        assert_eq!(serde_json::from_str::<Order>(old).unwrap().spoken, "");
     }
 
     #[test]
