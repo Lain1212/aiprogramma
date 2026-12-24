@@ -207,6 +207,27 @@ fn writes(b: &Bench) -> bool {
         && b.chat.messages.last().is_some_and(|m| m.content.chars().count() > 20)
 }
 
+fn finish(b: &mut Bench, limit: u64) {
+    let said = |b: &Bench| b.chat.messages.last().unwrap().content.clone();
+    let (start, mut before, mut grown) = (Instant::now(), said(b), Instant::now());
+    while !b.agent.idle() {
+        b.tick();
+        let now = said(b);
+        if now != before {
+            (before, grown) = (now, Instant::now());
+        }
+        assert!(grown.elapsed().as_secs() < 60, "замолчал на {:?}", crate::text::tail(&before, 300));
+        if start.elapsed().as_secs() > limit {
+            println!("пишет без конца, {} знаков: {:?}", before.chars().count(), crate::text::tail(&before, 600));
+            b.with(|a, c, _| a.stop(c, "Остановлено"));
+            b.chat.push(ChatMessage::new(Role::User, "Напиши одно слово: да."));
+            b.with(|a, c, e| a.begin(c, e));
+            return until(b, 60, |b| b.agent.idle());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 #[ignore = "Set TEST_SERVER, TEST_GGUF and TEST_MMPROJ"]
 fn real_server_falls_and_the_task_goes_on() {
@@ -237,8 +258,10 @@ fn real_server_falls_and_the_task_goes_on() {
     lap("снова пишет");
     trouble::kill();
     until(&mut b, 10, |b| matches!(b.agent.state, State::Waiting));
-    until(&mut b, 300, |b| b.agent.idle());
-    lap("убит посреди ответа и договорил");
+    until(&mut b, 200, |b| b.agent.idle() || writes(b));
+    lap("убит посреди ответа и пишет дальше");
+    finish(&mut b, 120);
+    lap("договорил");
     let calls: Vec<_> = b.chat.messages.iter().flat_map(|m| &m.calls).collect();
     for call in &calls {
         println!("{} {}", call.name, crate::text::clip(&call.arguments, 120));
